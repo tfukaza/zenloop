@@ -1,0 +1,3 @@
+[submodule "bench"]
+	path = bench
+	url = https://github.com/tfukaza/agent-harness-resource-bench.git
