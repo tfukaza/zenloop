@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "invoked_by_agent_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "origin_task_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "name",
+    "agent_id",
+    "invoked_by_agent_id",
+    "status"
+  ],
+  "type": "object"
+}

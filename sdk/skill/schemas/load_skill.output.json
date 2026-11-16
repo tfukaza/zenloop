@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "directory": {
+      "type": "string"
+    },
+    "instructions": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "directory",
+    "instructions"
+  ],
+  "type": "object"
+}

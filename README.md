@@ -1,44 +1,56 @@
 # Zenloop
 
-An agent SDK written in Go.
+A Go SDK and coding harness for agents, tools, file-based skills, and subagents.
+Zenloop keeps agent histories and completed tasks available for follow-up work,
+supports concurrent and background tools, and lets applications change agent
+configuration while a session is running.
 
-## Goal
+The product packages are:
 
-Most agent SDKs are Python or TypeScript. They are convenient, but they carry an interpreter, a large
-dependency tree, and a runtime that is hard to make small. Zenloop is a Go SDK with two commitments:
+- **`sdk/`** — the agent runtime, providers, tools, skills, workspace, and messaging interfaces.
+- **`code/`** — the coding harness, automatic `.agent/` discovery, and `code/cli`.
+- **`ui/`** — the optional SolidJS browser workspace and `ui/cli` (`zlc-ui`); see [UI setup](ui/README.md).
+- **`garden/`** — **Zenloop Garden**, the optional local messaging service in its own Go module, with `garden/cli`.
 
-1. **Resource efficiency is a measured goal, not a side effect.** Startup time, resident memory, CPU per
-   turn, per tool call, and per streamed event, request bytes on the wire, processes, threads, file
-   descriptors, and retained disk are tracked against the other harnesses on every change. The yardstick is
-   the `bench/` submodule (see below). A single static binary with no runtime spin-up is the baseline.
+Go applications import only the packages they use. The SDK does not depend on
+coding configuration, YAML discovery, or Garden. Garden starts only when explicitly enabled and owns its configured Valkey process.
 
-2. **The context window is an explicit, programmable object.** Other SDKs hide the window and leave the
-   developer with prompts and skills as the only control surface. Zenloop exposes hooks and APIs at every
-   point where bytes enter or leave the window:
-   - what gets appended per turn and per tool result, and how long each message is retained;
-   - tool-result policy: pass through, truncate, spool to disk and replace with a pointer, or summarise;
-   - compaction triggers and strategies, with the trigger size and cost visible to the caller;
-   - prompt-cache prefix stability, so the caller can keep the cached prefix intact on purpose;
-   - inspection of the exact request that is about to go on the wire, with the ability to rewrite it.
+The working directory defaults to the process's current directory and can be overridden with `--cwd`. File tools accept relative and absolute paths with the process's permissions. Deploy Zenloop in an externally restricted environment for whole-agent isolation; optional [tool sandboxing](docs/sandbox-execution.md) isolates individual commands and scripts.
 
-   Code is the control surface. Prompts and skills sit on top of it, not in place of it.
-
-Compactness follows from Go: small code, few dependencies, one binary.
-
-## Benchmark
-
-`bench/` is a git submodule pointing at
-[agent-harness-resource-bench](https://github.com/tfukaza/agent-harness-resource-bench): a fake-LLM arena
-that measures harness overhead for Google ADK, LangGraph, Pydantic AI, Vercel AI SDK, OpenAI Codex SDK,
-and the Claude Agent SDK. Zenloop will be added as a seventh harness and tracked on every scenario.
+Requires Go 1.26+. Local shell tools support Linux and macOS.
 
 ```sh
-git submodule update --init
-cd bench && cat README.md   # setup and run instructions
+go build -o bin/zlc ./code/cli
+export ANTHROPIC_API_KEY=...
+bin/zlc --client anthropic --model "$ZENLOOP_MODEL" \
+  --tool read --prompt 'Read README.md and summarize this project.'
 ```
 
-Reports worth keeping live in `bench/reports/`.
+For stable macOS keychain authorization across rebuilds, follow the
+[signed build setup](docs/credentials.md#macos-application-identity-and-updates).
+Environment credentials are the default, with no keychain fallback. Optional
+keychains or external LLM gateways are explicit sources, configured in `.agent/config.yaml`; see
+[credential setup](docs/credentials.md). Provider model IDs are explicit. Provider tags optionally limit CLI dependencies;
+the SDK selects adapters through ordinary Go imports.
+Prompt caching is [enabled by default for all providers](docs/prompt-caching.md).
 
-## Status
+Try the [local keychain repository-report demo](docs/deployment-local.md), or review
+the [deployment roadmap](docs/deployment-demos.md) for container, external proxy,
+and Garden messaging demonstrations.
 
-Pre-code. This document and the benchmark baseline are the first commits.
+See the [documentation index](docs/README.md), [complete usage reference](docs/usage.md),
+[SDK examples](examples), and [roadmap](SPEC.md). Garden setup and its separate
+validation commands are in [garden/README.md](garden/README.md).
+
+```sh
+go test -race ./...
+go vet ./...
+sh scripts/check-builds.sh
+```
+
+Tests use deterministic fake models and local servers. Paid provider tests are
+opt-in. The [development reference](docs/usage.md#development) covers live tests
+and the benchmark submodule.
+
+Configuration is available through typed Go APIs and an optional `code/yaml` loader.
+See [configuration APIs](docs/configuration.md) for startup, live updates, and capability policies.

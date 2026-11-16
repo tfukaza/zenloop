@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "Background work ID",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}

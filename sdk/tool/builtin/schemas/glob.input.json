@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cursor": {
+      "description": "Opaque next_cursor from the previous page; keep other query arguments unchanged",
+      "type": "string"
+    },
+    "limit": {
+      "description": "Maximum paths; default and host cap 1,000 unless configured otherwise",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "path": {
+      "description": "Absolute or session-relative directory; default .",
+      "type": "string"
+    },
+    "pattern": {
+      "description": "Glob pattern, for example **/*.go or /tmp/**/*.go",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pattern"
+  ],
+  "type": "object"
+}

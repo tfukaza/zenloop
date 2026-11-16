@@ -1,0 +1,48 @@
+@font-face {
+  font-family: "Geist Serif";
+  src: url("/assets/GeistSerif-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/assets/GeistMono-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --ink: #333c32;
+  --muted: #747b6d;
+  --line: #e7e8df;
+  --accent: #79876a;
+  font-family: "Geist Mono", monospace;
+  color: var(--ink);
+  background: #fff;
+  font-synthesis: none;
+}
+h1, h2, h3, h4, h5, h6 {
+  font-family: "Geist Serif", Georgia, serif;
+  font-weight: 400;
+}
+code, pre { font-family: "Geist Mono", monospace; }
+a:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+@font-face {
+  font-family: "Geist Sans";
+  src: url("/assets/GeistSans-Variable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+header .brand {
+  font-family: "Geist Sans", sans-serif;
+  font-size: 23px;
+  font-weight: 500;
+  letter-spacing: -1px;
+  text-decoration: none;
+}

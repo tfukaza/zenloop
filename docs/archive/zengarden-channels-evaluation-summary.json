@@ -1,0 +1,2263 @@
+{
+  "metadata": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "go": "go version go1.27.3 darwin/arm64",
+    "valkey": "Valkey server v=9.1.3 sha=248f13f2:0 malloc=libc bits=64 build=abb4be8841613ced",
+    "hashes": {
+      "zengarden": "61824c5335194d81b8c26c9a6fdd49de133765b0a590c83fdf3731b8b54a6390",
+      "client": "b179050da62431f7cfbddab3113018134cf5d79a1e95f6d7a8bee6b8ecfe2a54"
+    },
+    "idle_seconds": 2.0,
+    "repeats": 3,
+    "heartbeat_idle_seconds": 12,
+    "limitations": [
+      "20ms sampling can miss brief peaks",
+      "startup and post-readiness sampling are separate; very short peaks may be missed",
+      "sum RSS double-counts shared pages",
+      "all probe modes link the remote client",
+      "traffic uses raw inboxes beside idle SDK sessions; not the integrated resource gate",
+      "OS disk IO/Unix connection counters may be unavailable; AOF sizes are not disk-write counts"
+    ]
+  },
+  "groups": [
+    {
+      "mode": "disabled",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 14925824,
+        "min": 14843904,
+        "max": 14958592
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 14925824,
+        "min": 14843904,
+        "max": 14958592
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 4.13329999999993e-05,
+        "min": 3.5040999999999545e-05,
+        "max": 7.516699999999925e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 14925824,
+        "min": 14843904,
+        "max": 14958592
+      },
+      "observed_client_goroutines": [
+        2
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [],
+      "worst_client_startup_peak_rss": {
+        "median": 14925824,
+        "min": 14843904,
+        "max": 14958592
+      }
+    },
+    {
+      "mode": "disabled",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15007744,
+        "min": 15007744,
+        "max": 15187968
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 15007744,
+        "min": 15007744,
+        "max": 15187968
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 5.695800000000018e-05,
+        "min": 4.708299999999985e-05,
+        "max": 5.88749999999999e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 15007744,
+        "min": 15007744,
+        "max": 15187968
+      },
+      "observed_client_goroutines": [
+        9
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [],
+      "worst_client_startup_peak_rss": {
+        "median": 15007744,
+        "min": 15007744,
+        "max": 15187968
+      }
+    },
+    {
+      "mode": "disabled",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15220736,
+        "min": 15171584,
+        "max": 15351808
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 15220736,
+        "min": 15171584,
+        "max": 15351808
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 4.329200000000033e-05,
+        "min": 4.204300000000029e-05,
+        "max": 5.441699999999931e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 15220736,
+        "min": 15171584,
+        "max": 15351808
+      },
+      "observed_client_goroutines": [
+        33
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [],
+      "worst_client_startup_peak_rss": {
+        "median": 15220736,
+        "min": 15171584,
+        "max": 15351808
+      }
+    },
+    {
+      "mode": "disabled",
+      "processes": 2,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15056896,
+        "min": 15007744,
+        "max": 15073280
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 15056896,
+        "min": 15007744,
+        "max": 15073280
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 5.170900000000048e-05,
+        "min": 4.6250000000000284e-05,
+        "max": 5.716699999999946e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 30081024,
+        "min": 29949952,
+        "max": 30097408
+      },
+      "observed_client_goroutines": [
+        5
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [],
+      "worst_client_startup_peak_rss": {
+        "median": 15056896,
+        "min": 15007744,
+        "max": 15073280
+      }
+    },
+    {
+      "mode": "disabled",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15122432,
+        "min": 15073280,
+        "max": 15155200
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 15122432,
+        "min": 15073280,
+        "max": 15155200
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 1.899999999999992e-05,
+        "min": 1.8124999999999045e-05,
+        "max": 3.120900000000079e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 120324096,
+        "min": 119930880,
+        "max": 120537088
+      },
+      "observed_client_goroutines": [
+        5
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [],
+      "worst_client_startup_peak_rss": {
+        "median": 15122432,
+        "min": 15073280,
+        "max": 15155200
+      }
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 14925824,
+        "min": 14909440,
+        "max": 15024128
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 19415040,
+        "min": 18972672,
+        "max": 19431424
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 3.650000000000094e-05,
+        "min": 2.5624999999997872e-05,
+        "max": 5.3249000000000005e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 19415040,
+        "min": 18972672,
+        "max": 19431424
+      },
+      "observed_client_goroutines": [
+        2
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 126388.54615493928,
+            "min": 68848.07471994076,
+            "max": 146901.35645180393
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 365,
+            "min": 338,
+            "max": 744
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 16889.143751717096,
+            "min": 15779.254139350063,
+            "max": 33077.431150560966
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 3891,
+            "min": 2257,
+            "max": 5770
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 14925824,
+        "min": 14909440,
+        "max": 15024128
+      }
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15024128,
+        "min": 14991360,
+        "max": 15122432
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 19152896,
+        "min": 19120128,
+        "max": 19365888
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 2.679199999999944e-05,
+        "min": 1.787500000000053e-05,
+        "max": 3.69589999999996e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 19152896,
+        "min": 19120128,
+        "max": 19365888
+      },
+      "observed_client_goroutines": [
+        9
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 86723.33447071552,
+            "min": 84323.80826494958,
+            "max": 104539.54764623544
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 679,
+            "min": 537,
+            "max": 705
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 27461.429095539737,
+            "min": 24788.38848357403,
+            "max": 34362.41608611915
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 3117,
+            "min": 2772,
+            "max": 3844
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 15024128,
+        "min": 14991360,
+        "max": 15122432
+      }
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15335424,
+        "min": 15253504,
+        "max": 15630336
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 19349504,
+        "min": 19300352,
+        "max": 19824640
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 3.8459000000001103e-05,
+        "min": 3.558300000000049e-05,
+        "max": 7.899999999999921e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 19349504,
+        "min": 19300352,
+        "max": 19824640
+      },
+      "observed_client_goroutines": [
+        33
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 100133.69371300815,
+            "min": 67699.50749366205,
+            "max": 118153.7728253656
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 535,
+            "min": 487,
+            "max": 1123
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 31624.13142130977,
+            "min": 28130.83557461274,
+            "max": 33413.82229589765
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 2642,
+            "min": 2615,
+            "max": 2975
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 15335424,
+        "min": 15253504,
+        "max": 15630336
+      }
+    },
+    {
+      "mode": "embedded",
+      "processes": 2,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15024128,
+        "min": 15007744,
+        "max": 15073280
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 19202048,
+        "min": 19021824,
+        "max": 19300352
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 6.533400000000023e-05,
+        "min": 3.129200000000047e-05,
+        "max": 8.183300000000164e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 38191104,
+        "min": 37961728,
+        "max": 38518784
+      },
+      "observed_client_goroutines": [
+        5
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 156073.76884956306,
+            "min": 127984.00231742297,
+            "max": 219405.00024115338
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 740,
+            "min": 470,
+            "max": 979
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 39772.13674326273,
+            "min": 38422.33104545245,
+            "max": 60743.88464565491
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 4608,
+            "min": 3201,
+            "max": 5128
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 15024128,
+        "min": 15007744,
+        "max": 15073280
+      }
+    },
+    {
+      "mode": "embedded",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15187968,
+        "min": 15155200,
+        "max": 15237120
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 19660800,
+        "min": 19611648,
+        "max": 19775488
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 3.8541999999999917e-05,
+        "min": 3.7167000000001144e-05,
+        "max": 9.725000000000011e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 154255360,
+        "min": 153829376,
+        "max": 154451968
+      },
+      "observed_client_goroutines": [
+        5
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 390566.44688765437,
+            "min": 325669.4988061711,
+            "max": 535203.1998501982
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 816,
+            "min": 499,
+            "max": 900
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 91776.83180916189,
+            "min": 50952.772061406446,
+            "max": 111127.18461421994
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 9523,
+            "min": 7948,
+            "max": 18321
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 15187968,
+        "min": 15155200,
+        "max": 15237120
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16367616,
+        "min": 16236544,
+        "max": 16384000
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 21069824,
+        "min": 20987904,
+        "max": 22298624
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 55476224,
+        "min": 54837248,
+        "max": 55853056
+      },
+      "observed_client_goroutines": [
+        8
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 241.97445499656692,
+            "min": 234.95180366913135,
+            "max": 243.4592902319583
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 481884,
+            "min": 479735,
+            "max": 486465
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 213.575934949692,
+            "min": 208.0729881045275,
+            "max": 217.27017843949957
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 494001,
+            "min": 486939,
+            "max": 495791
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16367616,
+        "min": 16236544,
+        "max": 16384000
+      },
+      "service_ready_rss": {
+        "median": 14565376,
+        "min": 14516224,
+        "max": 14598144
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 21331968,
+        "min": 21217280,
+        "max": 22183936
+      },
+      "valkey_ready_rss": {
+        "median": 5570560,
+        "min": 5488640,
+        "max": 5586944
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 12337152,
+        "min": 12304384,
+        "max": 12435456
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.00030950000000000075,
+        "min": 0.00017837499999999971,
+        "max": 0.00032179299999999904
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0012869579999999995,
+        "min": 0.0008157910000000006,
+        "max": 0.001387542000000002
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.06805462499323767,
+        "min": 0.06412862500292249,
+        "max": 0.12801954199676402
+      },
+      "aof_growth_bytes_before_rewrite": {
+        "median": 3412716,
+        "min": 3412716,
+        "max": 3412716
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16547840,
+        "min": 16515072,
+        "max": 16547840
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 21430272,
+        "min": 21053440,
+        "max": 21905408
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 54640640,
+        "min": 54329344,
+        "max": 55115776
+      },
+      "observed_client_goroutines": [
+        15
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 228.64779775124296,
+            "min": 211.2832983219825,
+            "max": 232.38770527589696
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 499719,
+            "min": 491915,
+            "max": 535362
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 215.91946372674872,
+            "min": 209.04948843269594,
+            "max": 216.68142244465403
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 526622,
+            "min": 526233,
+            "max": 535644
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16547840,
+        "min": 16515072,
+        "max": 16547840
+      },
+      "service_ready_rss": {
+        "median": 14548992,
+        "min": 14548992,
+        "max": 14565376
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 21266432,
+        "min": 21217280,
+        "max": 21282816
+      },
+      "valkey_ready_rss": {
+        "median": 5652480,
+        "min": 5636096,
+        "max": 5668864
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 11943936,
+        "min": 11927552,
+        "max": 12058624
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.0002871659999999984,
+        "min": 0.00020545799999999864,
+        "max": 0.0002963330000000028
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0011974579999999985,
+        "min": 0.0010706249999999987,
+        "max": 0.001208542
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.11910508299479261,
+        "min": 0.03396904199325945,
+        "max": 0.12059962499188259
+      },
+      "aof_growth_bytes_before_rewrite": {
+        "median": 3419510,
+        "min": 3419510,
+        "max": 3419510
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16941056,
+        "min": 16908288,
+        "max": 18071552
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 21839872,
+        "min": 21381120,
+        "max": 21954560
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 1.0624999999998483e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 54099968,
+        "min": 53788672,
+        "max": 54198272
+      },
+      "observed_client_goroutines": [
+        39
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 169.66908776310206,
+            "min": 167.57446159915494,
+            "max": 172.47396384019058
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 601041,
+            "min": 591024,
+            "max": 606950
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 163.44736897850316,
+            "min": 157.4458512089836,
+            "max": 163.68391101991574
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 626537,
+            "min": 623292,
+            "max": 649238
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16941056,
+        "min": 16908288,
+        "max": 18071552
+      },
+      "service_ready_rss": {
+        "median": 14991360,
+        "min": 14778368,
+        "max": 15040512
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 21397504,
+        "min": 21348352,
+        "max": 21512192
+      },
+      "valkey_ready_rss": {
+        "median": 5767168,
+        "min": 5718016,
+        "max": 5767168
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 10895360,
+        "min": 10846208,
+        "max": 10911744
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.00038137499999999977,
+        "min": 0.0002768760000000023,
+        "max": 0.0003925000000000005
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0014000430000000001,
+        "min": 0.0011209590000000012,
+        "max": 0.0014106249999999987
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 1.0624999999998483e-05
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.052669541008071974,
+        "min": 0.03278545801003929,
+        "max": 0.11431633301253896
+      },
+      "aof_growth_bytes_before_rewrite": {
+        "median": 3476894,
+        "min": 3476894,
+        "max": 3476894
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 2,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16515072,
+        "min": 16515072,
+        "max": 16547840
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 22249472,
+        "min": 21872640,
+        "max": 22331392
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 81395712,
+        "min": 81182720,
+        "max": 81805312
+      },
+      "observed_client_goroutines": [
+        11
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 239.06258509975265,
+            "min": 237.75779539099113,
+            "max": 239.3593584905437
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 981440,
+            "min": 976360,
+            "max": 981533
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 220.35181405098547,
+            "min": 214.04253509233965,
+            "max": 222.24381305408193
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 1024013,
+            "min": 1023049,
+            "max": 1055518
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16515072,
+        "min": 16515072,
+        "max": 16547840
+      },
+      "service_ready_rss": {
+        "median": 14630912,
+        "min": 14630912,
+        "max": 14680064
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 21921792,
+        "min": 21839872,
+        "max": 22396928
+      },
+      "valkey_ready_rss": {
+        "median": 5652480,
+        "min": 5619712,
+        "max": 5668864
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 15958016,
+        "min": 15958016,
+        "max": 15990784
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.0002351670000000014,
+        "min": 0.00019933299999999946,
+        "max": 0.00040991599999999975
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0011423330000000023,
+        "min": 0.0008648329999999989,
+        "max": 0.0012512080000000002
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.07577325000602286,
+        "min": 0.03794341700267978,
+        "max": 0.12692758299817797
+      },
+      "aof_growth_bytes_before_rewrite": {
+        "median": 6829684,
+        "min": 6829684,
+        "max": 6829684
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16711680,
+        "min": 16498688,
+        "max": 16744448
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 21856256,
+        "min": 20660224,
+        "max": 21921792
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 5.124999999999921e-06,
+        "min": 0.0,
+        "max": 6.834000000000701e-06
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 234520576,
+        "min": 222740480,
+        "max": 234897408
+      },
+      "observed_client_goroutines": [
+        13
+      ],
+      "observed_client_unix_connections": [
+        2,
+        3
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 236.71766682123825,
+            "min": 223.5552618234748,
+            "max": 253.54863110916432
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 4094294,
+            "min": 3814526,
+            "max": 4299805
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 228.0611840777422,
+            "min": 221.36186690062877,
+            "max": 251.16253374879366
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 4029873,
+            "min": 3669035,
+            "max": 4153508
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16711680,
+        "min": 16498688,
+        "max": 16744448
+      },
+      "service_ready_rss": {
+        "median": 15351808,
+        "min": 15351808,
+        "max": 15663104
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 24772608,
+        "min": 24264704,
+        "max": 25395200
+      },
+      "valkey_ready_rss": {
+        "median": 5881856,
+        "min": 5783552,
+        "max": 5898240
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 37879808,
+        "min": 36716544,
+        "max": 38191104
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.0002987500000000004,
+        "min": 0.00024716600000000005,
+        "max": 0.0003322919999999979
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0013180410000000024,
+        "min": 0.0011985419999999986,
+        "max": 0.001464749999999999
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 5.124999999999921e-06,
+        "min": 0.0,
+        "max": 6.834000000000701e-06
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.04794208300882019,
+        "min": 0.04305516699969303,
+        "max": 0.12830408400623128
+      },
+      "aof_growth_bytes_before_rewrite": {
+        "median": 27325312,
+        "min": 27320272,
+        "max": 27325313
+      }
+    }
+  ],
+  "heartbeat_12s": [
+    {
+      "mode": "remote",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16498688,
+        "min": 16465920,
+        "max": 16515072
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 21807104,
+        "min": 20168704,
+        "max": 21889024
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0012364570000000007,
+        "min": 0.0010821670000000002,
+        "max": 0.0014199590000000002
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 234668032,
+        "min": 221839360,
+        "max": 235667456
+      },
+      "observed_client_goroutines": [
+        13
+      ],
+      "observed_client_unix_connections": [
+        2,
+        3
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 235.3074478787367,
+            "min": 235.27136941414412,
+            "max": 238.0849806453223
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 4127407,
+            "min": 4120585,
+            "max": 4132493
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 242.92192613256466,
+            "min": 234.66087384812127,
+            "max": 243.5281690470538
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 3771147,
+            "min": 3770120,
+            "max": 3853902
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16498688,
+        "min": 16465920,
+        "max": 16515072
+      },
+      "service_ready_rss": {
+        "median": 15663104,
+        "min": 15613952,
+        "max": 15728640
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 25280512,
+        "min": 24559616,
+        "max": 25509888
+      },
+      "valkey_ready_rss": {
+        "median": 5816320,
+        "min": 5767168,
+        "max": 5816320
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 37863424,
+        "min": 36814848,
+        "max": 37879808
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.0066676240000000005,
+        "min": 0.006592582999999999,
+        "max": 0.008434417
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.009861334000000001,
+        "min": 0.008929000999999999,
+        "max": 0.013322334000000002
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.007047127000000002,
+        "min": 0.006723001,
+        "max": 0.008859417000000001
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.12222683300205972,
+        "min": 0.10226174999843352,
+        "max": 0.13301045799744315
+      },
+      "aof_growth_bytes_before_rewrite": {
+        "median": 27322670,
+        "min": 27321471,
+        "max": 27329596
+      }
+    }
+  ],
+  "channels": [
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 14974976,
+        "min": 14876672,
+        "max": 15122432
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 17448960,
+        "min": 17383424,
+        "max": 17629184
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 3.975099999999933e-05,
+        "min": 3.233400000000018e-05,
+        "max": 7.683400000000132e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 17448960,
+        "min": 17383424,
+        "max": 17629184
+      },
+      "observed_client_goroutines": [
+        2
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 24485.891961191865,
+            "min": 23506.371918394267,
+            "max": 40521.30626175075
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 559,
+            "min": 332,
+            "max": 633
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 11933.619234385616,
+            "min": 9627.922875242673,
+            "max": 19176.98379855021
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 1993,
+            "min": 1294,
+            "max": 2356
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 14974976,
+        "min": 14876672,
+        "max": 15122432
+      }
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15106048,
+        "min": 15024128,
+        "max": 15106048
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 17694720,
+        "min": 17596416,
+        "max": 17825792
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 3.695800000000013e-05,
+        "min": 3.525100000000177e-05,
+        "max": 3.870800000000188e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 17694720,
+        "min": 17596416,
+        "max": 17825792
+      },
+      "observed_client_goroutines": [
+        9
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 25464.20447611746,
+            "min": 18219.34381172861,
+            "max": 33707.84135660379
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 753,
+            "min": 496,
+            "max": 984
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 4704.470322596046,
+            "min": 4373.127833960706,
+            "max": 4977.058865603441
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 5715,
+            "min": 5614,
+            "max": 6528
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 15106048,
+        "min": 15024128,
+        "max": 15106048
+      }
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 15450112,
+        "min": 15269888,
+        "max": 15597568
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 18251776,
+        "min": 18186240,
+        "max": 18284544
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 4.429199999999786e-05,
+        "min": 3.5582999999998755e-05,
+        "max": 4.641600000000225e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 18251776,
+        "min": 18186240,
+        "max": 18284544
+      },
+      "observed_client_goroutines": [
+        33
+      ],
+      "observed_client_unix_connections": [
+        0
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 13266.998332599082,
+            "min": 8399.501263408756,
+            "max": 19708.47464097772
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 1642,
+            "min": 1101,
+            "max": 2744
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 2547.491815437312,
+            "min": 1919.0692509166938,
+            "max": 2983.92642939196
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 11201,
+            "min": 9338,
+            "max": 14776
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 15450112,
+        "min": 15269888,
+        "max": 15597568
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16498688,
+        "min": 16465920,
+        "max": 16711680
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 20955136,
+        "min": 20365312,
+        "max": 21053440
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 52199424,
+        "min": 51527680,
+        "max": 52412416
+      },
+      "observed_client_goroutines": [
+        8
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 119.1304408487023,
+            "min": 116.95642810554939,
+            "max": 184.38370825801383
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 252045,
+            "min": 150222,
+            "max": 259088
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            43776
+          ],
+          "shared_body_hash_bytes": {
+            "median": 51400,
+            "min": 51336,
+            "max": 51400
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 139.43018482090437,
+            "min": 135.47855152405143,
+            "max": 139.51366790665674
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 202359,
+            "min": 198143,
+            "max": 203832
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            699136
+          ],
+          "shared_body_hash_bytes": {
+            "median": 788616,
+            "min": 788616,
+            "max": 788616
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16498688,
+        "min": 16465920,
+        "max": 16711680
+      },
+      "service_ready_rss": {
+        "median": 14483456,
+        "min": 14417920,
+        "max": 14712832
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 20889600,
+        "min": 20873216,
+        "max": 21102592
+      },
+      "valkey_ready_rss": {
+        "median": 5586944,
+        "min": 5570560,
+        "max": 5619712
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 10289152,
+        "min": 10256384,
+        "max": 10354688
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.00030587600000000006,
+        "min": 0.0002743750000000003,
+        "max": 0.00044341699999999977
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0011518750000000001,
+        "min": 0.0009797499999999997,
+        "max": 0.0018625410000000014
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.09957333399506751,
+        "min": 0.09365845800493844,
+        "max": 0.09983612500946037
+      },
+      "aof_size_after_channel_workload_bytes": {
+        "median": 41016,
+        "min": 41006,
+        "max": 41017
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16711680,
+        "min": 16695296,
+        "max": 16744448
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 21594112,
+        "min": 21184512,
+        "max": 21774336
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 8.125000000001187e-06
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 54181888,
+        "min": 53739520,
+        "max": 54558720
+      },
+      "observed_client_goroutines": [
+        15
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 81.83034871104901,
+            "min": 81.53102526471248,
+            "max": 106.3931034004114
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 353035,
+            "min": 273021,
+            "max": 357702
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            43776
+          ],
+          "shared_body_hash_bytes": {
+            "median": 51336,
+            "min": 51336,
+            "max": 51400
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 76.7257142248683,
+            "min": 76.56099952702642,
+            "max": 78.55039333720637
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 356782,
+            "min": 355993,
+            "max": 366789
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            699136
+          ],
+          "shared_body_hash_bytes": {
+            "median": 788680,
+            "min": 788616,
+            "max": 788680
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16711680,
+        "min": 16695296,
+        "max": 16744448
+      },
+      "service_ready_rss": {
+        "median": 14450688,
+        "min": 14417920,
+        "max": 14745600
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 21676032,
+        "min": 21118976,
+        "max": 22544384
+      },
+      "valkey_ready_rss": {
+        "median": 5685248,
+        "min": 5685248,
+        "max": 5750784
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 10846208,
+        "min": 10829824,
+        "max": 10911744
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.00030908300000000166,
+        "min": 0.00024237499999999954,
+        "max": 0.0004937919999999981
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0011004170000000002,
+        "min": 0.0010266670000000002,
+        "max": 0.0017035420000000006
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 8.125000000001187e-06
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.04390808299649507,
+        "min": 0.028717209002934396,
+        "max": 0.04862987498927396
+      },
+      "aof_size_after_channel_workload_bytes": {
+        "median": 222191,
+        "min": 222180,
+        "max": 222199
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 18399232,
+        "min": 18300928,
+        "max": 18513920
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 22495232,
+        "min": 22282240,
+        "max": 22708224
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 56524800,
+        "min": 56164352,
+        "max": 57016320
+      },
+      "observed_client_goroutines": [
+        39
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 49.30297282796124,
+            "min": 44.59754720485676,
+            "max": 51.67189536217784
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 583291,
+            "min": 555220,
+            "max": 655557
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            43776
+          ],
+          "shared_body_hash_bytes": {
+            "median": 51336,
+            "min": 51336,
+            "max": 51400
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 29.168889465327375,
+            "min": 28.622317313848164,
+            "max": 29.32677971452197
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 994484,
+            "min": 994315,
+            "max": 1021437
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            699136
+          ],
+          "shared_body_hash_bytes": {
+            "median": 788680,
+            "min": 788616,
+            "max": 788680
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 18399232,
+        "min": 18300928,
+        "max": 18513920
+      },
+      "service_ready_rss": {
+        "median": 15613952,
+        "min": 15581184,
+        "max": 15728640
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 22347776,
+        "min": 21708800,
+        "max": 22560768
+      },
+      "valkey_ready_rss": {
+        "median": 6078464,
+        "min": 6045696,
+        "max": 6176768
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 11894784,
+        "min": 11747328,
+        "max": 11960320
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.00036649999999999877,
+        "min": 0.0002312089999999961,
+        "max": 0.0004282499999999981
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0017807090000000001,
+        "min": 0.0010905000000000012,
+        "max": 0.0017975419999999992
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.05462191699189134,
+        "min": 0.04056458399281837,
+        "max": 0.05879145799553953
+      },
+      "aof_size_after_channel_workload_bytes": {
+        "median": 844907,
+        "min": 844729,
+        "max": 844999
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 2,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16662528,
+        "min": 16564224,
+        "max": 16711680
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 20987904,
+        "min": 20512768,
+        "max": 21938176
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 7.209000000000208e-06,
+        "min": 0.0,
+        "max": 1.0458000000000515e-05
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 74137600,
+        "min": 70696960,
+        "max": 76349440
+      },
+      "observed_client_goroutines": [
+        11
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 84.04740799034012,
+            "min": 80.1916078244321,
+            "max": 121.70753774180983
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 349710,
+            "min": 233326,
+            "max": 364479
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            43776
+          ],
+          "shared_body_hash_bytes": {
+            "median": 51400,
+            "min": 51336,
+            "max": 51464
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 83.08040499313287,
+            "min": 80.03842685081197,
+            "max": 84.16972415526696
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 331220,
+            "min": 330930,
+            "max": 345517
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            699136
+          ],
+          "shared_body_hash_bytes": {
+            "median": 788616,
+            "min": 788616,
+            "max": 788616
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16662528,
+        "min": 16564224,
+        "max": 16711680
+      },
+      "service_ready_rss": {
+        "median": 15073280,
+        "min": 14974976,
+        "max": 15106048
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 21594112,
+        "min": 21020672,
+        "max": 21757952
+      },
+      "valkey_ready_rss": {
+        "median": 5734400,
+        "min": 5718016,
+        "max": 5816320
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 10862592,
+        "min": 9732096,
+        "max": 11042816
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.00031416600000000114,
+        "min": 0.00018912499999999832,
+        "max": 0.0003354580000000003
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0014506259999999991,
+        "min": 0.001405875,
+        "max": 0.001500833
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 7.209000000000208e-06,
+        "min": 0.0,
+        "max": 1.0458000000000515e-05
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.07760166600928642,
+        "min": 0.07071470899973065,
+        "max": 0.08991704200161621
+      },
+      "aof_size_after_channel_workload_bytes": {
+        "median": 223091,
+        "min": 223080,
+        "max": 223108
+      }
+    },
+    {
+      "mode": "remote",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16596992,
+        "min": 16580608,
+        "max": 16613376
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 21774336,
+        "min": 21184512,
+        "max": 22020096
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 204177408,
+        "min": 202326016,
+        "max": 204685312
+      },
+      "observed_client_goroutines": [
+        11
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [
+        {
+          "body_bytes": 1024,
+          "publications_per_second": {
+            "median": 53.40493306042863,
+            "min": 50.386063529735765,
+            "max": 53.927066653189584
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 558579,
+            "min": 537301,
+            "max": 594483
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            43776
+          ],
+          "shared_body_hash_bytes": {
+            "median": 51336,
+            "min": 51336,
+            "max": 51336
+          }
+        },
+        {
+          "body_bytes": 16384,
+          "publications_per_second": {
+            "median": 34.9501175814212,
+            "min": 31.680166260253724,
+            "max": 35.20559566163266
+          },
+          "worst_worker_backlog_burst_p95_us": {
+            "median": 831537,
+            "min": 815217,
+            "max": 918697
+          },
+          "stored_publications": [
+            32
+          ],
+          "encoded_body_bytes": [
+            699136
+          ],
+          "shared_body_hash_bytes": {
+            "median": 788616,
+            "min": 788616,
+            "max": 788680
+          }
+        }
+      ],
+      "worst_client_startup_peak_rss": {
+        "median": 16596992,
+        "min": 16580608,
+        "max": 16613376
+      },
+      "service_ready_rss": {
+        "median": 18169856,
+        "min": 17252352,
+        "max": 18333696
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 23887872,
+        "min": 23691264,
+        "max": 23953408
+      },
+      "valkey_ready_rss": {
+        "median": 6160384,
+        "min": 6144000,
+        "max": 6176768
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 11501568,
+        "min": 11468800,
+        "max": 11567104
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.0002652500000000016,
+        "min": 0.0002557920000000047,
+        "max": 0.0006509990000000028
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0014447920000000003,
+        "min": 0.0012331670000000003,
+        "max": 0.0016790420000000004
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.08320179200381972,
+        "min": 0.0683773330092663,
+        "max": 0.0958348330023
+      },
+      "aof_size_after_channel_workload_bytes": {
+        "median": 851187,
+        "min": 851186,
+        "max": 851447
+      }
+    }
+  ],
+  "sparse": [
+    {
+      "mode": "remote",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "worst_client_ready_rss": {
+        "median": 16662528,
+        "min": 16596992,
+        "max": 16678912
+      },
+      "worst_client_post_readiness_peak_rss": {
+        "median": 20348928,
+        "min": 20201472,
+        "max": 20398080
+      },
+      "worst_client_idle_cpu_seconds": {
+        "median": 4.543000000000949e-06,
+        "min": 4.541000000000267e-06,
+        "max": 6.708000000000235e-06
+      },
+      "deployment_post_readiness_peak_rss": {
+        "median": 188645376,
+        "min": 188416000,
+        "max": 189300736
+      },
+      "observed_client_goroutines": [
+        11
+      ],
+      "observed_client_unix_connections": [
+        2
+      ],
+      "traffic": [],
+      "worst_client_startup_peak_rss": {
+        "median": 16662528,
+        "min": 16596992,
+        "max": 16678912
+      },
+      "sparse": {
+        "publications_per_trial": 6,
+        "body_bytes": 16384,
+        "seconds": {
+          "median": 30.005017208008212,
+          "min": 30.00342287500098,
+          "max": 30.00502654199954
+        },
+        "maximum_delivery_us": {
+          "median": 254125,
+          "min": 250476,
+          "max": 256414
+        },
+        "maximum_publication_seconds": {
+          "median": 0.007639333,
+          "min": 0.007271917,
+          "max": 0.008220167
+        },
+        "deliveries_per_trial": [
+          192
+        ]
+      },
+      "service_ready_rss": {
+        "median": 18366464,
+        "min": 17006592,
+        "max": 18710528
+      },
+      "service_post_readiness_peak_rss": {
+        "median": 21233664,
+        "min": 21217280,
+        "max": 21331968
+      },
+      "valkey_ready_rss": {
+        "median": 6144000,
+        "min": 6094848,
+        "max": 6193152
+      },
+      "valkey_post_readiness_peak_rss": {
+        "median": 7290880,
+        "min": 7110656,
+        "max": 7405568
+      },
+      "sampled_rewrite_child_peak_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "valkey_connections": [
+        1
+      ],
+      "service_idle_cpu_seconds": {
+        "median": 0.0002638750000000002,
+        "min": 0.00016000000000000042,
+        "max": 0.0003734580000000001
+      },
+      "valkey_idle_cpu_seconds": {
+        "median": 0.0011651659999999987,
+        "min": 0.0011165419999999999,
+        "max": 0.0013632499999999999
+      },
+      "all_clients_idle_cpu_seconds": {
+        "median": 4.543000000000949e-06,
+        "min": 4.541000000000267e-06,
+        "max": 6.708000000000235e-06
+      },
+      "completed_aof_rewrite_seconds": {
+        "median": 0.13950066700635944,
+        "min": 0.11104324999905657,
+        "max": 0.14565362500434276
+      },
+      "aof_growth_bytes_before_rewrite": {
+        "median": 571189,
+        "min": 571188,
+        "max": 571190
+      }
+    }
+  ]
+}

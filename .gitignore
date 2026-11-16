@@ -1,0 +1,15 @@
+/bin/
+/garden/results/
+/coverage.out
+.env
+.env.*
+__pycache__/
+*.pyc
+
+/website/node_modules/
+/website/dist/
+/website/.astro/
+/ui/web/node_modules/
+/ui/web/dist/
+/ui/web/test-results/
+/ui/web/playwright-report/

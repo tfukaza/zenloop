@@ -1,0 +1,44 @@
+---
+const { frontmatter } = Astro.props;
+import navigation from '../docs-navigation.json';
+const { headings = [] } = Astro.props;
+const groups = [...new Set(navigation.map(p => p.group))];
+
+---
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width"/><title>{frontmatter.title} — Zenloop</title><link rel="stylesheet" href="/theme.css" />
+<style is:global>
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: inherit; }
+header { max-width: 1480px; margin: auto; padding: 0 6%; height: 108px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+header a { text-decoration: none; font-size: 12px; }
+.brand { display: flex; align-items: center; gap: 12px; font-size: 23px; letter-spacing: -1px; }
+.shell { display: grid; grid-template-columns: 230px minmax(0, 800px); gap: clamp(2rem, 5vw, 5rem); max-width: 1480px; margin: auto; padding: 56px 6% 80px; }
+nav { line-height: 1.6; }
+nav section { margin-bottom: 2rem; }
+nav strong { display: block; font-size: 10px; font-weight: 500; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 12px; }
+nav a { display: block; padding: 6px 0; font-size: 11px; color: var(--muted); text-decoration: none; }
+nav a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
+article { min-width: 0; font-size: 13px; line-height: 1.9; }
+article h1, article h2, article h3 { line-height: 1.2; margin-top: 2em; scroll-margin-top: 24px; }
+article h1 { font-size: clamp(34px, 4vw, 49px); letter-spacing: -1px; margin-top: 0; }
+article h2 { font-size: 30px; }
+article h3 { font-size: 23px; }
+article a { text-underline-offset: 4px; text-decoration-color: #9ca58d; }
+details { margin-bottom: 32px; padding-bottom: 20px; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+summary { cursor: pointer; }
+pre { background: #f5f5f2; border: 1px solid var(--line); padding: 20px; overflow: auto; font-size: 11px; line-height: 1.7; }
+:not(pre) > code { overflow-wrap: anywhere; font-size: .95em; }
+img { max-width: 100%; }
+table { display: block; overflow: auto; border-collapse: collapse; font-size: 12px; }
+th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 12px; vertical-align: top; }
+.skip-link { position: absolute; left: 6%; top: -100px; }
+.skip-link:focus { top: 12px; background: white; padding: 10px; z-index: 10; }
+@media(max-width: 760px) {
+  header { height: 80px; }
+  .shell { display: block; padding-top: 28px; }
+  nav { border-bottom: 1px solid var(--line); margin-bottom: 36px; }
+  nav section { margin-bottom: 20px; }
+  nav a { display: inline-block; margin-right: 16px; }
+}
+</style></head><body><header><a class="brand" href="/" aria-label="Zenloop home">zenloop</a><a href="https://github.com/tfukaza/zenloop">GitHub ↗</a></header><div class="shell"><nav aria-label="Documentation">{groups.map(group => <section><strong>{group}</strong>{navigation.filter(p=>p.group===group).map(p=><a href={p.slug === "index" ? "/docs/" : `/docs/${p.slug}/`}>{p.title}</a>)}</section>)}</nav><article><a class="skip-link" href="#content">Skip to content</a><details><summary>On this page</summary>{headings.filter(h=>h.depth===2).map(h=><a style="display:block" href={`#${h.slug}`}>{h.text}</a>)}</details><div id="content"></div><slot /></article></div></body></html>

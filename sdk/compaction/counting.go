@@ -1,0 +1,142 @@
+package compaction
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"reflect"
+
+	"github.com/tfukaza/zenloop/sdk"
+	"github.com/tfukaza/zenloop/sdk/model"
+)
+
+// estimate counts UTF-8 bytes, framing and JSON tool schemas. Opaque native
+// replay is intentionally not guessed; the result is always labeled estimated.
+func estimate(req model.Request) model.TokenCount {
+	return model.TokenCount{Known: true, Tokens: (estimateBytes(req) + 3) / 4, Source: "local_estimate", Accuracy: "estimated"}
+}
+
+func estimateBytes(req model.Request) int64 {
+	size := int64(req.PreparedSystemPrompt().Len()) + 128
+	size += messageBytes(req.Messages())
+
+	data, _ := json.Marshal(req.Tools())
+	size += int64(len(data))
+	return size
+}
+
+func sameModel(a, b model.Model) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	t := reflect.TypeOf(a)
+	return t == reflect.TypeOf(b) && reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+}
+
+func hybrid(c sdk.ContextManagementContext) model.TokenCount {
+	req := c.Request.Request()
+	previous := c.Previous
+	if previous == nil || previous.Request == nil || !sameModel(previous.Model, c.Agent.Parameters.Model) {
+		return estimate(req)
+	}
+	count := previous.Request.CachedTokenCount()
+	if !count.Known {
+		return estimate(req)
+	}
+	old := previous.Request.Request()
+	if !old.PreparedSystemPrompt().Equal(req.PreparedSystemPrompt()) || !sameTools(old.Tools(), req.Tools()) || old.Messages().Len() > req.Messages().Len() || !sameMessages(old.Messages(), req.Messages().Slice(0, old.Messages().Len())) {
+		return estimate(req)
+	}
+	extra := req.Messages().Slice(old.Messages().Len(), req.Messages().Len())
+	added := (132+messageBytes(extra)+3)/4 - 33
+	count.Tokens += min(added, math.MaxInt64-count.Tokens)
+	if extra.Len() > 0 && extra.At(0).Role() == model.Assistant && previous.OutputTokens > 0 {
+		visible := (132+messageBytes(extra.Slice(0, 1))+3)/4 - 33
+		added = max(0, previous.OutputTokens-visible)
+		count.Tokens += min(added, math.MaxInt64-count.Tokens)
+	}
+	count.Source = "reported_plus_estimate"
+	count.Accuracy = "estimated"
+	return count
+}
+
+func (c *Compactor) measure(ctx sdk.ContextManagementContext, p *sdk.PreparedRequest, useHybrid bool) (model.TokenCount, error) {
+	var count model.TokenCount
+	if useHybrid {
+		count = hybrid(ctx)
+	} else {
+		count = estimate(p.Request())
+	}
+	if !useHybrid || count.Tokens >= c.config.InputWindowTokens*4/5 {
+		native, err := c.nativeCount(ctx, p)
+		if err != nil {
+			return model.TokenCount{}, err
+		}
+		if native.Known {
+			return native, nil
+		}
+	}
+	return count, nil
+}
+
+func (c *Compactor) nativeCount(parent context.Context, p *sdk.PreparedRequest) (model.TokenCount, error) {
+	ctx, cancel := context.WithTimeout(parent, c.config.Timeout)
+	defer cancel()
+	count, err := p.TokenCount(ctx)
+	if errors.Is(err, model.ErrTokenCountingUnsupported) {
+		return model.TokenCount{}, nil
+	}
+	if err != nil {
+		return model.TokenCount{}, err
+	}
+	return count, nil
+}
+
+func sameMessages(a, b model.List[model.Message]) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := 0; i < a.Len(); i++ {
+		if !a.At(i).Equal(b.At(i)) {
+			return false
+		}
+	}
+	return true
+}
+func sameTools(a, b model.List[model.ToolDefinition]) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := 0; i < a.Len(); i++ {
+		if a.At(i) != b.At(i) {
+			return false
+		}
+	}
+	return true
+}
+
+// messageBytes estimates framing without serializing accumulated tool payloads.
+func messageBytes(messages model.List[model.Message]) int64 {
+	var size int64
+	for _, m := range messages.All() {
+		size += int64(len(m.Role())+m.PreparedText().Len()) + 32
+		for _, reasoning := range m.Reasoning().All() {
+			size += int64(len(reasoning)) + 8
+		}
+		for _, call := range m.ToolCalls().All() {
+			size += int64(len(call.ID())+len(call.Name())+call.Arguments().Len()) + 32
+		}
+		for _, result := range m.ToolResults().All() {
+			size += int64(2*len(result.CallID())+len(result.Name())+result.DataLen()) + 80
+			if result.HasError() {
+				size += int64(len(result.Error().Message)) + 16
+			}
+			if result.HasWork() {
+				info := result.Work()
+				size += int64(len(info.ID)+len(info.Kind)+len(info.Name)+len(info.AgentID)+len(info.InvokedByAgentID)+len(info.OriginTaskID)+len(info.Status)) + 128
+			}
+		}
+	}
+	return size
+}

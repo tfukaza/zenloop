@@ -1,0 +1,80 @@
+// Package api defines the version-one coding-worker display protocol.
+package api
+
+import "encoding/json"
+
+const Version = 1
+
+type Startup struct {
+	Token string `json:"token"`
+}
+type Ready struct {
+	Version int    `json:"version"`
+	URL     string `json:"url"`
+}
+type Error struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+}
+type MessageInput struct {
+	Text    string `json:"text"`
+	Urgency string `json:"urgency,omitempty"`
+}
+type Agent struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ParentID     string `json:"parent_id,omitempty"`
+	Status       string `json:"status"`
+	ActiveTaskID string `json:"active_task_id,omitempty"`
+	Model        string `json:"model"`
+}
+type Task struct {
+	ID      string `json:"id"`
+	AgentID string `json:"agent_id"`
+	Status  string `json:"status"`
+}
+type Work struct {
+	ID               string          `json:"id"`
+	Kind             string          `json:"kind"`
+	Name             string          `json:"name"`
+	AgentID          string          `json:"agent_id"`
+	InvokedByAgentID string          `json:"invoked_by_agent_id"`
+	Status           string          `json:"status"`
+	Output           json.RawMessage `json:"output,omitempty"`
+	Error            string          `json:"error,omitempty"`
+}
+type Session struct {
+	ID          string  `json:"id"`
+	RootAgentID string  `json:"root_agent_id"`
+	Closed      bool    `json:"closed"`
+	Agents      []Agent `json:"agents"`
+	Tasks       []Task  `json:"tasks"`
+	Background  []Work  `json:"background"`
+}
+type ContextMessage struct {
+	ID      string          `json:"id"`
+	Kind    string          `json:"kind,omitempty"`
+	Message json.RawMessage `json:"message"`
+}
+type QueuedMessage struct {
+	ID      string `json:"id"`
+	Text    string `json:"text"`
+	Urgency string `json:"urgency"`
+}
+type AgentDetail struct {
+	Agent          Agent            `json:"agent"`
+	Messages       []ContextMessage `json:"messages"`
+	QueuedMessages []QueuedMessage  `json:"queued_messages"`
+}
+type Receipt struct {
+	OperationID string `json:"operation_id"`
+	Status      string `json:"status"`
+	TaskID      string `json:"task_id,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+type Started struct {
+	TaskID string `json:"task_id"`
+}
+type Changed struct {
+	SessionID string `json:"session_id"`
+}

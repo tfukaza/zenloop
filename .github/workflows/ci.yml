@@ -1,0 +1,136 @@
+name: Go
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: sh scripts/generate-tools.sh -check
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: go -C garden test -race ./...
+      - run: go -C garden vet ./...
+      - run: go -C garden build ./cli ./examples/... ./evaluation/...
+      - run: go test -tags zenloop_all ./code/cli
+      - run: sh scripts/check-builds.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install psutil==7.2.2
+      - name: Repository deployment demo (no credentials)
+        run: python -m unittest discover -s scripts -p 'test_repository_demo.py' -v
+      - name: OpenShell deployment lifecycle tests (no runtime or credentials)
+        run: python3 -m unittest discover -s scripts -p 'test_openshell_demo.py' -v
+      - run: go -C examples/deployment/repository test ./...
+      - run: python -m unittest discover -s garden/evaluation -p 'test_resources*.py'
+      - run: python -m unittest discover -s experiments/search -p 'test_*.py'
+      - name: SWE-bench pilot runner tests (offline)
+        run: python -m unittest discover -s experiments/swebench -p 'test_*.py' -v
+      - name: Deterministic SDK Search resource checks
+        run: |
+          go build -o "$RUNNER_TEMP/search-probe" ./experiments/search
+          python experiments/search/measure.py --worker "$RUNNER_TEMP/search-probe" --output "$RUNNER_TEMP/search-resources" --repeats 1
+      - name: Deterministic resource checks
+        run: python garden/evaluation/resources.py --suite quick --output "$RUNNER_TEMP/resources-quick"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resources-quick-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/resources-quick
+            ${{ runner.temp }}/search-resources
+  garden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: garden/go.mod
+          cache-dependency-path: |
+            go.sum
+            garden/go.sum
+      - name: Build pinned Valkey
+        run: |
+          curl --fail --location https://github.com/valkey-io/valkey/archive/refs/tags/9.1.3.tar.gz --output "$RUNNER_TEMP/valkey.tar.gz"
+          echo "184e34ed2d9b51879b682b5b15205e2b9d677c60280e3cb453be8f520d04e293  $RUNNER_TEMP/valkey.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/valkey.tar.gz" -C "$RUNNER_TEMP"
+          make -C "$RUNNER_TEMP/valkey-9.1.3" -j2 MALLOC=libc BUILD_TLS=no
+          echo "ZENLOOP_TEST_VALKEY_BINARY=$RUNNER_TEMP/valkey-9.1.3/src/valkey-server" >> "$GITHUB_ENV"
+      - run: python3 -m unittest discover -s garden/scripts -p 'test_*.py'
+      - run: python3 garden/scripts/test-integration.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install psutil==7.2.2
+      - name: Deterministic remote resource check
+        run: python garden/evaluation/resources.py --case history-one-remote --valkey "$ZENLOOP_TEST_VALKEY_BINARY" --output "$RUNNER_TEMP/resources-remote"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resources-remote
+          path: ${{ runner.temp }}/resources-remote
+  sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: docker build -t zenloop-sandbox:test -f containers/sandbox/Dockerfile .
+      - run: go test -race ./sdk/tool/sandbox/docker -count=1
+        env:
+          ZENLOOP_DOCKER_TESTS: '1'
+          ZENLOOP_SANDBOX_IMAGE: zenloop-sandbox:test
+      - run: go test -race -tags zenloop_sandbox_docker ./code/cli -run '^(TestCLISandbox.*|TestCLIExplicitDockerAdapter|TestCLIDockerHelpAndMissingImage)$' -count=1
+      - run: go run ./examples/sandbox -image zenloop-sandbox:test
+
+  container-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: docker build -f containers/code/Dockerfile -t zenloop-code:demo .
+      - run: python3 -m unittest discover -s scripts -p 'test_container_demo.py' -v
+        env:
+          ZENLOOP_DOCKER_TESTS: '1'
+          ZENLOOP_CODE_IMAGE: zenloop-code:demo
+
+  agentgateway-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: docker build -f containers/code/Dockerfile -t zenloop-code:demo .
+      - run: docker build -f examples/deployment/Dockerfile -t zenloop-deployment-example:demo .
+      - name: Pull pinned gateway and synthetic fixture runtime
+        run: |
+          docker pull cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+          docker pull python:3.12-slim
+      - run: python3 -m unittest discover -s scripts -p 'test_agentgateway_demo.py' -v
+        env:
+          ZENLOOP_DOCKER_TESTS: '1'
+
+  garden-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: docker build -f containers/garden.Dockerfile -t zenloop-garden:demo .
+      - run: docker build -f examples/deployment/team/Dockerfile -t zenloop-team:demo .
+      - run: python3 -m unittest discover -s scripts -p 'test_garden_demo.py' -v
+        env:
+          ZENLOOP_DOCKER_TESTS: '1'

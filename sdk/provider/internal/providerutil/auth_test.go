@@ -1,0 +1,165 @@
+package providerutil
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/tfukaza/zenloop/sdk/credential"
+	"github.com/tfukaza/zenloop/sdk/provider"
+)
+
+type privateAuthError struct{}
+
+func (*privateAuthError) Error() string { return "PRIVATE_SENTINEL" }
+
+func TestAuthenticationFailurePreservesIdentityWithoutRequest(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	t.Cleanup(server.Close)
+	cause := &privateAuthError{}
+	for _, connection := range []provider.ConnectionConfig{
+		{Credential: credential.FromFunc(func(context.Context) (string, error) { return "", cause })},
+		{Authenticate: func(context.Context, *http.Request) error { return cause }},
+	} {
+		h := HTTP{Provider: "openai", BaseURL: server.URL, Connection: connection}
+		_, err := h.Post(t.Context(), "responses", map[string]any{}, nil)
+		var typed *privateAuthError
+		if err == nil || !errors.Is(err, cause) || !errors.As(err, &typed) || strings.Contains(err.Error(), "PRIVATE_SENTINEL") {
+			t.Fatalf("unsafe error: %v", err)
+		}
+	}
+	for _, value := range []string{"", "bad\x01value", strings.Repeat("x", credential.MaxBytes+1)} {
+		h := HTTP{Provider: "openai", BaseURL: server.URL, Connection: provider.ConnectionConfig{Credential: credential.FromFunc(func(context.Context) (string, error) { return value, nil })}}
+		if _, err := h.Post(t.Context(), "responses", map[string]any{}, nil); err == nil {
+			t.Fatal("invalid callback key accepted")
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("authentication failure reached provider")
+	}
+}
+
+func TestAuthenticationCallbacksAreConcurrentAndReceiveFinalHeaders(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		t.Run(map[bool]string{false: "key", true: "request"}[custom], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			t.Cleanup(cancel)
+			entered := make(chan string, 2)
+			release := make(chan struct{})
+			var once sync.Once
+			t.Cleanup(func() { once.Do(func() { close(release) }) })
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Header.Get("Authorization") != "Bearer key" {
+					t.Error("authentication header missing")
+				}
+				w.Write([]byte(`{}`))
+			}))
+			t.Cleanup(server.Close)
+			type contextKey struct{}
+			wait := func(c context.Context) error {
+				entered <- c.Value(contextKey{}).(string)
+				select {
+				case <-release:
+					return nil
+				case <-c.Done():
+					return c.Err()
+				}
+			}
+			connection := provider.ConnectionConfig{Credential: credential.FromFunc(func(c context.Context) (string, error) { return "key", wait(c) })}
+			if custom {
+				connection = provider.ConnectionConfig{Authenticate: func(c context.Context, r *http.Request) error {
+					if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Native-Version") != "v1" {
+						t.Error("auth ran before ordinary headers")
+					}
+					if err := wait(c); err != nil {
+						return err
+					}
+					r.Header.Set("Authorization", "Bearer key")
+					return nil
+				}}
+			}
+			h := HTTP{Provider: "openai", BaseURL: server.URL, Connection: connection, Headers: http.Header{"Native-Version": []string{"v1"}}}
+			var workers sync.WaitGroup
+			workers.Add(2)
+			t.Cleanup(func() { cancel(); once.Do(func() { close(release) }); workers.Wait() })
+			done := make(chan error, 2)
+			for _, name := range []string{"first", "second"} {
+				go func() {
+					defer workers.Done()
+					_, err := h.Post(context.WithValue(ctx, contextKey{}, name), "responses", map[string]any{}, nil)
+					done <- err
+				}()
+			}
+			names := map[string]bool{}
+			for range 2 {
+				select {
+				case name := <-entered:
+					names[name] = true
+				case <-ctx.Done():
+					t.Fatal("callbacks did not overlap")
+				}
+			}
+			if !names["first"] || !names["second"] {
+				t.Fatal("callback contexts mixed")
+			}
+			once.Do(func() { close(release) })
+			for range 2 {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-ctx.Done():
+					t.Fatal("request did not finish")
+				}
+			}
+			if requests.Load() != 2 {
+				t.Fatal("wrong request count")
+			}
+		})
+	}
+}
+
+func TestAuthenticationCanRestoreBodyForSigning(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		data, err := io.ReadAll(r.Body)
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != r.Header.Get("X-Signature") {
+			t.Errorf("payload changed: %q %v", data, err)
+		}
+		w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	h := HTTP{Provider: "openai", BaseURL: server.URL, Connection: provider.ConnectionConfig{Authenticate: func(_ context.Context, r *http.Request) error {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			return err
+		}
+		r.Header.Set("X-Signature", fmt.Sprintf("%x", sha256.Sum256(data)))
+		if err := r.Body.Close(); err != nil {
+			return err
+		}
+		body, err := r.GetBody()
+		r.Body = body
+		return err
+	}}}
+	if _, err := h.Post(t.Context(), "responses", map[string]any{"native": "preserved"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("signer did not send request")
+	}
+}

@@ -1,0 +1,503 @@
+package yaml_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	codeyaml "github.com/tfukaza/zenloop/code/yaml"
+	"github.com/tfukaza/zenloop/internal/testfixture"
+
+	"github.com/tfukaza/zenloop/code"
+	"github.com/tfukaza/zenloop/sdk"
+	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/model"
+)
+
+func writeHarnessFile(t *testing.T, root, relative, text string) string {
+	t.Helper()
+	if relative == ".agent/config.yaml" {
+		text = testfixture.RootYAML(text)
+	}
+	path := filepath.Join(root, relative)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+func valuePointer[T any](v T) *T { return &v }
+
+type harnessModel func(context.Context, model.Request) (model.Response, error)
+
+func (harnessModel) ModelID() string           { return "test" }
+func (harnessModel) InputContextWindow() int64 { return 128000 }
+
+func (f harnessModel) Generate(ctx context.Context, r model.Request) (model.Response, error) {
+	return f(ctx, r)
+}
+
+type modelRecorder struct {
+	selections []code.ModelDefinition
+	generated  atomic.Int32
+	limit      int
+}
+
+func (r *modelRecorder) factory(_ context.Context, selection code.ModelDefinition) (model.Model, error) {
+	if r.limit > 0 && len(r.selections) >= r.limit {
+		return nil, fmt.Errorf("model factory exceeded %d selected definitions", r.limit)
+	}
+	r.selections = append(r.selections, selection)
+	return harnessModel(func(context.Context, model.Request) (model.Response, error) {
+		r.generated.Add(1)
+		return model.Response{}, errors.New("loading must not invoke inference")
+	}), nil
+}
+func toolNames(def *sdk.Agent) []string {
+	var names []string
+	for _, tool := range def.Tools {
+		names = append(names, tool.Definition().Name)
+	}
+	return names
+}
+func rootModelOverride(id string) code.AgentConfigUpdate {
+	return code.AgentConfigUpdate{Model: code.ModelOverrides{ID: valuePointer(id)}}
+}
+
+func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "workspace")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessFile(t, parent, ".agent/config.yaml", "invalid ancestor config")
+	home := t.TempDir()
+	writeHarnessFile(t, home, ".agent/config.yaml", "invalid home config")
+	writeHarnessFile(t, home, ".pi/agent/SYSTEM.md", "HOME GUIDANCE")
+	t.Setenv("HOME", home)
+	writeHarnessFile(t, dir, ".agent/subagent/nested/ignored.md", "invalid nested file")
+	writeHarnessFile(t, dir, ".agent/subagent/ignored.txt", "invalid other extension")
+	writeHarnessFile(t, dir, ".agent/skills/unselected/SKILL.md", "---\nname: unselected\ndescription: Not selected\n---\nPRIVATE")
+	recorder := &modelRecorder{}
+	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: rootModelOverride("root-model"), ResolveModel: recorder.factory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Config.WorkingDir != dir || !reflect.DeepEqual(toolNames(cfg.Root), []string{"bash", "edit", "glob", "read", "search", "write"}) || len(cfg.Root.Skills) != 0 || len(cfg.Root.Subagents) != 0 {
+		t.Fatalf("fallback: %+v, tools %v", cfg, toolNames(cfg.Root))
+	}
+	if cfg.Root.Parameters.DeleteOnTaskEnd {
+		t.Fatal("agents must be retained by default")
+	}
+	if cfg.Root.Parameters.MaxModelCalls != 32 || cfg.Root.Parameters.MaxConcurrentTools != 4 || cfg.Root.Parameters.ModelTimeout != 120*time.Second || cfg.Root.Parameters.ToolTimeout != 60*time.Second {
+		t.Fatalf("defaults: %+v", cfg.Root.Parameters)
+	}
+	if len(recorder.selections) != 1 || recorder.selections[0].ID != "root-model" || recorder.selections[0].MaxOutputTokens != 4096 || recorder.generated.Load() != 0 {
+		t.Fatalf("unexpected model binding: %+v", recorder.selections)
+	}
+	session, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: rootModelOverride("root-model"), ResolveModel: recorder.factory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close(context.Background()) })
+	if len(session.Agents()) != 1 || len(session.Tasks()) != 0 || recorder.generated.Load() != 0 {
+		t.Fatal("harness construction created runtime work")
+	}
+}
+
+func TestLoadSessionBaselineAndFileGraph(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".agent/config.yaml", `name: coder
+model: {client: baseline-provider, id: baseline-model, max_output_tokens: 99}
+system_prompt: Baseline guidance
+tools: [read]
+skills: [selected]
+subagents: [reviewer, tester]
+limits: {max_model_calls: 8, model_timeout: 3s}
+`)
+	writeHarnessFile(t, dir, ".agent/skills/selected/SKILL.md", "---\nname: selected\ndescription: Selected skill\n---\nPRIVATE")
+	writeHarnessFile(t, dir, ".agent/subagent/review.md", `---
+name: reviewer
+description: Reviews code
+model: {id: review-model}
+tools: []
+skills: []
+subagents: [reviewer, tester]
+limits: {max_model_calls: 5}
+---
+Review guidance.
+`)
+	writeHarnessFile(t, dir, ".agent/subagent/test.md", "---\nname: tester\ndescription: Tasks tests\nsubagents: []\n---\n\n")
+	writeHarnessFile(t, dir, ".agent/subagent/unused.md", "---\nname: unused\ndescription: Not selected\nmodel: {client: unavailable, id: unused}\nsubagents: []\n---\nUnused guidance")
+	tools := []string{"bash"}
+	recorder := &modelRecorder{limit: 4}
+	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory, RootOverrides: code.AgentConfigUpdate{
+		Model:        code.ModelOverrides{Client: valuePointer("root-provider"), ID: valuePointer("root-model"), MaxOutputTokens: valuePointer(4096)},
+		SystemPrompt: valuePointer(""), Tools: &tools, Limits: code.LimitsOverrides{ToolTimeout: valuePointer(7 * time.Second)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSelections := []code.ModelDefinition{
+		{Client: "root-provider", ID: "root-model", MaxOutputTokens: 4096},
+		{Client: "baseline-provider", ID: "review-model", MaxOutputTokens: 99},
+		{Client: "baseline-provider", ID: "baseline-model", MaxOutputTokens: 99},
+		{Client: "unavailable", ID: "unused", MaxOutputTokens: 99},
+	}
+	if !reflect.DeepEqual(recorder.selections, wantSelections) || recorder.generated.Load() != 0 {
+		t.Fatalf("factory selections: %+v; want %+v", recorder.selections, wantSelections)
+	}
+	root := cfg.Root
+	if len(root.Subagents) != 2 {
+		t.Fatalf("children: %+v", root.Subagents)
+	}
+	reviewer, tester := root.Subagents[0], root.Subagents[1]
+	if reviewer.Name != "reviewer" || tester.Name != "tester" || len(reviewer.Subagents) != 2 || reviewer.Subagents[0] != reviewer || reviewer.Subagents[1] != tester || len(tester.Subagents) != 0 {
+		t.Fatal("file graph identity/order changed")
+	}
+	if root.Parameters.SystemPrompt != "" || root.Parameters.ToolTimeout != 7*time.Second || root.Parameters.MaxModelCalls != 8 || !reflect.DeepEqual(toolNames(root), []string{"bash"}) {
+		t.Fatalf("root overrides: %+v", root.Parameters)
+	}
+	if reviewer.Parameters.SystemPrompt != "Review guidance.\n" || reviewer.Parameters.MaxModelCalls != 5 || len(reviewer.Tools) != 0 || len(reviewer.Skills) != 0 || reviewer.Parameters.ToolTimeout != 60*time.Second {
+		t.Fatalf("reviewer overrides: %+v", reviewer)
+	}
+	if tester.Parameters.SystemPrompt != "Baseline guidance" || tester.Parameters.MaxModelCalls != 8 || tester.Parameters.ModelTimeout != 3*time.Second || !reflect.DeepEqual(toolNames(tester), []string{"read"}) || len(tester.Skills) != 1 || tester.Skills[0].Name != "selected" {
+		t.Fatalf("grandchild inherited parent/root instead of baseline: %+v", tester)
+	}
+	tools[0] = "write"
+	writeHarnessFile(t, dir, ".agent/config.yaml", "system_prompt: changed on disk\n")
+	if !reflect.DeepEqual(toolNames(root), []string{"bash"}) || tester.Parameters.SystemPrompt != "Baseline guidance" {
+		t.Fatal("source edits changed loaded configuration")
+	}
+}
+
+func TestLoadSessionRejectsInvalidDiscoveryBeforeBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"empty root", map[string]string{".agent/config.yaml": ""}},
+		{"duplicate names", map[string]string{".agent/subagent/a.md": "---\nname: same\ndescription: A\nsubagents: []\n---\n", ".agent/subagent/b.md": "---\nname: same\ndescription: B\nsubagents: []\n---\n"}},
+		{"unknown root subagent", map[string]string{".agent/config.yaml": "subagents: [compiled-only]\n"}},
+		{"unknown skill", map[string]string{".agent/config.yaml": "skills: [missing]\n"}},
+		{"invalid unselected file", map[string]string{".agent/subagent/unused.md": "not frontmatter"}},
+		{"invalid unselected settings", map[string]string{".agent/subagent/unused.md": "---\nname: unused\ndescription: Unused\ntools: [unknown]\n---\n"}},
+		{"unresolved unselected reference", map[string]string{".agent/subagent/unused.md": "---\nname: unused\ndescription: Unused\nsubagents: [missing]\n---\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for path, body := range tc.files {
+				writeHarnessFile(t, dir, path, body)
+				if body == "" {
+					if err := os.WriteFile(filepath.Join(dir, path), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			recorder := &modelRecorder{}
+			cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: rootModelOverride("test"), ResolveModel: recorder.factory})
+			var configErr *sdk.ConfigError
+			if !errors.As(err, &configErr) || cfg.Root != nil || len(recorder.selections) != 0 {
+				t.Fatalf("invalid discovery: config=%+v, err=%v, selections=%+v", cfg, err, recorder.selections)
+			}
+		})
+	}
+}
+
+func TestLoadSessionBoundsAndEncoding(t *testing.T) {
+	for _, path := range []string{".agent/config.yaml", ".agent/subagent/unused.md"} {
+		for _, mode := range []string{"oversized", "invalid UTF-8"} {
+			t.Run(path+"/"+mode, func(t *testing.T) {
+				dir := t.TempDir()
+				payload := strings.Repeat("x", 1<<20)
+				if mode == "invalid UTF-8" {
+					payload = "\xff"
+				}
+				body := "system_prompt: |\n  " + payload + "\n"
+				if strings.HasSuffix(path, ".md") {
+					body = "---\nname: unused\ndescription: Unused\nsubagents: []\n---\n" + payload
+				}
+				writeHarnessFile(t, dir, path, body)
+				recorder := &modelRecorder{}
+				_, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: rootModelOverride("test"), ResolveModel: recorder.factory})
+				if err == nil || !strings.Contains(err.Error(), path) || len(recorder.selections) != 0 {
+					t.Fatalf("invalid text accepted: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestLoadSessionHostSymlinkDiscovery(t *testing.T) {
+	for _, source := range []string{"config", "agent file", "agent directory", "skills directory"} {
+		t.Run(source, func(t *testing.T) {
+			dir, outside := t.TempDir(), t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, ".agent", "subagent"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			target := writeHarnessFile(t, outside, "config.yaml", testfixture.RootYAML("model: {id: outside}\nsystem_prompt: External guidance\n"))
+			link := filepath.Join(dir, ".agent", "config.yaml")
+			switch source {
+			case "agent file":
+				target = writeHarnessFile(t, outside, "worker.md", "---\nname: worker\ndescription: Worker\nmodel: {id: test}\ncompaction: {enabled: false}\nsubagents: []\n---\n")
+				link = filepath.Join(dir, ".agent", "subagent", "worker.md")
+			case "agent directory":
+				target = filepath.Dir(writeHarnessFile(t, outside, "agents/worker.md", "---\nname: worker\ndescription: Worker\nmodel: {id: test}\ncompaction: {enabled: false}\n---\n"))
+				link = filepath.Join(dir, ".agent", "subagent")
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+			case "skills directory":
+				writeHarnessFile(t, outside, "skills/example/SKILL.md", "---\nname: example\ndescription: Example\n---\nPRIVATE")
+				target = filepath.Join(outside, "skills")
+				link = filepath.Join(dir, ".agent", "skills")
+			}
+			relative, err := filepath.Rel(filepath.Dir(link), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(relative, link); err != nil {
+				t.Fatal(err)
+			}
+			recorder := &modelRecorder{}
+			overrides := rootModelOverride("test")
+			if source == "agent file" || source == "agent directory" {
+				overrides.Subagents = valuePointer([]string{"worker"})
+			}
+			if source == "skills directory" {
+				overrides.Skills = valuePointer([]string{"example"})
+			}
+			cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: overrides, ResolveModel: recorder.factory})
+			if err != nil || len(recorder.selections) == 0 || recorder.generated.Load() != 0 {
+				t.Fatalf("host discovery failed: %v", err)
+			}
+			switch source {
+			case "config":
+				if cfg.Root.Parameters.SystemPrompt != "External guidance" {
+					t.Fatal("external config not loaded")
+				}
+			case "agent file", "agent directory":
+				if len(cfg.Root.Subagents) != 1 || cfg.Root.Subagents[0].Name != "worker" {
+					t.Fatal("external agent not loaded")
+				}
+			case "skills directory":
+				if len(cfg.Root.Skills) != 1 || cfg.Root.Skills[0].Name != "example" {
+					t.Fatal("external skill not loaded")
+				}
+			}
+		})
+	}
+	t.Run("contained symlinks", func(t *testing.T) {
+		dir := t.TempDir()
+		writeHarnessFile(t, dir, "configuration.yaml", testfixture.RootYAML("model: {id: baseline}\nsubagents: [worker]\n"))
+		writeHarnessFile(t, dir, "worker-source.md", "---\nname: worker\ndescription: Worker\nmodel: {id: test}\ncompaction: {enabled: false}\nsubagents: []\n---\n")
+		if err := os.MkdirAll(filepath.Join(dir, ".agent", "subagent"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for link, target := range map[string]string{".agent/config.yaml": "../configuration.yaml", ".agent/subagent/alias.md": "../../worker-source.md"} {
+			if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recorder := &modelRecorder{}
+		cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory})
+		if err != nil || len(cfg.Root.Subagents) != 1 || cfg.Root.Subagents[0].Name != "worker" {
+			t.Fatalf("contained source: %+v, %v", cfg, err)
+		}
+	})
+}
+
+func TestHarnessCustomizationAndSkillReads(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: test}\nsystem_prompt: YAML guidance\ntools: [read]\nskills: [selected]\n")
+	skillPath := writeHarnessFile(t, dir, ".agent/skills/selected/SKILL.md", "---\nname: selected\ndescription: Selected skill\n---\nINITIAL PRIVATE BODY")
+	writeHarnessFile(t, dir, "input.txt", "workspace content")
+	calls := 0
+	client := harnessModel(func(_ context.Context, req model.Request) (model.Response, error) {
+		calls++
+		if !strings.Contains(req.SystemPrompt(), "<system-prompt>\nCUSTOM GUIDANCE\n</system-prompt>") || !strings.Contains(req.SystemPrompt(), "Selected skill") || strings.Contains(req.SystemPrompt(), "PRIVATE BODY") || req.Tools().Len() != 3 || req.Tools().At(0).Name() != "read" || req.Tools().At(1).Name() != "spawn_agent" || req.Tools().At(2).Name() != "load_skill" || req.Messages().At(0).Role() != model.User {
+			return model.Response{}, fmt.Errorf("root request: %+v", req)
+		}
+		if calls > 1 {
+			results := req.Messages().At(req.Messages().Len() - 1).ToolResults()
+			if results.Len() != 1 || (results.At(0).HasError()) {
+				return model.Response{}, fmt.Errorf("tool results: %+v", results)
+			}
+			if calls == 2 && !strings.Contains(results.At(0).Data().String(), "UPDATED PRIVATE BODY") {
+				return model.Response{}, fmt.Errorf("skill not loaded on demand: %q", results.At(0).Data())
+			}
+			var read struct{ Text string }
+			if err := results.At(0).Data().Decode(&read); err != nil {
+				return model.Response{}, err
+			}
+			if calls == 3 && read.Text != "1: workspace content\n" {
+				return model.Response{}, fmt.Errorf("wrong read: %q", results.At(0).Data())
+			}
+		}
+		switch calls {
+		case 1:
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "skill", Name: "load_skill", Arguments: json.RawMessage(`{"name":"selected"}`)})}}), StopReason: model.ToolCalls}, nil
+		case 2:
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "read", Name: "read", Arguments: json.RawMessage(`{"path":"input.txt"}`)})}}), StopReason: model.ToolCalls}, nil
+		case 3:
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
+		default:
+			return model.Response{}, errors.New("extra model request")
+		}
+	})
+	cfg, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return client, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 || cfg.Root.Parameters.SystemPrompt != "YAML guidance" || cfg.Root.Callbacks.SystemPrompt != nil {
+		t.Fatal("loader executed or changed guidance")
+	}
+	if err := os.WriteFile(skillPath, []byte("UPDATED PRIVATE BODY"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Root.Callbacks.SystemPrompt = func(sdk.PromptContext) (string, error) { return "CUSTOM GUIDANCE", nil }
+	cfg.Root.Subagents = append(cfg.Root.Subagents, &sdk.Agent{Name: "go-helper", Description: "Compiled helper", Parameters: agentctx.AgentParameters{Model: client}})
+	session, err := sdk.NewSession(t.Context(), cfg.Root, cfg.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close(context.Background()) })
+	err = session.Start("task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := session.Wait(t.Context())
+	if err != nil || result.Text != "done" || calls != 3 || len(session.Agents()) != 1 {
+		t.Fatalf("root run: %+v, %v, calls %d", result, err, calls)
+	}
+}
+
+func TestHarnessConstructionFailures(t *testing.T) {
+	sentinel := errors.New("callback failed")
+	for _, mode := range []string{"nil context", "unknown provider", "missing model", "child missing baseline model", "callback error", "nil model", "canceled before load", "canceled by callback"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			options := codeyaml.SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: t.TempDir(), RootOverrides: rootModelOverride("test")}
+			var wantErr error
+			options.ResolveModel = func(context.Context, code.ModelDefinition) (model.Model, error) { return harnessModel(nil), nil }
+			switch mode {
+			case "nil context":
+				ctx = nil
+			case "unknown provider":
+				options.ResolveModel = nil
+				options.RootOverrides.Model.Client = new("unknown-provider")
+			case "missing model":
+				options.RootOverrides = code.AgentConfigUpdate{}
+			case "child missing baseline model":
+				writeHarnessFile(t, options.WorkingDir, ".agent/config.yaml", "subagents: [worker]\n")
+				writeHarnessFile(t, options.WorkingDir, ".agent/subagent/worker.md", "---\nname: worker\ndescription: Worker\nsubagents: []\n---\n")
+			case "callback error":
+				wantErr = sentinel
+				options.ResolveModel = func(context.Context, code.ModelDefinition) (model.Model, error) { return nil, sentinel }
+			case "nil model":
+				options.ResolveModel = func(context.Context, code.ModelDefinition) (model.Model, error) { return nil, nil }
+			case "canceled before load":
+				wantErr = context.Canceled
+				cancel()
+			case "canceled by callback":
+				wantErr = context.Canceled
+				options.ResolveModel = func(context.Context, code.ModelDefinition) (model.Model, error) {
+					cancel()
+					return harnessModel(nil), nil
+				}
+			}
+			session, err := codeyaml.NewSession(ctx, options)
+			if session != nil {
+				_ = session.Close(context.Background())
+				t.Fatal("failed load published session")
+			}
+			var configErr *sdk.ConfigError
+			if !errors.As(err, &configErr) || (wantErr != nil && !errors.Is(err, wantErr)) {
+				t.Fatalf("construction: %v; want %v", err, wantErr)
+			}
+			entries, readErr := os.ReadDir(options.TranscriptDir)
+			if readErr != nil || len(entries) != 0 {
+				t.Fatalf("failed load created transcript: %v, %v", entries, readErr)
+			}
+		})
+	}
+}
+
+func TestLoadSessionMutualReferences(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: baseline}\nsubagents: [a]\n")
+	writeHarnessFile(t, dir, ".agent/subagent/a.md", "---\nname: a\ndescription: A\nsubagents: [b]\n---\n")
+	writeHarnessFile(t, dir, ".agent/subagent/b.md", "---\nname: b\ndescription: B\nsubagents: [a]\n---\n")
+	recorder := &modelRecorder{limit: 4}
+	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Root.Subagents[0]
+	if len(a.Subagents) != 1 || a.Subagents[0].Name != "b" || a.Subagents[0].Subagents[0] != a || len(recorder.selections) != 3 || recorder.generated.Load() != 0 {
+		t.Fatal("mutual file reference was not preserved or was bound repeatedly")
+	}
+}
+
+func TestLoadSessionRejectsWrongFileKinds(t *testing.T) {
+	for _, path := range []string{".agent/config.yaml", ".agent/subagent", ".agent/skills"} {
+		t.Run(path, func(t *testing.T) {
+			dir := t.TempDir()
+			if path == ".agent/config.yaml" {
+				if err := os.MkdirAll(filepath.Join(dir, path), 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeHarnessFile(t, dir, path, "regular file instead of directory")
+			}
+			recorder := &modelRecorder{}
+			_, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: rootModelOverride("test"), ResolveModel: recorder.factory})
+			if err == nil || len(recorder.selections) != 0 {
+				t.Fatalf("wrong file kind accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadSessionRejectsCallbackCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg, err := loadEffectiveSession(t, ctx, codeyaml.SessionConfig{
+		WorkingDir: t.TempDir(), RootOverrides: rootModelOverride("test"),
+		ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) {
+			cancel()
+			return harnessModel(nil), nil
+		},
+	})
+	var configErr *sdk.ConfigError
+	if cfg.Root != nil || !errors.Is(err, context.Canceled) || !errors.As(err, &configErr) {
+		t.Fatalf("loader returned usable configuration after cancellation: %+v, %v", cfg, err)
+	}
+}
+
+// loadEffectiveSession inspects selections through the public runtime preparation.
+func loadEffectiveSession(t *testing.T, ctx context.Context, cfg codeyaml.SessionConfig) (code.SessionSetup, error) {
+	t.Helper()
+	setup, err := codeyaml.LoadSession(ctx, cfg)
+	if err != nil {
+		return setup, err
+	}
+	session, err := sdk.NewSession(ctx, setup.Root, setup.Config)
+	if err != nil {
+		return code.SessionSetup{}, err
+	}
+	defer session.Close(context.Background())
+	setup.Root = session.EffectiveDefinition()
+	return setup, nil
+}

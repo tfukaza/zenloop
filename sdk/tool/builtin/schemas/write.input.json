@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "content": {
+      "description": "Complete file content",
+      "type": "string"
+    },
+    "path": {
+      "description": "Absolute or session-relative file path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "content"
+  ],
+  "type": "object"
+}

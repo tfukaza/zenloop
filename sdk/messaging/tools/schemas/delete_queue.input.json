@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "discard": {
+      "type": "boolean"
+    },
+    "queue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "queue"
+  ],
+  "type": "object"
+}

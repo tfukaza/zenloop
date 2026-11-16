@@ -1,0 +1,249 @@
+package builtin
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/workspace"
+)
+
+const defaultReadLines = 2000
+
+const (
+	ReadFileName        = "read"
+	ReadFileDescription = "Read numbered UTF-8 lines from a regular session-relative or absolute file. start_line is one-based and end_line is inclusive. Without end_line, return up to 2,000 lines starting at start_line (default 1). Text uses '42: content' prefixes and LF endings; omit these prefixes when editing or reusing file content. Results report the returned range, next_line (null at EOF), and truncation. Resume next_cursor with path and cursor only; the original range continues. Changed files require restarting the read. Absolute paths and parent paths are allowed."
+)
+
+// zenloop:input-schema schemas/read.input.json
+// zenloop:output-schema schemas/read.output.json
+type ReadFile struct{ MaxBytes int64 }
+
+type ReadFileInput struct {
+	Path   string  `json:"path"`
+	Cursor *string `json:"cursor"`
+	Start  *int    `json:"start_line"`
+	End    *int    `json:"end_line"`
+}
+
+// ReadFileOutput describes the returned range. Empty results have zero line
+// numbers. NextLine is nil at EOF. Truncated means the default page or byte budget
+// limited the response; satisfying an explicit range is not truncation. NextCursor
+// continues the original range and is nil when that range or the file is complete.
+type ReadFileOutput struct {
+	Path       string  `json:"path"`
+	Text       string  `json:"text"`
+	StartLine  int     `json:"start_line"`
+	EndLine    int     `json:"end_line"`
+	Truncated  bool    `json:"truncated"`
+	NextLine   *int    `json:"next_line"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+func (r ReadFile) Run(c tool.Context, args ReadFileInput) (*ReadFileOutput, error) {
+
+	maxBytes := r.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = workspace.DefaultMaxReadBytes
+	}
+	if maxBytes < 1 || maxBytes == math.MaxInt64 {
+		return nil, fmt.Errorf("invalid file-read limit")
+	}
+	if args.Cursor != nil && (args.Start != nil || args.End != nil) {
+		return nil, fmt.Errorf("cursor cannot be combined with start_line or end_line")
+	}
+	if c.Files == nil {
+		return nil, fmt.Errorf("read requires a session working directory")
+	}
+	resolved, err := c.Files.Resolve(args.Path)
+	if err != nil {
+		return nil, err
+	}
+	key, err := pageQueryKey("read", struct {
+		Path, Resolved, WorkingDir string
+		MaxBytes                   int64
+	}{args.Path, resolved, c.Files.WorkingDir(), maxBytes})
+	if err != nil {
+		return nil, err
+	}
+	position := readPosition{Line: 1, End: args.End}
+	if args.Start != nil {
+		position.Line = *args.Start
+	}
+	if args.Cursor != nil {
+		if err := decodePageCursor(*args.Cursor, "read", key, &position); err != nil {
+			return nil, err
+		}
+	}
+	if position.Line < 1 || position.Offset < 0 || position.End != nil && *position.End < position.Line {
+		return nil, fmt.Errorf("invalid read range or cursor position")
+	}
+	start := position.Line
+	end := math.MaxInt
+	if start <= math.MaxInt-defaultReadLines+1 {
+		end = start + defaultReadLines - 1
+	}
+	if position.End != nil {
+		end = *position.End
+	}
+	if err := c.Err(); err != nil {
+		return nil, err
+	}
+	file, err := c.Files.OpenRead(args.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	source := readFileSource(info)
+	if args.Cursor != nil {
+		if source != position.Source {
+			return nil, fmt.Errorf("file changed; restart read without cursor")
+		}
+		if position.Offset > source.Size {
+			return nil, fmt.Errorf("cursor offset exceeds file size")
+		}
+		if _, err := file.Seek(position.Offset, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	offset := readOffset{Reader: file, bytes: position.Offset}
+	reader := bufio.NewReader(&offset)
+	nextOffset := position.Offset
+	first := 1
+	if args.Cursor != nil {
+		first = start
+	}
+	out := ReadFileOutput{Path: args.Path}
+	var text strings.Builder
+	var scratch []byte
+	for number := first; ; number++ {
+		lineOffset := offset.bytes - int64(reader.Buffered())
+		selected := number >= start
+		prefix := ""
+		available := int64(0)
+		if selected {
+			prefix = strconv.Itoa(number) + ": "
+			available = maxBytes - int64(text.Len()) - int64(len(prefix)) - 1
+		}
+		line, exists, overflow, err := readDisplayLine(c.Context, reader, scratch, available, selected)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			break
+		}
+		if selected {
+			if overflow {
+				if out.StartLine == 0 {
+					return nil, fmt.Errorf("line %d exceeds numbered read limit of %d bytes; use bash or increase the host limit", number, maxBytes)
+				}
+				out.Truncated = true
+				next := number
+				out.NextLine = &next
+				nextOffset = lineOffset
+				break
+			}
+			text.WriteString(prefix)
+			text.Write(line)
+			scratch = line[:0]
+			text.WriteByte('\n')
+			if out.StartLine == 0 {
+				out.StartLine = number
+			}
+			out.EndLine = number
+		}
+		if number == end {
+			if err := c.Err(); err != nil {
+				return nil, err
+			}
+			_, err := reader.Peek(1)
+			if err != nil && err != io.EOF {
+				return nil, err
+			}
+			if err == nil {
+				if number == math.MaxInt {
+					return nil, fmt.Errorf("file line number exceeds supported range")
+				}
+				next := number + 1
+				out.NextLine = &next
+				out.Truncated = position.End == nil
+				nextOffset = offset.bytes - int64(reader.Buffered())
+			}
+			break
+		}
+	}
+	if err := c.Err(); err != nil {
+		return nil, err
+	}
+	continues := out.NextLine != nil && (position.End == nil || *out.NextLine <= *position.End)
+	if args.Cursor != nil || continues {
+		after, err := file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if source != readFileSource(after) {
+			return nil, fmt.Errorf("file changed while reading; restart read without cursor")
+		}
+	}
+	if continues {
+		token, err := encodePageCursor("read", key, readPosition{Offset: nextOffset, Line: *out.NextLine, End: position.End, Source: source})
+		if err != nil {
+			return nil, err
+		}
+		out.NextCursor = &token
+	}
+	out.Text = text.String()
+	return &out, nil
+}
+
+// readDisplayLine discards skipped lines in bounded chunks. A selected line is
+// retained only while it might fit; two extra bytes allow for its CRLF delimiter.
+func readDisplayLine(ctx context.Context, reader *bufio.Reader, data []byte, available int64, keep bool) ([]byte, bool, bool, error) {
+	data = data[:0]
+	seen := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, false, false, err
+		}
+		fragment, err := reader.ReadSlice('\n')
+		seen = seen || len(fragment) > 0
+		if keep {
+			if int64(len(data))+int64(len(fragment)) > max(available+2, 0) {
+				return nil, true, true, nil
+			}
+			data = append(data, fragment...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && err != io.EOF {
+			return nil, false, false, err
+		}
+		if !keep || !seen {
+			return nil, seen, false, nil
+		}
+		if len(data) > 0 && data[len(data)-1] == '\n' {
+			data = data[:len(data)-1]
+			if len(data) > 0 && data[len(data)-1] == '\r' {
+				data = data[:len(data)-1]
+			}
+		}
+		if int64(len(data)) > available {
+			return nil, true, true, nil
+		}
+		if !utf8.Valid(data) {
+			return nil, true, false, fmt.Errorf("line is not valid UTF-8")
+		}
+		return data, true, false, nil
+	}
+}

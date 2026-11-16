@@ -1,0 +1,10 @@
+**
+!go.mod
+!go.sum
+!sdk
+!sdk/**
+!code
+!code/**
+!internal
+!internal/httpbody
+!internal/httpbody/**

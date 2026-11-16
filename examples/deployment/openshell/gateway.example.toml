@@ -1,0 +1,33 @@
+# Replace absolute paths and endpoint with this dedicated gateway's local paths.
+# Generate operator client certificate with OU=operator from this client CA.
+[openshell]
+version = 2
+[openshell.gateway]
+name = "zenloop-openshell-demo"
+compute_driver = "docker"
+bind_address = "0.0.0.0:17670"
+health_bind_address = "127.0.0.1:17671"
+metrics_bind_address = "127.0.0.1:17672"
+guest_tls_ca = "/ABSOLUTE/PRIVATE/ca.pem"
+disable_tls = false
+[openshell.gateway.gateway_jwt]
+signing_key_path = "/ABSOLUTE/PRIVATE/launch-signing.pem"
+public_key_path = "/ABSOLUTE/PRIVATE/launch-public.pem"
+kid_path = "/ABSOLUTE/PRIVATE/launch-kid"
+gateway_id = "zenloop-openshell-demo"
+[openshell.gateway.auth]
+allow_unauthenticated_users = false
+[openshell.gateway.mtls_auth]
+enabled = true
+operator_enabled = true
+[openshell.gateway.tls]
+cert_path = "/ABSOLUTE/PRIVATE/gateway.pem"
+key_path = "/ABSOLUTE/PRIVATE/gateway-key.pem"
+client_ca_path = "/ABSOLUTE/PRIVATE/ca.pem"
+[openshell.drivers.docker]
+supervisor_network_mode = "bridge"
+grpc_endpoint = "https://host.docker.internal:17670"
+image_pull_policy = "never"
+# Matching v0.1.6 trusted runtime images, pinned to multi-architecture indexes.
+sandbox_runtime_image = "ghcr.io/nvidia/openshell/sandbox:0.1.6@sha256:1038eb5c1f191fa3c34684fd7041b891c78ec570979d487f36e06e08f91bfb63"
+supervisor_image = "ghcr.io/nvidia/openshell/supervisor:0.1.6@sha256:ce859a7d77ee515d3fe0b3c7dc61286516f402eb1d25c761d806d9ae5ed96c0b"

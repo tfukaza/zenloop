@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bytes_written": {
+      "maximum": 9223372036854775807,
+      "minimum": -9223372036854775808,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "bytes_written"
+  ],
+  "type": "object"
+}

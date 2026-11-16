@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max_bytes": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "max_messages": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "urgent_only": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "max_messages",
+    "max_bytes"
+  ],
+  "type": "object"
+}

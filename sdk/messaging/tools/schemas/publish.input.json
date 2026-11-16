@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "queue": {
+      "type": "string"
+    },
+    "urgency": {
+      "enum": [
+        "urgent",
+        "normal"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "queue",
+    "body"
+  ],
+  "type": "object"
+}

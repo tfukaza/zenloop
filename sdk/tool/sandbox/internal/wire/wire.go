@@ -1,0 +1,74 @@
+// Package wire defines the bounded, untrusted isolated-runner transport.
+package wire
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"sync"
+
+	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+)
+
+const MaxFrame = 8 << 20
+const MaxPayload = 1 << 20
+const MaxOutput = 64 << 10
+
+// Frame is an invocation-scoped message. IDs correlate calls, never authority.
+type Frame struct {
+	Type      string                 `json:"type"`
+	ID        uint64                 `json:"id,omitempty"`
+	Name      string                 `json:"name,omitempty"`
+	Arguments json.RawMessage        `json:"arguments,omitempty"`
+	Data      json.RawMessage        `json:"data,omitempty"`
+	Error     *model.ToolError       `json:"error,omitempty"`
+	Mode      string                 `json:"mode,omitempty"`
+	Source    string                 `json:"source,omitempty"`
+	Catalog   []model.ToolDefinition `json:"catalog,omitempty"`
+	Output    *builtin.ShellOutput   `json:"output,omitempty"`
+}
+
+// Read rejects oversized frames before allocating their payload.
+func Read(r io.Reader) (Frame, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return Frame{}, err
+	}
+	size := binary.BigEndian.Uint32(header[:])
+	if size == 0 || size > MaxFrame {
+		return Frame{}, fmt.Errorf("invalid sandbox frame size")
+	}
+	b := make([]byte, int(size))
+	if _, err := io.ReadFull(r, b); err != nil {
+		return Frame{}, err
+	}
+	var f Frame
+	if err := json.Unmarshal(b, &f); err != nil {
+		return Frame{}, fmt.Errorf("invalid sandbox frame")
+	}
+	return f, nil
+}
+
+// Writer serializes concurrent frames to one transport.
+type Writer struct {
+	mu sync.Mutex
+	W  io.Writer
+}
+
+func (w *Writer) Write(f Frame) error {
+	b, err := json.Marshal(f)
+	if err != nil || len(b) > MaxFrame {
+		return fmt.Errorf("invalid sandbox frame")
+	}
+	var header [4]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(b)))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, err := w.W.Write(header[:]); err != nil {
+		return err
+	}
+	_, err = w.W.Write(b)
+	return err
+}

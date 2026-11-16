@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cursor": {
+      "description": "Opaque continuation; omit start_line and end_line when supplied",
+      "type": "string"
+    },
+    "end_line": {
+      "description": "Last line, inclusive; omission selects a 2,000-line page",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "path": {
+      "description": "Absolute or session-relative file path",
+      "type": "string"
+    },
+    "start_line": {
+      "description": "First line, inclusive; default 1",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "type": "object"
+}

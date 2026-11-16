@@ -1,0 +1,22 @@
+{
+  "name": "zenloop-website-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs",
+    "assets": "node scripts/prepare-assets.mjs",
+    "dev": "astro dev",
+    "build": "npm run docs && astro build",
+    "preview": "astro preview",
+    "docs": "python3 scripts/build-docs.py",
+    "check:links": "python3 scripts/check-doc-links.py"
+  },
+  "devDependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "opentype.js": "2.0.0",
+    "three": "0.187.0"
+  },
+  "dependencies": {
+    "astro": "^7.4.4"
+  }
+}

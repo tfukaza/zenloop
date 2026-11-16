@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "tool_run_id": {
+      "description": "Background tool run ID",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool_run_id"
+  ],
+  "type": "object"
+}

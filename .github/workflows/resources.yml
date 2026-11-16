@@ -1,0 +1,37 @@
+name: Resource baseline
+on:
+  workflow_dispatch:
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: garden/go.mod
+          cache-dependency-path: |
+            go.sum
+            garden/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install psutil==7.2.2
+      - name: Build pinned Valkey
+        run: |
+          curl --fail --location https://github.com/valkey-io/valkey/archive/refs/tags/9.1.3.tar.gz --output "$RUNNER_TEMP/valkey.tar.gz"
+          echo "184e34ed2d9b51879b682b5b15205e2b9d677c60280e3cb453be8f520d04e293  $RUNNER_TEMP/valkey.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/valkey.tar.gz" -C "$RUNNER_TEMP"
+          make -C "$RUNNER_TEMP/valkey-9.1.3" -j2 MALLOC=libc BUILD_TLS=no
+      - name: Measure three repetitions of every workload
+        run: python garden/evaluation/resources.py --suite full --valkey "$RUNNER_TEMP/valkey-9.1.3/src/valkey-server" --output artifacts/resources
+      - name: Measure actual SDK Search tools
+        run: |
+          go build -o "$RUNNER_TEMP/search-probe" ./experiments/search
+          python experiments/search/measure.py --worker "$RUNNER_TEMP/search-probe" --output artifacts/search --repeats 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resources-linux
+          path: artifacts

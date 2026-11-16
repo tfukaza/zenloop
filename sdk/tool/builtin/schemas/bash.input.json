@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "command": {
+      "description": "Shell command with host access",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "type": "object"
+}

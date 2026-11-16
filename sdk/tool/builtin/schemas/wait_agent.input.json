@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "description": "Spawned agent task ID",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id"
+  ],
+  "type": "object"
+}

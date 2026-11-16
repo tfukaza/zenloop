@@ -1,0 +1,5459 @@
+{
+  "metadata": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "machine": "arm64",
+    "go": "go version go1.27.3 darwin/arm64",
+    "valkey": "Valkey server v=9.1.3 sha=248f13f2:0 malloc=libc bits=64 build=abb4be8841613ced",
+    "valkey_sha256": "5a7b8288af2a81789ffd6a27113d6a6ac7c6b91df0f5788618b19f77097ded1d",
+    "modules": [
+      "github.com/tfukaza/zenloop/experiments/messaging",
+      "github.com/dlclark/regexp2 v1.11.0",
+      "github.com/google/go-cmp v0.7.0",
+      "github.com/onsi/gomega v1.42.1",
+      "github.com/santhosh-tekuri/jsonschema/v6 v6.0.3",
+      "github.com/tfukaza/zenloop v0.0.0 => ../..",
+      "github.com/valkey-io/valkey-go v1.0.79",
+      "go.yaml.in/yaml/v3 v3.0.5",
+      "golang.org/x/mod v0.41.0",
+      "golang.org/x/net v0.57.0",
+      "golang.org/x/sync v0.23.0",
+      "golang.org/x/sys v0.47.0",
+      "golang.org/x/text v0.42.0",
+      "golang.org/x/tools v0.49.0"
+    ],
+    "idle_seconds": 5.0,
+    "sample_seconds": 0.02,
+    "server_persistence": "disabled: --save '' --appendonly no",
+    "container_results": "not measured; native processes only",
+    "binary_sha256": {
+      "control": "b90bcb910d4d9bdecaabc6e6acf8a27705107fe222c032b635fa323f8b33840b",
+      "worker": "9a9ccd7b850120551a015aa99bac130e85f45bbe0edc34590e562141a6146bf8",
+      "worker-local": "99b247c23fed820364696f88087e27d80855c27902d3fc91cdc38e3c16eda1b4",
+      "demo": "53f1c65d4847ebe47a0618f9b56dea0171307429fd5e86b7f6bcc899d1b4e4d4"
+    },
+    "source_sha256": {
+      "cmd/control/main.go": "849cadcec22f7f31c83eb6882ccac69edebc598881d1a75f774b18cb82c4392c",
+      "cmd/demo/main.go": "d053a14c98e0dde6632d700f35ebb011c9e1273a7e2043abe05b9fb7b6dae70b",
+      "cmd/worker/backend.go": "95c8a3045a48fd46b8d4e569b9b3c055f96cc972059fdcc4947cbeaa9f400edb",
+      "cmd/worker/backend_embedded.go": "86b01e40bcd57562ad76d488121b27b545672eae5d71edbbab6c9666232ab70b",
+      "cmd/worker/main.go": "611489647925efa98a02a7564b6dfe59e620e6a3863ca4ebab896b25af567f95",
+      "go.mod": "0499cc154672ae5023601615755d7fd1345a9f5e639bbd4d4befb7477dce09b8",
+      "go.sum": "299d8ba434046004ca509b729e5a505a4f95517798dab0c2c68740eadc9626ce",
+      "internal/host/host.go": "797cdf26cc9b410fc656c529981127177af0f6697fd3373b9bd8d6f9ef3e11fd",
+      "queue.go": "166d331ed9f8ae16ec2b317bd5d22f543500c83457e7c24c34e10a9ca82500f5",
+      "queue_test.go": "99ed28aae9767b1e2ea1eadd197646a79bf6a3afb3c29359fb87f520aa870720",
+      "run.py": "45e858e29c4bb418bfe9cb6a865588f029597eee4d0f1d06353a46af38eba042",
+      "valkey.go": "b6a05dc7ce680a9d7a1d0a4c37421e17d7ab042aaed74f5bb34f50e65cb6ef2a"
+    }
+  },
+  "trial_count": 57,
+  "groups": [
+    {
+      "mode": "baseline",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "client_rss": {
+        "median": 9420800,
+        "min": 9273344,
+        "max": 9453568
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 9420800,
+        "min": 9273344,
+        "max": 9453568
+      },
+      "client_fds": {
+        "median": 5,
+        "min": 5,
+        "max": 5
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 6
+      },
+      "goroutines": {
+        "median": 1,
+        "min": 1,
+        "max": 1
+      },
+      "heap_bytes": {
+        "median": 2061032,
+        "min": 2060648,
+        "max": 2066864
+      },
+      "runtime_bytes": {
+        "median": 7899400,
+        "min": 7592216,
+        "max": 7907592
+      },
+      "idle_client_cpu_seconds": {
+        "median": 5.0708e-05,
+        "min": 3.9917000000000424e-05,
+        "max": 5.087500000000057e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": []
+    },
+    {
+      "mode": "baseline",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "client_rss": {
+        "median": 9371648,
+        "min": 9207808,
+        "max": 9453568
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 9371648,
+        "min": 9207808,
+        "max": 9453568
+      },
+      "client_fds": {
+        "median": 12,
+        "min": 12,
+        "max": 12
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 6
+      },
+      "goroutines": {
+        "median": 1,
+        "min": 1,
+        "max": 1
+      },
+      "heap_bytes": {
+        "median": 2073872,
+        "min": 2073712,
+        "max": 2079368
+      },
+      "runtime_bytes": {
+        "median": 7899400,
+        "min": 7530760,
+        "max": 7907592
+      },
+      "idle_client_cpu_seconds": {
+        "median": 5.262499999999885e-05,
+        "min": 2.3625999999998815e-05,
+        "max": 5.36670000000003e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": []
+    },
+    {
+      "mode": "baseline",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "client_rss": {
+        "median": 9371648,
+        "min": 9338880,
+        "max": 9551872
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 9371648,
+        "min": 9338880,
+        "max": 9551872
+      },
+      "client_fds": {
+        "median": 36,
+        "min": 36,
+        "max": 36
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 5
+      },
+      "goroutines": {
+        "median": 1,
+        "min": 1,
+        "max": 1
+      },
+      "heap_bytes": {
+        "median": 2119088,
+        "min": 2118800,
+        "max": 2119120
+      },
+      "runtime_bytes": {
+        "median": 7907592,
+        "min": 7604488,
+        "max": 8014088
+      },
+      "idle_client_cpu_seconds": {
+        "median": 4.191700000000069e-05,
+        "min": 1.291700000000031e-05,
+        "max": 6.554200000000003e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": []
+    },
+    {
+      "mode": "disabled",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "client_rss": {
+        "median": 15040512,
+        "min": 14860288,
+        "max": 15089664
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 15040512,
+        "min": 14860288,
+        "max": 15089664
+      },
+      "client_fds": {
+        "median": 5,
+        "min": 5,
+        "max": 5
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 5
+      },
+      "goroutines": {
+        "median": 1,
+        "min": 1,
+        "max": 1
+      },
+      "heap_bytes": {
+        "median": 2097992,
+        "min": 2097896,
+        "max": 2098328
+      },
+      "runtime_bytes": {
+        "median": 7874824,
+        "min": 7407880,
+        "max": 7891208
+      },
+      "idle_client_cpu_seconds": {
+        "median": 5.091599999999981e-05,
+        "min": 2.2792000000000645e-05,
+        "max": 5.841700000000158e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": []
+    },
+    {
+      "mode": "disabled",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "client_rss": {
+        "median": 15089664,
+        "min": 15089664,
+        "max": 15089664
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 15089664,
+        "min": 15089664,
+        "max": 15089664
+      },
+      "client_fds": {
+        "median": 12,
+        "min": 12,
+        "max": 12
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 6
+      },
+      "goroutines": {
+        "median": 1,
+        "min": 1,
+        "max": 1
+      },
+      "heap_bytes": {
+        "median": 2111536,
+        "min": 2111072,
+        "max": 2116936
+      },
+      "runtime_bytes": {
+        "median": 7907592,
+        "min": 7907592,
+        "max": 7907592
+      },
+      "idle_client_cpu_seconds": {
+        "median": 4.395800000000019e-05,
+        "min": 2.8625000000000872e-05,
+        "max": 5.8499999999999525e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": []
+    },
+    {
+      "mode": "disabled",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "client_rss": {
+        "median": 15056896,
+        "min": 14860288,
+        "max": 15335424
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 15056896,
+        "min": 14860288,
+        "max": 15335424
+      },
+      "client_fds": {
+        "median": 36,
+        "min": 36,
+        "max": 36
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 5
+      },
+      "goroutines": {
+        "median": 1,
+        "min": 1,
+        "max": 1
+      },
+      "heap_bytes": {
+        "median": 2159928,
+        "min": 2159288,
+        "max": 2160408
+      },
+      "runtime_bytes": {
+        "median": 7907592,
+        "min": 7596296,
+        "max": 8100120
+      },
+      "idle_client_cpu_seconds": {
+        "median": 3.879200000000277e-05,
+        "min": 2.1333000000000116e-05,
+        "max": 4.2875000000004715e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": []
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "client_rss": {
+        "median": 9568256,
+        "min": 9371648,
+        "max": 9617408
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 9568256,
+        "min": 9371648,
+        "max": 9617408
+      },
+      "client_fds": {
+        "median": 5,
+        "min": 5,
+        "max": 5
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 6
+      },
+      "goroutines": {
+        "median": 2,
+        "min": 2,
+        "max": 2
+      },
+      "heap_bytes": {
+        "median": 2065528,
+        "min": 2065512,
+        "max": 2070992
+      },
+      "runtime_bytes": {
+        "median": 7948552,
+        "min": 7489800,
+        "max": 7948552
+      },
+      "idle_client_cpu_seconds": {
+        "median": 2.7082999999998927e-05,
+        "min": 1.7833000000000952e-05,
+        "max": 6.14159999999999e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 10010624,
+            "min": 9945088,
+            "max": 10125312
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 10010624,
+            "min": 9945088,
+            "max": 10125312
+          },
+          "client_cpu_seconds": {
+            "median": 0.0005338330000000009,
+            "min": 0.0003762910000000008,
+            "max": 0.0007069169999999987
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_client_rss": {
+            "median": 9994240,
+            "min": 9879552,
+            "max": 10125312
+          },
+          "backlog_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_combined_rss": {
+            "median": 9994240,
+            "min": 9879552,
+            "max": 10125312
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 13975552,
+            "min": 13287424,
+            "max": 14204928
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 13975552,
+            "min": 13287424,
+            "max": 14204928
+          },
+          "client_cpu_seconds": {
+            "median": 0.0006786250000000021,
+            "min": 0.00018729100000000262,
+            "max": 0.001289791000000002
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_client_rss": {
+            "median": 13959168,
+            "min": 13254656,
+            "max": 14188544
+          },
+          "backlog_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_combined_rss": {
+            "median": 13959168,
+            "min": 13254656,
+            "max": 14188544
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 10600448,
+            "min": 10436608,
+            "max": 10633216
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 10600448,
+            "min": 10436608,
+            "max": 10633216
+          },
+          "client_cpu_seconds": {
+            "median": 0.0008062500000000014,
+            "min": 0.000766082999999999,
+            "max": 0.0016911669999999995
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 397515.52795031056,
+            "min": 184704.1847041847,
+            "max": 406349.20634920633
+          },
+          "seconds": {
+            "median": 0.000322,
+            "min": 0.000315,
+            "max": 0.000693
+          },
+          "max_worker_p50_ns": {
+            "median": 50000,
+            "min": 40000,
+            "max": 85000
+          },
+          "max_worker_p95_ns": {
+            "median": 98000,
+            "min": 59000,
+            "max": 129000
+          },
+          "max_worker_p99_ns": {
+            "median": 108000,
+            "min": 62000,
+            "max": 149000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 15171584,
+            "min": 14811136,
+            "max": 15597568
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 15171584,
+            "min": 14811136,
+            "max": 15597568
+          },
+          "client_cpu_seconds": {
+            "median": 0.005340666000000008,
+            "min": 0.002456917000000003,
+            "max": 0.006627123000000002
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 61895.551257253384,
+            "min": 52980.13245033112,
+            "max": 137191.85423365489
+          },
+          "seconds": {
+            "median": 0.002068,
+            "min": 0.000933,
+            "max": 0.002416
+          },
+          "max_worker_p50_ns": {
+            "median": 32000,
+            "min": 17000,
+            "max": 38000
+          },
+          "max_worker_p95_ns": {
+            "median": 114000,
+            "min": 72000,
+            "max": 131000
+          },
+          "max_worker_p99_ns": {
+            "median": 152000,
+            "min": 115000,
+            "max": 160000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 11010048,
+            "min": 10960896,
+            "max": 11124736
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 11010048,
+            "min": 10960896,
+            "max": 11124736
+          },
+          "client_cpu_seconds": {
+            "median": 0.006952916999999999,
+            "min": 0.005832417000000001,
+            "max": 0.007470458999999999
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 998.829496683574,
+            "min": 998.7827335434939,
+            "max": 998.9542198011457
+          },
+          "seconds": {
+            "median": 0.12815,
+            "min": 0.128134,
+            "max": 0.128156
+          },
+          "max_worker_p50_ns": {
+            "median": 5000,
+            "min": 4000,
+            "max": 5000
+          },
+          "max_worker_p95_ns": {
+            "median": 20000,
+            "min": 16000,
+            "max": 24000
+          },
+          "max_worker_p99_ns": {
+            "median": 26000,
+            "min": 25000,
+            "max": 49000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 15171584,
+            "min": 14827520,
+            "max": 15630336
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 15171584,
+            "min": 14827520,
+            "max": 15630336
+          },
+          "client_cpu_seconds": {
+            "median": 0.012749290999999996,
+            "min": 0.007302042000000002,
+            "max": 0.012805833000000003
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 998.7203895009519,
+            "min": 998.7048047063964,
+            "max": 999.0009990009991
+          },
+          "seconds": {
+            "median": 0.128164,
+            "min": 0.128128,
+            "max": 0.128166
+          },
+          "max_worker_p50_ns": {
+            "median": 9000,
+            "min": 5000,
+            "max": 10000
+          },
+          "max_worker_p95_ns": {
+            "median": 14000,
+            "min": 13000,
+            "max": 20000
+          },
+          "max_worker_p99_ns": {
+            "median": 46000,
+            "min": 26000,
+            "max": 62000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "client_rss": {
+        "median": 9650176,
+        "min": 9650176,
+        "max": 9846784
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 9650176,
+        "min": 9650176,
+        "max": 9846784
+      },
+      "client_fds": {
+        "median": 12,
+        "min": 12,
+        "max": 12
+      },
+      "client_threads": {
+        "median": 6,
+        "min": 6,
+        "max": 7
+      },
+      "goroutines": {
+        "median": 9,
+        "min": 9,
+        "max": 9
+      },
+      "heap_bytes": {
+        "median": 2094968,
+        "min": 2094840,
+        "max": 2100208
+      },
+      "runtime_bytes": {
+        "median": 8243464,
+        "min": 8243464,
+        "max": 8341768
+      },
+      "idle_client_cpu_seconds": {
+        "median": 8.429100000000023e-05,
+        "min": 5.095800000000025e-05,
+        "max": 0.00011662599999999988
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 10502144,
+            "min": 10305536,
+            "max": 10502144
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 10502144,
+            "min": 10305536,
+            "max": 10502144
+          },
+          "client_cpu_seconds": {
+            "median": 0.000960792000000002,
+            "min": 0.00038337500000000177,
+            "max": 0.0012932489999999998
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_client_rss": {
+            "median": 10240000,
+            "min": 10174464,
+            "max": 10420224
+          },
+          "backlog_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_combined_rss": {
+            "median": 10240000,
+            "min": 10174464,
+            "max": 10420224
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 14303232,
+            "min": 14041088,
+            "max": 14467072
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 14303232,
+            "min": 14041088,
+            "max": 14467072
+          },
+          "client_cpu_seconds": {
+            "median": 0.0007574980000000023,
+            "min": 0.000640249999999995,
+            "max": 0.0012282509999999996
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_client_rss": {
+            "median": 14303232,
+            "min": 14041088,
+            "max": 14450688
+          },
+          "backlog_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_combined_rss": {
+            "median": 14303232,
+            "min": 14041088,
+            "max": 14450688
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 10993664,
+            "min": 10960896,
+            "max": 11141120
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 10993664,
+            "min": 10960896,
+            "max": 11141120
+          },
+          "client_cpu_seconds": {
+            "median": 0.0011468749999999986,
+            "min": 0.0007213329999999993,
+            "max": 0.003067832999999999
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 343163.5388739946,
+            "min": 164736.16473616473,
+            "max": 507936.50793650793
+          },
+          "seconds": {
+            "median": 0.000373,
+            "min": 0.000252,
+            "max": 0.000777
+          },
+          "max_worker_p50_ns": {
+            "median": 34000,
+            "min": 24000,
+            "max": 35000
+          },
+          "max_worker_p95_ns": {
+            "median": 93000,
+            "min": 82000,
+            "max": 104000
+          },
+          "max_worker_p99_ns": {
+            "median": 107000,
+            "min": 96000,
+            "max": 128000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 15155200,
+            "min": 14745600,
+            "max": 15400960
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 15155200,
+            "min": 14745600,
+            "max": 15400960
+          },
+          "client_cpu_seconds": {
+            "median": 0.007993623999999998,
+            "min": 0.0062755430000000015,
+            "max": 0.010448455999999995
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 58688.67491976157,
+            "min": 43345.75008465967,
+            "max": 63840.399002493774
+          },
+          "seconds": {
+            "median": 0.002181,
+            "min": 0.002005,
+            "max": 0.002953
+          },
+          "max_worker_p50_ns": {
+            "median": 31000,
+            "min": 19000,
+            "max": 46000
+          },
+          "max_worker_p95_ns": {
+            "median": 229000,
+            "min": 123000,
+            "max": 309000
+          },
+          "max_worker_p99_ns": {
+            "median": 355000,
+            "min": 153000,
+            "max": 416000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 11419648,
+            "min": 11386880,
+            "max": 11550720
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 11419648,
+            "min": 11386880,
+            "max": 11550720
+          },
+          "client_cpu_seconds": {
+            "median": 0.008020915999999996,
+            "min": 0.0051566250000000015,
+            "max": 0.008059208000000002
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 998.7125970428744,
+            "min": 998.5957247620535,
+            "max": 998.8217025228053
+          },
+          "seconds": {
+            "median": 0.128165,
+            "min": 0.128151,
+            "max": 0.12818
+          },
+          "max_worker_p50_ns": {
+            "median": 5000,
+            "min": 3000,
+            "max": 6000
+          },
+          "max_worker_p95_ns": {
+            "median": 23000,
+            "min": 11000,
+            "max": 23000
+          },
+          "max_worker_p99_ns": {
+            "median": 28000,
+            "min": 17000,
+            "max": 33000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 15155200,
+            "min": 14778368,
+            "max": 15499264
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 15155200,
+            "min": 14778368,
+            "max": 15499264
+          },
+          "client_cpu_seconds": {
+            "median": 0.012949794,
+            "min": 0.012196208999999993,
+            "max": 0.014794123999999999
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 998.8528798957446,
+            "min": 998.7827335434939,
+            "max": 999.0321875682934
+          },
+          "seconds": {
+            "median": 0.128147,
+            "min": 0.128124,
+            "max": 0.128156
+          },
+          "max_worker_p50_ns": {
+            "median": 11000,
+            "min": 9000,
+            "max": 11000
+          },
+          "max_worker_p95_ns": {
+            "median": 20000,
+            "min": 19000,
+            "max": 25000
+          },
+          "max_worker_p99_ns": {
+            "median": 43000,
+            "min": 22000,
+            "max": 88000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "embedded",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "client_rss": {
+        "median": 9961472,
+        "min": 9879552,
+        "max": 10158080
+      },
+      "server_rss": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "combined_rss": {
+        "median": 9961472,
+        "min": 9879552,
+        "max": 10158080
+      },
+      "client_fds": {
+        "median": 36,
+        "min": 36,
+        "max": 36
+      },
+      "client_threads": {
+        "median": 8,
+        "min": 7,
+        "max": 8
+      },
+      "goroutines": {
+        "median": 33,
+        "min": 33,
+        "max": 33
+      },
+      "heap_bytes": {
+        "median": 2195632,
+        "min": 2190872,
+        "max": 2195840
+      },
+      "runtime_bytes": {
+        "median": 8464648,
+        "min": 8145160,
+        "max": 8628488
+      },
+      "idle_client_cpu_seconds": {
+        "median": 4.304200000000008e-05,
+        "min": 4.3041000000000607e-05,
+        "max": 4.4792000000000096e-05
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 10715136,
+            "min": 10584064,
+            "max": 10829824
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 10715136,
+            "min": 10584064,
+            "max": 10829824
+          },
+          "client_cpu_seconds": {
+            "median": 0.0018008339999999994,
+            "min": 0.0017242909999999959,
+            "max": 0.002019125
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_client_rss": {
+            "median": 10469376,
+            "min": 10354688,
+            "max": 10764288
+          },
+          "backlog_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_combined_rss": {
+            "median": 10469376,
+            "min": 10354688,
+            "max": 10764288
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 14532608,
+            "min": 14385152,
+            "max": 14548992
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 14532608,
+            "min": 14385152,
+            "max": 14548992
+          },
+          "client_cpu_seconds": {
+            "median": 0.0017103340000000009,
+            "min": 0.0011632099999999979,
+            "max": 0.0017616649999999956
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_client_rss": {
+            "median": 14516224,
+            "min": 14385152,
+            "max": 14532608
+          },
+          "backlog_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "backlog_combined_rss": {
+            "median": 14516224,
+            "min": 14385152,
+            "max": 14532608
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 11255808,
+            "min": 11206656,
+            "max": 11599872
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 11255808,
+            "min": 11206656,
+            "max": 11599872
+          },
+          "client_cpu_seconds": {
+            "median": 0.003638291,
+            "min": 0.002419167,
+            "max": 0.004072125000000003
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 143176.7337807606,
+            "min": 138228.94168466525,
+            "max": 203821.6560509554
+          },
+          "seconds": {
+            "median": 0.000894,
+            "min": 0.000628,
+            "max": 0.000926
+          },
+          "max_worker_p50_ns": {
+            "median": 27000,
+            "min": 18000,
+            "max": 33000
+          },
+          "max_worker_p95_ns": {
+            "median": 123000,
+            "min": 117000,
+            "max": 146000
+          },
+          "max_worker_p99_ns": {
+            "median": 166000,
+            "min": 141000,
+            "max": 206000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 15499264,
+            "min": 15335424,
+            "max": 15548416
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 15499264,
+            "min": 15335424,
+            "max": 15548416
+          },
+          "client_cpu_seconds": {
+            "median": 0.009731294000000001,
+            "min": 0.006287791000000001,
+            "max": 0.010932834999999995
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 46886.44688644689,
+            "min": 35744.205529181796,
+            "max": 64000.0
+          },
+          "seconds": {
+            "median": 0.00273,
+            "min": 0.002,
+            "max": 0.003581
+          },
+          "max_worker_p50_ns": {
+            "median": 21000,
+            "min": 17000,
+            "max": 32000
+          },
+          "max_worker_p95_ns": {
+            "median": 192000,
+            "min": 114000,
+            "max": 305000
+          },
+          "max_worker_p99_ns": {
+            "median": 299000,
+            "min": 209000,
+            "max": 565000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 12009472,
+            "min": 11665408,
+            "max": 12206080
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 12009472,
+            "min": 11665408,
+            "max": 12206080
+          },
+          "client_cpu_seconds": {
+            "median": 0.008294249000000004,
+            "min": 0.0077505000000000004,
+            "max": 0.011594083000000002
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 998.7671468031649,
+            "min": 998.5957247620535,
+            "max": 998.7983207703232
+          },
+          "seconds": {
+            "median": 0.128158,
+            "min": 0.128154,
+            "max": 0.12818
+          },
+          "max_worker_p50_ns": {
+            "median": 7000,
+            "min": 7000,
+            "max": 7000
+          },
+          "max_worker_p95_ns": {
+            "median": 26000,
+            "min": 24000,
+            "max": 27000
+          },
+          "max_worker_p99_ns": {
+            "median": 36000,
+            "min": 29000,
+            "max": 36000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 15532032,
+            "min": 15335424,
+            "max": 15564800
+          },
+          "sampled_peak_server_rss": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "sampled_peak_combined_rss": {
+            "median": 15532032,
+            "min": 15335424,
+            "max": 15564800
+          },
+          "client_cpu_seconds": {
+            "median": 0.013862418000000001,
+            "min": 0.013685247999999997,
+            "max": 0.015088496000000007
+          },
+          "server_cpu_seconds": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "messages_per_second": {
+            "median": 998.6970124915149,
+            "min": 998.6892203982273,
+            "max": 998.7593536154309
+          },
+          "seconds": {
+            "median": 0.128167,
+            "min": 0.128159,
+            "max": 0.128168
+          },
+          "max_worker_p50_ns": {
+            "median": 13000,
+            "min": 13000,
+            "max": 14000
+          },
+          "max_worker_p95_ns": {
+            "median": 18000,
+            "min": 16000,
+            "max": 20000
+          },
+          "max_worker_p99_ns": {
+            "median": 29000,
+            "min": 26000,
+            "max": 83000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-default",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "client_rss": {
+        "median": 17547264,
+        "min": 17498112,
+        "max": 18612224
+      },
+      "server_rss": {
+        "median": 5390336,
+        "min": 5324800,
+        "max": 5406720
+      },
+      "combined_rss": {
+        "median": 22937600,
+        "min": 22822912,
+        "max": 24018944
+      },
+      "client_fds": {
+        "median": 8,
+        "min": 8,
+        "max": 9
+      },
+      "client_threads": {
+        "median": 10,
+        "min": 9,
+        "max": 11
+      },
+      "goroutines": {
+        "median": 8,
+        "min": 8,
+        "max": 10
+      },
+      "heap_bytes": {
+        "median": 4967568,
+        "min": 4961888,
+        "max": 6382632
+      },
+      "runtime_bytes": {
+        "median": 12953864,
+        "min": 12871944,
+        "max": 15137048
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.002722541,
+        "min": 0.0026256659999999987,
+        "max": 0.0030005840000000006
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.006128126000000001,
+        "min": 0.005713834000000001,
+        "max": 0.006166708999999999
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 3,
+        "min": 3,
+        "max": 4
+      },
+      "server_used_memory": {
+        "median": 1376112,
+        "min": 1375792,
+        "max": 1393984
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 18694144,
+            "min": 18464768,
+            "max": 19169280
+          },
+          "sampled_peak_server_rss": {
+            "median": 6193152,
+            "min": 6127616,
+            "max": 6225920
+          },
+          "sampled_peak_combined_rss": {
+            "median": 24821760,
+            "min": 24657920,
+            "max": 25395200
+          },
+          "client_cpu_seconds": {
+            "median": 0.003592917000000001,
+            "min": 0.0032191699999999934,
+            "max": 0.003677164999999996
+          },
+          "server_cpu_seconds": {
+            "median": 0.0030762500000000026,
+            "min": 0.003074835000000005,
+            "max": 0.003101874999999997
+          },
+          "backlog_client_rss": {
+            "median": 18644992,
+            "min": 18300928,
+            "max": 19152896
+          },
+          "backlog_server_rss": {
+            "median": 6012928,
+            "min": 5931008,
+            "max": 6045696
+          },
+          "backlog_combined_rss": {
+            "median": 24576000,
+            "min": 24313856,
+            "max": 25198592
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 26492928,
+            "min": 26083328,
+            "max": 26607616
+          },
+          "sampled_peak_server_rss": {
+            "median": 9420800,
+            "min": 9338880,
+            "max": 9453568
+          },
+          "sampled_peak_combined_rss": {
+            "median": 35946496,
+            "min": 35504128,
+            "max": 35946496
+          },
+          "client_cpu_seconds": {
+            "median": 0.004743628000000014,
+            "min": 0.004206247999999996,
+            "max": 0.006523164000000012
+          },
+          "server_cpu_seconds": {
+            "median": 0.0024098759999999983,
+            "min": 0.002139998000000004,
+            "max": 0.003455081999999998
+          },
+          "backlog_client_rss": {
+            "median": 24526848,
+            "min": 24379392,
+            "max": 25051136
+          },
+          "backlog_server_rss": {
+            "median": 9306112,
+            "min": 9224192,
+            "max": 9338880
+          },
+          "backlog_combined_rss": {
+            "median": 33751040,
+            "min": 33685504,
+            "max": 34390016
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 19365888,
+            "min": 19218432,
+            "max": 19906560
+          },
+          "sampled_peak_server_rss": {
+            "median": 6209536,
+            "min": 6144000,
+            "max": 6242304
+          },
+          "sampled_peak_combined_rss": {
+            "median": 25509888,
+            "min": 25427968,
+            "max": 26148864
+          },
+          "client_cpu_seconds": {
+            "median": 0.009567916999999995,
+            "min": 0.009479665999999998,
+            "max": 0.012203666000000002
+          },
+          "server_cpu_seconds": {
+            "median": 0.0072040820000000005,
+            "min": 0.00696625,
+            "max": 0.009269291999999998
+          },
+          "messages_per_second": {
+            "median": 10511.620267717828,
+            "min": 9371.796749158002,
+            "max": 11368.682831512568
+          },
+          "seconds": {
+            "median": 0.012177,
+            "min": 0.011259,
+            "max": 0.013658
+          },
+          "max_worker_p50_ns": {
+            "median": 221000,
+            "min": 196000,
+            "max": 266000
+          },
+          "max_worker_p95_ns": {
+            "median": 410000,
+            "min": 361000,
+            "max": 452000
+          },
+          "max_worker_p99_ns": {
+            "median": 440000,
+            "min": 383000,
+            "max": 500000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 26902528,
+            "min": 26804224,
+            "max": 27885568
+          },
+          "sampled_peak_server_rss": {
+            "median": 9420800,
+            "min": 9371648,
+            "max": 9502720
+          },
+          "sampled_peak_combined_rss": {
+            "median": 36405248,
+            "min": 36225024,
+            "max": 37257216
+          },
+          "client_cpu_seconds": {
+            "median": 0.008787584000000015,
+            "min": 0.00792279600000001,
+            "max": 0.012659959999999998
+          },
+          "server_cpu_seconds": {
+            "median": 0.0067025,
+            "min": 0.006153376000000002,
+            "max": 0.009245792000000003
+          },
+          "messages_per_second": {
+            "median": 11821.204285186552,
+            "min": 8973.010865755345,
+            "max": 12098.298676748582
+          },
+          "seconds": {
+            "median": 0.010828,
+            "min": 0.01058,
+            "max": 0.014265
+          },
+          "max_worker_p50_ns": {
+            "median": 214000,
+            "min": 206000,
+            "max": 255000
+          },
+          "max_worker_p95_ns": {
+            "median": 351000,
+            "min": 335000,
+            "max": 466000
+          },
+          "max_worker_p99_ns": {
+            "median": 364000,
+            "min": 355000,
+            "max": 506000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 20217856,
+            "min": 20004864,
+            "max": 20725760
+          },
+          "sampled_peak_server_rss": {
+            "median": 6209536,
+            "min": 6144000,
+            "max": 6242304
+          },
+          "sampled_peak_combined_rss": {
+            "median": 26361856,
+            "min": 26214400,
+            "max": 26968064
+          },
+          "client_cpu_seconds": {
+            "median": 0.02975771199999999,
+            "min": 0.028751625999999995,
+            "max": 0.03540225000000001
+          },
+          "server_cpu_seconds": {
+            "median": 0.013642917999999997,
+            "min": 0.013622751000000002,
+            "max": 0.01800358199999999
+          },
+          "messages_per_second": {
+            "median": 997.2186947342178,
+            "min": 997.1099391607138,
+            "max": 997.6772825765016
+          },
+          "seconds": {
+            "median": 0.128357,
+            "min": 0.128298,
+            "max": 0.128371
+          },
+          "max_worker_p50_ns": {
+            "median": 120000,
+            "min": 120000,
+            "max": 128000
+          },
+          "max_worker_p95_ns": {
+            "median": 152000,
+            "min": 147000,
+            "max": 160000
+          },
+          "max_worker_p99_ns": {
+            "median": 158000,
+            "min": 157000,
+            "max": 170000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 26918912,
+            "min": 26804224,
+            "max": 27885568
+          },
+          "sampled_peak_server_rss": {
+            "median": 9420800,
+            "min": 9371648,
+            "max": 9502720
+          },
+          "sampled_peak_combined_rss": {
+            "median": 36421632,
+            "min": 36225024,
+            "max": 37257216
+          },
+          "client_cpu_seconds": {
+            "median": 0.026631584,
+            "min": 0.025007959999999996,
+            "max": 0.03166495600000002
+          },
+          "server_cpu_seconds": {
+            "median": 0.01261283399999999,
+            "min": 0.012379039999999994,
+            "max": 0.016947876
+          },
+          "messages_per_second": {
+            "median": 997.5917511632075,
+            "min": 997.0012073061495,
+            "max": 997.6306272602569
+          },
+          "seconds": {
+            "median": 0.128309,
+            "min": 0.128304,
+            "max": 0.128385
+          },
+          "max_worker_p50_ns": {
+            "median": 133000,
+            "min": 130000,
+            "max": 158000
+          },
+          "max_worker_p95_ns": {
+            "median": 169000,
+            "min": 158000,
+            "max": 190000
+          },
+          "max_worker_p99_ns": {
+            "median": 185000,
+            "min": 173000,
+            "max": 202000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-default",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "client_rss": {
+        "median": 21413888,
+        "min": 21315584,
+        "max": 22380544
+      },
+      "server_rss": {
+        "median": 5521408,
+        "min": 5505024,
+        "max": 5586944
+      },
+      "combined_rss": {
+        "median": 26918912,
+        "min": 26902528,
+        "max": 27901952
+      },
+      "client_fds": {
+        "median": 24,
+        "min": 24,
+        "max": 24
+      },
+      "client_threads": {
+        "median": 12,
+        "min": 12,
+        "max": 13
+      },
+      "goroutines": {
+        "median": 33,
+        "min": 33,
+        "max": 33
+      },
+      "heap_bytes": {
+        "median": 17647488,
+        "min": 17644032,
+        "max": 17648576
+      },
+      "runtime_bytes": {
+        "median": 26835224,
+        "min": 26454280,
+        "max": 27302168
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.004293458,
+        "min": 0.003834749999999998,
+        "max": 0.005109293000000001
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.00644,
+        "min": 0.006292915999999999,
+        "max": 0.0066519579999999995
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 12,
+        "min": 12,
+        "max": 12
+      },
+      "server_used_memory": {
+        "median": 1543088,
+        "min": 1543088,
+        "max": 1543280
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 22429696,
+            "min": 22396928,
+            "max": 23085056
+          },
+          "sampled_peak_server_rss": {
+            "median": 6438912,
+            "min": 6422528,
+            "max": 6471680
+          },
+          "sampled_peak_combined_rss": {
+            "median": 28868608,
+            "min": 28868608,
+            "max": 29507584
+          },
+          "client_cpu_seconds": {
+            "median": 0.004383542000000004,
+            "min": 0.003606998,
+            "max": 0.0044462919999999975
+          },
+          "server_cpu_seconds": {
+            "median": 0.0031821260000000004,
+            "min": 0.003162834,
+            "max": 0.0032192509999999994
+          },
+          "backlog_client_rss": {
+            "median": 21970944,
+            "min": 21708800,
+            "max": 22790144
+          },
+          "backlog_server_rss": {
+            "median": 6176768,
+            "min": 6176768,
+            "max": 6225920
+          },
+          "backlog_combined_rss": {
+            "median": 28147712,
+            "min": 27934720,
+            "max": 28966912
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 31047680,
+            "min": 31031296,
+            "max": 31784960
+          },
+          "sampled_peak_server_rss": {
+            "median": 10403840,
+            "min": 10354688,
+            "max": 10485760
+          },
+          "sampled_peak_combined_rss": {
+            "median": 41517056,
+            "min": 41451520,
+            "max": 42139648
+          },
+          "client_cpu_seconds": {
+            "median": 0.004725995999999996,
+            "min": 0.0032333299999999926,
+            "max": 0.0050904159999999865
+          },
+          "server_cpu_seconds": {
+            "median": 0.0030362099999999975,
+            "min": 0.002345418000000002,
+            "max": 0.0032051639999999965
+          },
+          "backlog_client_rss": {
+            "median": 28459008,
+            "min": 28442624,
+            "max": 29048832
+          },
+          "backlog_server_rss": {
+            "median": 9519104,
+            "min": 9486336,
+            "max": 9535488
+          },
+          "backlog_combined_rss": {
+            "median": 37994496,
+            "min": 37961728,
+            "max": 38535168
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 23183360,
+            "min": 23117824,
+            "max": 23822336
+          },
+          "sampled_peak_server_rss": {
+            "median": 6455296,
+            "min": 6455296,
+            "max": 6504448
+          },
+          "sampled_peak_combined_rss": {
+            "median": 29638656,
+            "min": 29622272,
+            "max": 30277632
+          },
+          "client_cpu_seconds": {
+            "median": 0.01622146,
+            "min": 0.015816248,
+            "max": 0.019228876
+          },
+          "server_cpu_seconds": {
+            "median": 0.010229373999999996,
+            "min": 0.009844457000000001,
+            "max": 0.01211321
+          },
+          "messages_per_second": {
+            "median": 8594.064724049953,
+            "min": 7814.884913608889,
+            "max": 8875.944802718259
+          },
+          "seconds": {
+            "median": 0.014894,
+            "min": 0.014421,
+            "max": 0.016379
+          },
+          "max_worker_p50_ns": {
+            "median": 112000,
+            "min": 110000,
+            "max": 123000
+          },
+          "max_worker_p95_ns": {
+            "median": 148000,
+            "min": 141000,
+            "max": 175000
+          },
+          "max_worker_p99_ns": {
+            "median": 162000,
+            "min": 154000,
+            "max": 202000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 38207488,
+            "min": 34979840,
+            "max": 38731776
+          },
+          "sampled_peak_server_rss": {
+            "median": 10436608,
+            "min": 10403840,
+            "max": 10534912
+          },
+          "sampled_peak_combined_rss": {
+            "median": 48644096,
+            "min": 45514752,
+            "max": 49135616
+          },
+          "client_cpu_seconds": {
+            "median": 0.014332625999999987,
+            "min": 0.013855831999999998,
+            "max": 0.02068892
+          },
+          "server_cpu_seconds": {
+            "median": 0.008828544000000008,
+            "min": 0.008738706000000013,
+            "max": 0.012152583999999994
+          },
+          "messages_per_second": {
+            "median": 9883.406686742335,
+            "min": 7325.588050134494,
+            "max": 10025.847889089056
+          },
+          "seconds": {
+            "median": 0.012951,
+            "min": 0.012767,
+            "max": 0.017473
+          },
+          "max_worker_p50_ns": {
+            "median": 97000,
+            "min": 96000,
+            "max": 129000
+          },
+          "max_worker_p95_ns": {
+            "median": 132000,
+            "min": 120000,
+            "max": 169000
+          },
+          "max_worker_p99_ns": {
+            "median": 150000,
+            "min": 138000,
+            "max": 180000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 23855104,
+            "min": 23855104,
+            "max": 24494080
+          },
+          "sampled_peak_server_rss": {
+            "median": 6455296,
+            "min": 6455296,
+            "max": 6504448
+          },
+          "sampled_peak_combined_rss": {
+            "median": 30359552,
+            "min": 30310400,
+            "max": 30949376
+          },
+          "client_cpu_seconds": {
+            "median": 0.031347126,
+            "min": 0.029715543999999997,
+            "max": 0.03524754399999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.01506779400000001,
+            "min": 0.014225874999999999,
+            "max": 0.017940540000000005
+          },
+          "messages_per_second": {
+            "median": 997.4362770690958,
+            "min": 997.2186947342178,
+            "max": 997.5528780959208
+          },
+          "seconds": {
+            "median": 0.128329,
+            "min": 0.128314,
+            "max": 0.128357
+          },
+          "max_worker_p50_ns": {
+            "median": 127000,
+            "min": 127000,
+            "max": 129000
+          },
+          "max_worker_p95_ns": {
+            "median": 156000,
+            "min": 155000,
+            "max": 157000
+          },
+          "max_worker_p99_ns": {
+            "median": 163000,
+            "min": 159000,
+            "max": 171000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 38846464,
+            "min": 35028992,
+            "max": 38912000
+          },
+          "sampled_peak_server_rss": {
+            "median": 10436608,
+            "min": 10403840,
+            "max": 10534912
+          },
+          "sampled_peak_combined_rss": {
+            "median": 49283072,
+            "min": 45563904,
+            "max": 49315840
+          },
+          "client_cpu_seconds": {
+            "median": 0.026529288000000012,
+            "min": 0.023822536000000005,
+            "max": 0.03085236799999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.013411543999999997,
+            "min": 0.011423165999999985,
+            "max": 0.016040960000000007
+          },
+          "messages_per_second": {
+            "median": 997.3585581935342,
+            "min": 997.2342331814109,
+            "max": 997.4984608910468
+          },
+          "seconds": {
+            "median": 0.128339,
+            "min": 0.128321,
+            "max": 0.128355
+          },
+          "max_worker_p50_ns": {
+            "median": 138000,
+            "min": 127000,
+            "max": 158000
+          },
+          "max_worker_p95_ns": {
+            "median": 166000,
+            "min": 155000,
+            "max": 182000
+          },
+          "max_worker_p99_ns": {
+            "median": 178000,
+            "min": 170000,
+            "max": 188000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-default",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "client_rss": {
+        "median": 33095680,
+        "min": 32145408,
+        "max": 33357824
+      },
+      "server_rss": {
+        "median": 6111232,
+        "min": 6012928,
+        "max": 6127616
+      },
+      "combined_rss": {
+        "median": 39108608,
+        "min": 38256640,
+        "max": 39485440
+      },
+      "client_fds": {
+        "median": 72,
+        "min": 72,
+        "max": 72
+      },
+      "client_threads": {
+        "median": 13,
+        "min": 13,
+        "max": 13
+      },
+      "goroutines": {
+        "median": 105,
+        "min": 105,
+        "max": 105
+      },
+      "heap_bytes": {
+        "median": 51478760,
+        "min": 51466296,
+        "max": 51483720
+      },
+      "runtime_bytes": {
+        "median": 61851912,
+        "min": 61679880,
+        "max": 62109976
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.005011335000000006,
+        "min": 0.003268621999999999,
+        "max": 0.005981124000000004
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.005642708999999999,
+        "min": 0.003594084000000001,
+        "max": 0.006663458000000001
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 36,
+        "min": 36,
+        "max": 36
+      },
+      "server_used_memory": {
+        "median": 1996336,
+        "min": 1996080,
+        "max": 1996464
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 34537472,
+            "min": 33570816,
+            "max": 34734080
+          },
+          "sampled_peak_server_rss": {
+            "median": 7258112,
+            "min": 7094272,
+            "max": 7258112
+          },
+          "sampled_peak_combined_rss": {
+            "median": 41795584,
+            "min": 40828928,
+            "max": 41828352
+          },
+          "client_cpu_seconds": {
+            "median": 0.007311331999999997,
+            "min": 0.005097163999999987,
+            "max": 0.007684086
+          },
+          "server_cpu_seconds": {
+            "median": 0.003677958999999998,
+            "min": 0.0018536660000000003,
+            "max": 0.0040237499999999995
+          },
+          "backlog_client_rss": {
+            "median": 33865728,
+            "min": 32915456,
+            "max": 33980416
+          },
+          "backlog_server_rss": {
+            "median": 6832128,
+            "min": 6701056,
+            "max": 6832128
+          },
+          "backlog_combined_rss": {
+            "median": 40566784,
+            "min": 39747584,
+            "max": 40812544
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 44400640,
+            "min": 43220992,
+            "max": 44449792
+          },
+          "sampled_peak_server_rss": {
+            "median": 10584064,
+            "min": 10469376,
+            "max": 10846208
+          },
+          "sampled_peak_combined_rss": {
+            "median": 55033856,
+            "min": 53690368,
+            "max": 55246848
+          },
+          "client_cpu_seconds": {
+            "median": 0.004403500000000005,
+            "min": 0.004128956000000017,
+            "max": 0.005941832000000008
+          },
+          "server_cpu_seconds": {
+            "median": 0.00241479,
+            "min": 0.0019020379999999948,
+            "max": 0.003131289999999995
+          },
+          "backlog_client_rss": {
+            "median": 41336832,
+            "min": 40402944,
+            "max": 41533440
+          },
+          "backlog_server_rss": {
+            "median": 10092544,
+            "min": 9977856,
+            "max": 10125312
+          },
+          "backlog_combined_rss": {
+            "median": 51462144,
+            "min": 50495488,
+            "max": 51511296
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 35291136,
+            "min": 34275328,
+            "max": 35356672
+          },
+          "sampled_peak_server_rss": {
+            "median": 7274496,
+            "min": 7110656,
+            "max": 7290880
+          },
+          "sampled_peak_combined_rss": {
+            "median": 42467328,
+            "min": 41566208,
+            "max": 42565632
+          },
+          "client_cpu_seconds": {
+            "median": 0.016246455999999992,
+            "min": 0.015193163999999988,
+            "max": 0.016616413999999996
+          },
+          "server_cpu_seconds": {
+            "median": 0.009480334,
+            "min": 0.007487168000000002,
+            "max": 0.010025084999999996
+          },
+          "messages_per_second": {
+            "median": 9413.148992498896,
+            "min": 9227.885516545311,
+            "max": 11020.232458028411
+          },
+          "seconds": {
+            "median": 0.013598,
+            "min": 0.011615,
+            "max": 0.013871
+          },
+          "max_worker_p50_ns": {
+            "median": 103000,
+            "min": 92000,
+            "max": 105000
+          },
+          "max_worker_p95_ns": {
+            "median": 132000,
+            "min": 127000,
+            "max": 161000
+          },
+          "max_worker_p99_ns": {
+            "median": 140000,
+            "min": 136000,
+            "max": 180000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 50954240,
+            "min": 49922048,
+            "max": 50970624
+          },
+          "sampled_peak_server_rss": {
+            "median": 10665984,
+            "min": 10469376,
+            "max": 10977280
+          },
+          "sampled_peak_combined_rss": {
+            "median": 61636608,
+            "min": 60391424,
+            "max": 61931520
+          },
+          "client_cpu_seconds": {
+            "median": 0.013105168,
+            "min": 0.012327331999999996,
+            "max": 0.014070544000000004
+          },
+          "server_cpu_seconds": {
+            "median": 0.00857266999999999,
+            "min": 0.007357959999999997,
+            "max": 0.008577877999999997
+          },
+          "messages_per_second": {
+            "median": 11024.978466838931,
+            "min": 10354.311600064715,
+            "max": 11409.216507710134
+          },
+          "seconds": {
+            "median": 0.01161,
+            "min": 0.011219,
+            "max": 0.012362
+          },
+          "max_worker_p50_ns": {
+            "median": 90000,
+            "min": 83000,
+            "max": 95000
+          },
+          "max_worker_p95_ns": {
+            "median": 117000,
+            "min": 111000,
+            "max": 121000
+          },
+          "max_worker_p99_ns": {
+            "median": 137000,
+            "min": 120000,
+            "max": 140000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 35995648,
+            "min": 34947072,
+            "max": 36044800
+          },
+          "sampled_peak_server_rss": {
+            "median": 7274496,
+            "min": 7110656,
+            "max": 7290880
+          },
+          "sampled_peak_combined_rss": {
+            "median": 43155456,
+            "min": 42237952,
+            "max": 43270144
+          },
+          "client_cpu_seconds": {
+            "median": 0.029714952000000003,
+            "min": 0.02806312400000001,
+            "max": 0.02989529199999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.013781500000000002,
+            "min": 0.013520957,
+            "max": 0.014037705999999997
+          },
+          "messages_per_second": {
+            "median": 997.5217818232828,
+            "min": 997.3197032973882,
+            "max": 998.2686278485751
+          },
+          "seconds": {
+            "median": 0.128318,
+            "min": 0.128222,
+            "max": 0.128344
+          },
+          "max_worker_p50_ns": {
+            "median": 126000,
+            "min": 100000,
+            "max": 132000
+          },
+          "max_worker_p95_ns": {
+            "median": 150000,
+            "min": 139000,
+            "max": 155000
+          },
+          "max_worker_p99_ns": {
+            "median": 158000,
+            "min": 155000,
+            "max": 163000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 57606144,
+            "min": 56573952,
+            "max": 57671680
+          },
+          "sampled_peak_server_rss": {
+            "median": 10665984,
+            "min": 10469376,
+            "max": 10977280
+          },
+          "sampled_peak_combined_rss": {
+            "median": 68337664,
+            "min": 67043328,
+            "max": 68583424
+          },
+          "client_cpu_seconds": {
+            "median": 0.027509331999999997,
+            "min": 0.024037292000000016,
+            "max": 0.027628336000000003
+          },
+          "server_cpu_seconds": {
+            "median": 0.013456624000000014,
+            "min": 0.010380542000000006,
+            "max": 0.013744292000000005
+          },
+          "messages_per_second": {
+            "median": 997.4751410492192,
+            "min": 997.4051880654235,
+            "max": 997.615076457843
+          },
+          "seconds": {
+            "median": 0.128324,
+            "min": 0.128306,
+            "max": 0.128333
+          },
+          "max_worker_p50_ns": {
+            "median": 133000,
+            "min": 102000,
+            "max": 137000
+          },
+          "max_worker_p95_ns": {
+            "median": 159000,
+            "min": 139000,
+            "max": 164000
+          },
+          "max_worker_p99_ns": {
+            "median": 174000,
+            "min": 156000,
+            "max": 177000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-default",
+      "processes": 2,
+      "agents_per_process": 4,
+      "trials": 3,
+      "client_rss": {
+        "median": 38879232,
+        "min": 37896192,
+        "max": 40206336
+      },
+      "server_rss": {
+        "median": 5570560,
+        "min": 5554176,
+        "max": 5636096
+      },
+      "combined_rss": {
+        "median": 44449792,
+        "min": 43450368,
+        "max": 45842432
+      },
+      "client_fds": {
+        "median": 32,
+        "min": 31,
+        "max": 32
+      },
+      "client_threads": {
+        "median": 23,
+        "min": 20,
+        "max": 23
+      },
+      "goroutines": {
+        "median": 42,
+        "min": 40,
+        "max": 42
+      },
+      "heap_bytes": {
+        "median": 24031912,
+        "min": 22609024,
+        "max": 24034848
+      },
+      "runtime_bytes": {
+        "median": 40321568,
+        "min": 38908432,
+        "max": 40743440
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.007264083000000001,
+        "min": 0.002847249999999999,
+        "max": 0.009560000999999999
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.005799917000000002,
+        "min": 0.001443166,
+        "max": 0.006741084000000001
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 16,
+        "min": 15,
+        "max": 16
+      },
+      "server_used_memory": {
+        "median": 1613376,
+        "min": 1595840,
+        "max": 1613440
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 41025536,
+            "min": 40140800,
+            "max": 42123264
+          },
+          "sampled_peak_server_rss": {
+            "median": 6717440,
+            "min": 6684672,
+            "max": 6799360
+          },
+          "sampled_peak_combined_rss": {
+            "median": 47824896,
+            "min": 46825472,
+            "max": 48840704
+          },
+          "client_cpu_seconds": {
+            "median": 0.008737124999999998,
+            "min": 0.006318583000000003,
+            "max": 0.008868081999999985
+          },
+          "server_cpu_seconds": {
+            "median": 0.005423291999999996,
+            "min": 0.0033327090000000014,
+            "max": 0.005485210000000004
+          },
+          "backlog_client_rss": {
+            "median": 40173568,
+            "min": 39354368,
+            "max": 41304064
+          },
+          "backlog_server_rss": {
+            "median": 6422528,
+            "min": 6406144,
+            "max": 6488064
+          },
+          "backlog_combined_rss": {
+            "median": 46596096,
+            "min": 45760512,
+            "max": 47792128
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 52576256,
+            "min": 51773440,
+            "max": 55492608
+          },
+          "sampled_peak_server_rss": {
+            "median": 13516800,
+            "min": 13385728,
+            "max": 13615104
+          },
+          "sampled_peak_combined_rss": {
+            "median": 66093056,
+            "min": 65159168,
+            "max": 69107712
+          },
+          "client_cpu_seconds": {
+            "median": 0.006330959999999997,
+            "min": 0.004118330000000003,
+            "max": 0.006964036000000007
+          },
+          "server_cpu_seconds": {
+            "median": 0.004070752000000011,
+            "min": 0.0026095400000000005,
+            "max": 0.004691627999999989
+          },
+          "backlog_client_rss": {
+            "median": 49561600,
+            "min": 49512448,
+            "max": 52658176
+          },
+          "backlog_server_rss": {
+            "median": 12550144,
+            "min": 12517376,
+            "max": 12632064
+          },
+          "backlog_combined_rss": {
+            "median": 62111744,
+            "min": 62029824,
+            "max": 65290240
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 42647552,
+            "min": 41795584,
+            "max": 43548672
+          },
+          "sampled_peak_server_rss": {
+            "median": 6717440,
+            "min": 6701056,
+            "max": 6815744
+          },
+          "sampled_peak_combined_rss": {
+            "median": 49463296,
+            "min": 48496640,
+            "max": 50266112
+          },
+          "client_cpu_seconds": {
+            "median": 0.037317376,
+            "min": 0.035937583999999995,
+            "max": 0.039237666000000004
+          },
+          "server_cpu_seconds": {
+            "median": 0.015432373999999999,
+            "min": 0.011909164999999996,
+            "max": 0.016156955999999993
+          },
+          "messages_per_second": {
+            "median": 16171.825647504738,
+            "min": 15340.364333652922,
+            "max": 18389.483514115367
+          },
+          "seconds": {
+            "median": 0.01583,
+            "min": 0.013921,
+            "max": 0.016688
+          },
+          "max_worker_p50_ns": {
+            "median": 114000,
+            "min": 100000,
+            "max": 119000
+          },
+          "max_worker_p95_ns": {
+            "median": 180000,
+            "min": 163000,
+            "max": 201000
+          },
+          "max_worker_p99_ns": {
+            "median": 217000,
+            "min": 198000,
+            "max": 340000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 59899904,
+            "min": 59867136,
+            "max": 64225280
+          },
+          "sampled_peak_server_rss": {
+            "median": 13582336,
+            "min": 13451264,
+            "max": 13697024
+          },
+          "sampled_peak_combined_rss": {
+            "median": 73564160,
+            "min": 73351168,
+            "max": 77807616
+          },
+          "client_cpu_seconds": {
+            "median": 0.03225404799999998,
+            "min": 0.027534454000000014,
+            "max": 0.03755875199999997
+          },
+          "server_cpu_seconds": {
+            "median": 0.014849911999999993,
+            "min": 0.011760542000000006,
+            "max": 0.015716999999999995
+          },
+          "messages_per_second": {
+            "median": 16400.7944134794,
+            "min": 15729.64669738863,
+            "max": 20122.622229209243
+          },
+          "seconds": {
+            "median": 0.015609,
+            "min": 0.012722,
+            "max": 0.016275
+          },
+          "max_worker_p50_ns": {
+            "median": 110000,
+            "min": 88000,
+            "max": 118000
+          },
+          "max_worker_p95_ns": {
+            "median": 165000,
+            "min": 148000,
+            "max": 178000
+          },
+          "max_worker_p99_ns": {
+            "median": 198000,
+            "min": 185000,
+            "max": 223000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 44122112,
+            "min": 43139072,
+            "max": 44548096
+          },
+          "sampled_peak_server_rss": {
+            "median": 6717440,
+            "min": 6701056,
+            "max": 6815744
+          },
+          "sampled_peak_combined_rss": {
+            "median": 50937856,
+            "min": 49840128,
+            "max": 51265536
+          },
+          "client_cpu_seconds": {
+            "median": 0.06921579,
+            "min": 0.037859999000000005,
+            "max": 0.07298591400000001
+          },
+          "server_cpu_seconds": {
+            "median": 0.022609584000000002,
+            "min": 0.013271918,
+            "max": 0.024013752000000006
+          },
+          "messages_per_second": {
+            "median": 1993.7228880945152,
+            "min": 1992.6055652850748,
+            "max": 1994.8725541381916
+          },
+          "seconds": {
+            "median": 0.128403,
+            "min": 0.128329,
+            "max": 0.128475
+          },
+          "max_worker_p50_ns": {
+            "median": 145000,
+            "min": 91000,
+            "max": 146000
+          },
+          "max_worker_p95_ns": {
+            "median": 193000,
+            "min": 122000,
+            "max": 196000
+          },
+          "max_worker_p99_ns": {
+            "median": 207000,
+            "min": 140000,
+            "max": 215000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 60571648,
+            "min": 59916288,
+            "max": 64929792
+          },
+          "sampled_peak_server_rss": {
+            "median": 13582336,
+            "min": 13451264,
+            "max": 13697024
+          },
+          "sampled_peak_combined_rss": {
+            "median": 74268672,
+            "min": 73367552,
+            "max": 78512128
+          },
+          "client_cpu_seconds": {
+            "median": 0.060654076,
+            "min": 0.042391211999999984,
+            "max": 0.06534028800000002
+          },
+          "server_cpu_seconds": {
+            "median": 0.020990256000000013,
+            "min": 0.014252293999999999,
+            "max": 0.022845119999999997
+          },
+          "messages_per_second": {
+            "median": 1994.313091574806,
+            "min": 1992.559037344915,
+            "max": 1995.9146122779937
+          },
+          "seconds": {
+            "median": 0.128365,
+            "min": 0.128262,
+            "max": 0.128478
+          },
+          "max_worker_p50_ns": {
+            "median": 153000,
+            "min": 71000,
+            "max": 164000
+          },
+          "max_worker_p95_ns": {
+            "median": 195000,
+            "min": 110000,
+            "max": 209000
+          },
+          "max_worker_p99_ns": {
+            "median": 215000,
+            "min": 140000,
+            "max": 222000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-default",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "client_rss": {
+        "median": 154402816,
+        "min": 152748032,
+        "max": 154599424
+      },
+      "server_rss": {
+        "median": 6553600,
+        "min": 6504448,
+        "max": 6586368
+      },
+      "combined_rss": {
+        "median": 160956416,
+        "min": 159334400,
+        "max": 161103872
+      },
+      "client_fds": {
+        "median": 128,
+        "min": 128,
+        "max": 128
+      },
+      "client_threads": {
+        "median": 79,
+        "min": 78,
+        "max": 88
+      },
+      "goroutines": {
+        "median": 168,
+        "min": 168,
+        "max": 168
+      },
+      "heap_bytes": {
+        "median": 96103176,
+        "min": 96097472,
+        "max": 96148352
+      },
+      "runtime_bytes": {
+        "median": 161118320,
+        "min": 159115328,
+        "max": 161880208
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.019789789999999988,
+        "min": 0.00863499999999999,
+        "max": 0.028449747999999983
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.006823291999999998,
+        "min": 0.0015464580000000006,
+        "max": 0.008682792
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 64,
+        "min": 64,
+        "max": 64
+      },
+      "server_used_memory": {
+        "median": 2487648,
+        "min": 2487584,
+        "max": 2487840
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 162381824,
+            "min": 160956416,
+            "max": 162725888
+          },
+          "sampled_peak_server_rss": {
+            "median": 9125888,
+            "min": 9011200,
+            "max": 9224192
+          },
+          "sampled_peak_combined_rss": {
+            "median": 171507712,
+            "min": 170180608,
+            "max": 171737088
+          },
+          "client_cpu_seconds": {
+            "median": 0.02016162499999999,
+            "min": 0.019601375999999976,
+            "max": 0.02545820700000001
+          },
+          "server_cpu_seconds": {
+            "median": 0.008568249,
+            "min": 0.008210626999999998,
+            "max": 0.011139081999999995
+          },
+          "backlog_client_rss": {
+            "median": 158957568,
+            "min": 157433856,
+            "max": 159367168
+          },
+          "backlog_server_rss": {
+            "median": 8585216,
+            "min": 8568832,
+            "max": 8732672
+          },
+          "backlog_combined_rss": {
+            "median": 167526400,
+            "min": 166166528,
+            "max": 167952384
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 209403904,
+            "min": 207634432,
+            "max": 210534400
+          },
+          "sampled_peak_server_rss": {
+            "median": 34930688,
+            "min": 33996800,
+            "max": 34963456
+          },
+          "sampled_peak_combined_rss": {
+            "median": 243400704,
+            "min": 242597888,
+            "max": 245465088
+          },
+          "client_cpu_seconds": {
+            "median": 0.029166111999999966,
+            "min": 0.028121371999999978,
+            "max": 0.030209416000000044
+          },
+          "server_cpu_seconds": {
+            "median": 0.011379084000000012,
+            "min": 0.011110500000000023,
+            "max": 0.01143849999999999
+          },
+          "backlog_client_rss": {
+            "median": 199589888,
+            "min": 197541888,
+            "max": 199688192
+          },
+          "backlog_server_rss": {
+            "median": 31637504,
+            "min": 31604736,
+            "max": 31948800
+          },
+          "backlog_combined_rss": {
+            "median": 231292928,
+            "min": 229179392,
+            "max": 231538688
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 169082880,
+            "min": 167362560,
+            "max": 169295872
+          },
+          "sampled_peak_server_rss": {
+            "median": 9224192,
+            "min": 9060352,
+            "max": 9273344
+          },
+          "sampled_peak_combined_rss": {
+            "median": 178307072,
+            "min": 176635904,
+            "max": 178356224
+          },
+          "client_cpu_seconds": {
+            "median": 0.145326459,
+            "min": 0.144190503,
+            "max": 0.145371415
+          },
+          "server_cpu_seconds": {
+            "median": 0.035745,
+            "min": 0.03472146,
+            "max": 0.035975166
+          },
+          "messages_per_second": {
+            "median": 28121.052342505627,
+            "min": 28119.507908611602,
+            "max": 28884.125014103578
+          },
+          "seconds": {
+            "median": 0.036414,
+            "min": 0.035452,
+            "max": 0.036416
+          },
+          "max_worker_p50_ns": {
+            "median": 285000,
+            "min": 279000,
+            "max": 286000
+          },
+          "max_worker_p95_ns": {
+            "median": 401000,
+            "min": 398000,
+            "max": 406000
+          },
+          "max_worker_p99_ns": {
+            "median": 482000,
+            "min": 456000,
+            "max": 484000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 244498432,
+            "min": 244334592,
+            "max": 247693312
+          },
+          "sampled_peak_server_rss": {
+            "median": 35012608,
+            "min": 34045952,
+            "max": 35045376
+          },
+          "sampled_peak_combined_rss": {
+            "median": 279543808,
+            "min": 278380544,
+            "max": 282705920
+          },
+          "client_cpu_seconds": {
+            "median": 0.17105199799999993,
+            "min": 0.16757738199999994,
+            "max": 0.17355987399999995
+          },
+          "server_cpu_seconds": {
+            "median": 0.04587265999999998,
+            "min": 0.04437629599999998,
+            "max": 0.046350132000000016
+          },
+          "messages_per_second": {
+            "median": 21828.103683492496,
+            "min": 21536.13190880794,
+            "max": 22598.371328316378
+          },
+          "seconds": {
+            "median": 0.046912,
+            "min": 0.045313,
+            "max": 0.047548
+          },
+          "max_worker_p50_ns": {
+            "median": 368000,
+            "min": 368000,
+            "max": 370000
+          },
+          "max_worker_p95_ns": {
+            "median": 526000,
+            "min": 499000,
+            "max": 531000
+          },
+          "max_worker_p99_ns": {
+            "median": 590000,
+            "min": 583000,
+            "max": 609000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 174784512,
+            "min": 173031424,
+            "max": 175030272
+          },
+          "sampled_peak_server_rss": {
+            "median": 9224192,
+            "min": 9060352,
+            "max": 9273344
+          },
+          "sampled_peak_combined_rss": {
+            "median": 184008704,
+            "min": 182304768,
+            "max": 184090624
+          },
+          "client_cpu_seconds": {
+            "median": 0.264238538,
+            "min": 0.264199617,
+            "max": 0.302373243
+          },
+          "server_cpu_seconds": {
+            "median": 0.048681372,
+            "min": 0.04846612,
+            "max": 0.049918833999999995
+          },
+          "messages_per_second": {
+            "median": 7970.546340476209,
+            "min": 7968.499525313992,
+            "max": 7971.973530556636
+          },
+          "seconds": {
+            "median": 0.128473,
+            "min": 0.12845,
+            "max": 0.128506
+          },
+          "max_worker_p50_ns": {
+            "median": 162000,
+            "min": 158000,
+            "max": 180000
+          },
+          "max_worker_p95_ns": {
+            "median": 276000,
+            "min": 274000,
+            "max": 292000
+          },
+          "max_worker_p99_ns": {
+            "median": 320000,
+            "min": 311000,
+            "max": 324000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 246726656,
+            "min": 246710272,
+            "max": 251002880
+          },
+          "sampled_peak_server_rss": {
+            "median": 35012608,
+            "min": 34045952,
+            "max": 35045376
+          },
+          "sampled_peak_combined_rss": {
+            "median": 281772032,
+            "min": 280756224,
+            "max": 286015488
+          },
+          "client_cpu_seconds": {
+            "median": 0.280232536,
+            "min": 0.2757624919999999,
+            "max": 0.2813276039999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.05676312,
+            "min": 0.05594375200000004,
+            "max": 0.05809346400000004
+          },
+          "messages_per_second": {
+            "median": 7969.1816802210205,
+            "min": 7968.189493506393,
+            "max": 7970.546340476209
+          },
+          "seconds": {
+            "median": 0.128495,
+            "min": 0.128473,
+            "max": 0.128511
+          },
+          "max_worker_p50_ns": {
+            "median": 225000,
+            "min": 224000,
+            "max": 242000
+          },
+          "max_worker_p95_ns": {
+            "median": 361000,
+            "min": 339000,
+            "max": 371000
+          },
+          "max_worker_p99_ns": {
+            "median": 395000,
+            "min": 388000,
+            "max": 397000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-tuned",
+      "processes": 1,
+      "agents_per_process": 1,
+      "trials": 3,
+      "client_rss": {
+        "median": 16023552,
+        "min": 16023552,
+        "max": 16072704
+      },
+      "server_rss": {
+        "median": 5292032,
+        "min": 5210112,
+        "max": 5324800
+      },
+      "combined_rss": {
+        "median": 21348352,
+        "min": 21233664,
+        "max": 21364736
+      },
+      "client_fds": {
+        "median": 7,
+        "min": 7,
+        "max": 7
+      },
+      "client_threads": {
+        "median": 5,
+        "min": 5,
+        "max": 5
+      },
+      "goroutines": {
+        "median": 6,
+        "min": 6,
+        "max": 6
+      },
+      "heap_bytes": {
+        "median": 2372464,
+        "min": 2367576,
+        "max": 2373056
+      },
+      "runtime_bytes": {
+        "median": 8259848,
+        "min": 8202504,
+        "max": 8309000
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.002153541000000002,
+        "min": 0.0017766659999999997,
+        "max": 0.002214500999999999
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.005869083000000001,
+        "min": 0.004562749999999997,
+        "max": 0.006309165999999998
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 2,
+        "min": 2,
+        "max": 2
+      },
+      "server_used_memory": {
+        "median": 1333232,
+        "min": 1333040,
+        "max": 1333232
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 16809984,
+            "min": 16793600,
+            "max": 16809984
+          },
+          "sampled_peak_server_rss": {
+            "median": 6078464,
+            "min": 6062080,
+            "max": 6078464
+          },
+          "sampled_peak_combined_rss": {
+            "median": 22872064,
+            "min": 22872064,
+            "max": 22888448
+          },
+          "client_cpu_seconds": {
+            "median": 0.0037329170000000023,
+            "min": 0.0031773320000000015,
+            "max": 0.0037589990000000024
+          },
+          "server_cpu_seconds": {
+            "median": 0.003268251,
+            "min": 0.0029952489999999984,
+            "max": 0.0032948330000000005
+          },
+          "backlog_client_rss": {
+            "median": 16547840,
+            "min": 16515072,
+            "max": 16547840
+          },
+          "backlog_server_rss": {
+            "median": 5881856,
+            "min": 5881856,
+            "max": 5881856
+          },
+          "backlog_combined_rss": {
+            "median": 22429696,
+            "min": 22396928,
+            "max": 22429696
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 19873792,
+            "min": 19841024,
+            "max": 20004864
+          },
+          "sampled_peak_server_rss": {
+            "median": 9322496,
+            "min": 9289728,
+            "max": 9322496
+          },
+          "sampled_peak_combined_rss": {
+            "median": 29196288,
+            "min": 29163520,
+            "max": 29294592
+          },
+          "client_cpu_seconds": {
+            "median": 0.0034286699999999948,
+            "min": 0.002896579999999996,
+            "max": 0.005186587999999992
+          },
+          "server_cpu_seconds": {
+            "median": 0.002309251999999991,
+            "min": 0.0016692900000000038,
+            "max": 0.0033322920000000006
+          },
+          "backlog_client_rss": {
+            "median": 19775488,
+            "min": 19709952,
+            "max": 19873792
+          },
+          "backlog_server_rss": {
+            "median": 9207808,
+            "min": 9175040,
+            "max": 9207808
+          },
+          "backlog_combined_rss": {
+            "median": 28983296,
+            "min": 28917760,
+            "max": 29048832
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 18726912,
+            "min": 18628608,
+            "max": 18857984
+          },
+          "sampled_peak_server_rss": {
+            "median": 6094848,
+            "min": 6094848,
+            "max": 6111232
+          },
+          "sampled_peak_combined_rss": {
+            "median": 24821760,
+            "min": 24723456,
+            "max": 24969216
+          },
+          "client_cpu_seconds": {
+            "median": 0.011858417,
+            "min": 0.011851,
+            "max": 0.014750164000000003
+          },
+          "server_cpu_seconds": {
+            "median": 0.007607166000000002,
+            "min": 0.006991083000000002,
+            "max": 0.009372626000000002
+          },
+          "messages_per_second": {
+            "median": 10284.42873212277,
+            "min": 9368.367122886628,
+            "max": 10442.160221895905
+          },
+          "seconds": {
+            "median": 0.012446,
+            "min": 0.012258,
+            "max": 0.013663
+          },
+          "max_worker_p50_ns": {
+            "median": 241000,
+            "min": 214000,
+            "max": 253000
+          },
+          "max_worker_p95_ns": {
+            "median": 423000,
+            "min": 387000,
+            "max": 430000
+          },
+          "max_worker_p99_ns": {
+            "median": 564000,
+            "min": 467000,
+            "max": 715000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 20054016,
+            "min": 19972096,
+            "max": 20201472
+          },
+          "sampled_peak_server_rss": {
+            "median": 9355264,
+            "min": 9338880,
+            "max": 9371648
+          },
+          "sampled_peak_combined_rss": {
+            "median": 29409280,
+            "min": 29343744,
+            "max": 29540352
+          },
+          "client_cpu_seconds": {
+            "median": 0.010686416000000004,
+            "min": 0.008005371999999997,
+            "max": 0.014931708000000002
+          },
+          "server_cpu_seconds": {
+            "median": 0.007179666000000008,
+            "min": 0.005654079999999999,
+            "max": 0.009629793999999997
+          },
+          "messages_per_second": {
+            "median": 11257.69569041337,
+            "min": 8660.351826792963,
+            "max": 13163.30728095434
+          },
+          "seconds": {
+            "median": 0.01137,
+            "min": 0.009724,
+            "max": 0.01478
+          },
+          "max_worker_p50_ns": {
+            "median": 202000,
+            "min": 158000,
+            "max": 245000
+          },
+          "max_worker_p95_ns": {
+            "median": 367000,
+            "min": 298000,
+            "max": 421000
+          },
+          "max_worker_p99_ns": {
+            "median": 414000,
+            "min": 317000,
+            "max": 494000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 18956288,
+            "min": 18857984,
+            "max": 18989056
+          },
+          "sampled_peak_server_rss": {
+            "median": 6094848,
+            "min": 6094848,
+            "max": 6111232
+          },
+          "sampled_peak_combined_rss": {
+            "median": 25051136,
+            "min": 24952832,
+            "max": 25100288
+          },
+          "client_cpu_seconds": {
+            "median": 0.033909544,
+            "min": 0.024565542000000003,
+            "max": 0.03672475
+          },
+          "server_cpu_seconds": {
+            "median": 0.015105959000000002,
+            "min": 0.011717206999999993,
+            "max": 0.017631248000000002
+          },
+          "messages_per_second": {
+            "median": 997.343015871779,
+            "min": 997.2264638972857,
+            "max": 998.5178251033622
+          },
+          "seconds": {
+            "median": 0.128341,
+            "min": 0.12819,
+            "max": 0.128356
+          },
+          "max_worker_p50_ns": {
+            "median": 129000,
+            "min": 108000,
+            "max": 131000
+          },
+          "max_worker_p95_ns": {
+            "median": 156000,
+            "min": 130000,
+            "max": 160000
+          },
+          "max_worker_p99_ns": {
+            "median": 165000,
+            "min": 149000,
+            "max": 167000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 20070400,
+            "min": 19988480,
+            "max": 20217856
+          },
+          "sampled_peak_server_rss": {
+            "median": 9355264,
+            "min": 9338880,
+            "max": 9371648
+          },
+          "sampled_peak_combined_rss": {
+            "median": 29425664,
+            "min": 29360128,
+            "max": 29556736
+          },
+          "client_cpu_seconds": {
+            "median": 0.029750712000000012,
+            "min": 0.026663168,
+            "max": 0.033476160000000005
+          },
+          "server_cpu_seconds": {
+            "median": 0.013582914000000001,
+            "min": 0.010508167999999998,
+            "max": 0.015069750000000007
+          },
+          "messages_per_second": {
+            "median": 997.3119326814447,
+            "min": 997.0944045866344,
+            "max": 997.3741009997117
+          },
+          "seconds": {
+            "median": 0.128345,
+            "min": 0.128337,
+            "max": 0.128373
+          },
+          "max_worker_p50_ns": {
+            "median": 139000,
+            "min": 121000,
+            "max": 145000
+          },
+          "max_worker_p95_ns": {
+            "median": 173000,
+            "min": 147000,
+            "max": 177000
+          },
+          "max_worker_p99_ns": {
+            "median": 189000,
+            "min": 167000,
+            "max": 224000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-tuned",
+      "processes": 1,
+      "agents_per_process": 8,
+      "trials": 3,
+      "client_rss": {
+        "median": 19628032,
+        "min": 19415040,
+        "max": 19709952
+      },
+      "server_rss": {
+        "median": 5423104,
+        "min": 5390336,
+        "max": 5455872
+      },
+      "combined_rss": {
+        "median": 25051136,
+        "min": 24805376,
+        "max": 25165824
+      },
+      "client_fds": {
+        "median": 21,
+        "min": 21,
+        "max": 21
+      },
+      "client_threads": {
+        "median": 12,
+        "min": 12,
+        "max": 13
+      },
+      "goroutines": {
+        "median": 27,
+        "min": 27,
+        "max": 27
+      },
+      "heap_bytes": {
+        "median": 1952744,
+        "min": 1945400,
+        "max": 1956192
+      },
+      "runtime_bytes": {
+        "median": 13035784,
+        "min": 12925208,
+        "max": 13183240
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.002372374999999996,
+        "min": 0.0021239999999999974,
+        "max": 0.0026143330000000034
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.0062443329999999995,
+        "min": 0.006197958999999999,
+        "max": 0.006387791
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 9,
+        "min": 9,
+        "max": 9
+      },
+      "server_used_memory": {
+        "median": 1462976,
+        "min": 1462848,
+        "max": 1463616
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 20004864,
+            "min": 20004864,
+            "max": 20119552
+          },
+          "sampled_peak_server_rss": {
+            "median": 6307840,
+            "min": 6275072,
+            "max": 6340608
+          },
+          "sampled_peak_combined_rss": {
+            "median": 26345472,
+            "min": 26312704,
+            "max": 26394624
+          },
+          "client_cpu_seconds": {
+            "median": 0.003233958999999998,
+            "min": 0.0013382489999999997,
+            "max": 0.0032794170000000067
+          },
+          "server_cpu_seconds": {
+            "median": 0.0026383329999999997,
+            "min": 0.0011600819999999963,
+            "max": 0.0028927080000000008
+          },
+          "backlog_client_rss": {
+            "median": 19922944,
+            "min": 19677184,
+            "max": 20037632
+          },
+          "backlog_server_rss": {
+            "median": 6078464,
+            "min": 6045696,
+            "max": 6078464
+          },
+          "backlog_combined_rss": {
+            "median": 26001408,
+            "min": 25755648,
+            "max": 26083328
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 21692416,
+            "min": 21512192,
+            "max": 21987328
+          },
+          "sampled_peak_server_rss": {
+            "median": 10272768,
+            "min": 10125312,
+            "max": 10469376
+          },
+          "sampled_peak_combined_rss": {
+            "median": 31965184,
+            "min": 31637504,
+            "max": 32456704
+          },
+          "client_cpu_seconds": {
+            "median": 0.0034643759999999912,
+            "min": 0.0033560800000000113,
+            "max": 0.0044719159999999925
+          },
+          "server_cpu_seconds": {
+            "median": 0.0018081240000000012,
+            "min": 0.0015954180000000012,
+            "max": 0.0021242940000000057
+          },
+          "backlog_client_rss": {
+            "median": 21676032,
+            "min": 21168128,
+            "max": 21823488
+          },
+          "backlog_server_rss": {
+            "median": 9388032,
+            "min": 9388032,
+            "max": 9486336
+          },
+          "backlog_combined_rss": {
+            "median": 31064064,
+            "min": 30556160,
+            "max": 31309824
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 20381696,
+            "min": 20365312,
+            "max": 20398080
+          },
+          "sampled_peak_server_rss": {
+            "median": 6307840,
+            "min": 6275072,
+            "max": 6340608
+          },
+          "sampled_peak_combined_rss": {
+            "median": 26705920,
+            "min": 26640384,
+            "max": 26722304
+          },
+          "client_cpu_seconds": {
+            "median": 0.014987460999999997,
+            "min": 0.008238124999999999,
+            "max": 0.016197416
+          },
+          "server_cpu_seconds": {
+            "median": 0.008806709,
+            "min": 0.005124918000000003,
+            "max": 0.009890335
+          },
+          "messages_per_second": {
+            "median": 8838.558210191963,
+            "min": 7994.503778652176,
+            "max": 11662.870159453303
+          },
+          "seconds": {
+            "median": 0.014482,
+            "min": 0.010975,
+            "max": 0.016011
+          },
+          "max_worker_p50_ns": {
+            "median": 107000,
+            "min": 82000,
+            "max": 115000
+          },
+          "max_worker_p95_ns": {
+            "median": 145000,
+            "min": 100000,
+            "max": 175000
+          },
+          "max_worker_p99_ns": {
+            "median": 173000,
+            "min": 106000,
+            "max": 234000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 22233088,
+            "min": 21905408,
+            "max": 22298624
+          },
+          "sampled_peak_server_rss": {
+            "median": 10272768,
+            "min": 10125312,
+            "max": 10518528
+          },
+          "sampled_peak_combined_rss": {
+            "median": 32571392,
+            "min": 32030720,
+            "max": 32751616
+          },
+          "client_cpu_seconds": {
+            "median": 0.013420372,
+            "min": 0.013063169999999999,
+            "max": 0.014230580000000007
+          },
+          "server_cpu_seconds": {
+            "median": 0.007579124,
+            "min": 0.006833873999999997,
+            "max": 0.007952287999999995
+          },
+          "messages_per_second": {
+            "median": 10505.581089954037,
+            "min": 10030.561868192148,
+            "max": 12136.152460415284
+          },
+          "seconds": {
+            "median": 0.012184,
+            "min": 0.010547,
+            "max": 0.012761
+          },
+          "max_worker_p50_ns": {
+            "median": 89000,
+            "min": 71000,
+            "max": 92000
+          },
+          "max_worker_p95_ns": {
+            "median": 124000,
+            "min": 99000,
+            "max": 152000
+          },
+          "max_worker_p99_ns": {
+            "median": 152000,
+            "min": 135000,
+            "max": 176000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 20447232,
+            "min": 20430848,
+            "max": 20594688
+          },
+          "sampled_peak_server_rss": {
+            "median": 6307840,
+            "min": 6275072,
+            "max": 6340608
+          },
+          "sampled_peak_combined_rss": {
+            "median": 26755072,
+            "min": 26705920,
+            "max": 26935296
+          },
+          "client_cpu_seconds": {
+            "median": 0.029459334000000004,
+            "min": 0.024740540000000005,
+            "max": 0.029775416
+          },
+          "server_cpu_seconds": {
+            "median": 0.013995498000000002,
+            "min": 0.009705498,
+            "max": 0.014217207000000003
+          },
+          "messages_per_second": {
+            "median": 997.5528780959208,
+            "min": 997.3507869721053,
+            "max": 997.7783840667264
+          },
+          "seconds": {
+            "median": 0.128314,
+            "min": 0.128285,
+            "max": 0.12834
+          },
+          "max_worker_p50_ns": {
+            "median": 120000,
+            "min": 106000,
+            "max": 129000
+          },
+          "max_worker_p95_ns": {
+            "median": 148000,
+            "min": 130000,
+            "max": 151000
+          },
+          "max_worker_p99_ns": {
+            "median": 157000,
+            "min": 139000,
+            "max": 164000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 22265856,
+            "min": 21954560,
+            "max": 22347776
+          },
+          "sampled_peak_server_rss": {
+            "median": 10272768,
+            "min": 10125312,
+            "max": 10518528
+          },
+          "sampled_peak_combined_rss": {
+            "median": 32620544,
+            "min": 32079872,
+            "max": 32784384
+          },
+          "client_cpu_seconds": {
+            "median": 0.030303376000000007,
+            "min": 0.028155795999999997,
+            "max": 0.030795544000000008
+          },
+          "server_cpu_seconds": {
+            "median": 0.012765628000000001,
+            "min": 0.01108129,
+            "max": 0.013414668000000005
+          },
+          "messages_per_second": {
+            "median": 997.6850588868018,
+            "min": 997.5062344139652,
+            "max": 997.739496453348
+          },
+          "seconds": {
+            "median": 0.128297,
+            "min": 0.12829,
+            "max": 0.12832
+          },
+          "max_worker_p50_ns": {
+            "median": 132000,
+            "min": 130000,
+            "max": 137000
+          },
+          "max_worker_p95_ns": {
+            "median": 167000,
+            "min": 159000,
+            "max": 176000
+          },
+          "max_worker_p99_ns": {
+            "median": 198000,
+            "min": 181000,
+            "max": 233000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-tuned",
+      "processes": 1,
+      "agents_per_process": 32,
+      "trials": 3,
+      "client_rss": {
+        "median": 22429696,
+        "min": 22216704,
+        "max": 22806528
+      },
+      "server_rss": {
+        "median": 5931008,
+        "min": 5931008,
+        "max": 5996544
+      },
+      "combined_rss": {
+        "median": 28426240,
+        "min": 28147712,
+        "max": 28737536
+      },
+      "client_fds": {
+        "median": 69,
+        "min": 69,
+        "max": 69
+      },
+      "client_threads": {
+        "median": 13,
+        "min": 12,
+        "max": 13
+      },
+      "goroutines": {
+        "median": 99,
+        "min": 99,
+        "max": 99
+      },
+      "heap_bytes": {
+        "median": 5111144,
+        "min": 5065528,
+        "max": 5115888
+      },
+      "runtime_bytes": {
+        "median": 15673608,
+        "min": 15304968,
+        "max": 16361736
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.004145542000000002,
+        "min": 0.001659833999999999,
+        "max": 0.004830458000000003
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.005661666999999999,
+        "min": 0.0018055420000000003,
+        "max": 0.006012833000000002
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 33,
+        "min": 33,
+        "max": 33
+      },
+      "server_used_memory": {
+        "median": 1909344,
+        "min": 1909216,
+        "max": 1909344
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 23691264,
+            "min": 23412736,
+            "max": 23871488
+          },
+          "sampled_peak_server_rss": {
+            "median": 7176192,
+            "min": 7110656,
+            "max": 7274496
+          },
+          "sampled_peak_combined_rss": {
+            "median": 30867456,
+            "min": 30687232,
+            "max": 30982144
+          },
+          "client_cpu_seconds": {
+            "median": 0.0068271700000000005,
+            "min": 0.006815541000000001,
+            "max": 0.010992707999999997
+          },
+          "server_cpu_seconds": {
+            "median": 0.003918582,
+            "min": 0.0017614999999999992,
+            "max": 0.004089750999999999
+          },
+          "backlog_client_rss": {
+            "median": 23003136,
+            "min": 22855680,
+            "max": 23052288
+          },
+          "backlog_server_rss": {
+            "median": 6651904,
+            "min": 6651904,
+            "max": 6733824
+          },
+          "backlog_combined_rss": {
+            "median": 29655040,
+            "min": 29507584,
+            "max": 29786112
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 28065792,
+            "min": 28049408,
+            "max": 28311552
+          },
+          "sampled_peak_server_rss": {
+            "median": 10108928,
+            "min": 10043392,
+            "max": 10141696
+          },
+          "sampled_peak_combined_rss": {
+            "median": 38207488,
+            "min": 38092800,
+            "max": 38420480
+          },
+          "client_cpu_seconds": {
+            "median": 0.006936124000000002,
+            "min": 0.0063645840000000065,
+            "max": 0.007545463999999988
+          },
+          "server_cpu_seconds": {
+            "median": 0.002215792000000001,
+            "min": 0.0019063740000000023,
+            "max": 0.0029592499999999966
+          },
+          "backlog_client_rss": {
+            "median": 27033600,
+            "min": 26378240,
+            "max": 27213824
+          },
+          "backlog_server_rss": {
+            "median": 9994240,
+            "min": 9961472,
+            "max": 10027008
+          },
+          "backlog_combined_rss": {
+            "median": 37060608,
+            "min": 36339712,
+            "max": 37208064
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 24002560,
+            "min": 23986176,
+            "max": 24117248
+          },
+          "sampled_peak_server_rss": {
+            "median": 7192576,
+            "min": 7110656,
+            "max": 7274496
+          },
+          "sampled_peak_combined_rss": {
+            "median": 31277056,
+            "min": 31096832,
+            "max": 31309824
+          },
+          "client_cpu_seconds": {
+            "median": 0.013203040000000013,
+            "min": 0.012861709000000002,
+            "max": 0.013464667999999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.009273917,
+            "min": 0.007559625,
+            "max": 0.009622250999999998
+          },
+          "messages_per_second": {
+            "median": 8645.143860597056,
+            "min": 7195.862379131999,
+            "max": 8990.658144271967
+          },
+          "seconds": {
+            "median": 0.014806,
+            "min": 0.014237,
+            "max": 0.017788
+          },
+          "max_worker_p50_ns": {
+            "median": 102000,
+            "min": 81000,
+            "max": 110000
+          },
+          "max_worker_p95_ns": {
+            "median": 152000,
+            "min": 141000,
+            "max": 354000
+          },
+          "max_worker_p99_ns": {
+            "median": 171000,
+            "min": 166000,
+            "max": 1025000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 28147712,
+            "min": 28098560,
+            "max": 28377088
+          },
+          "sampled_peak_server_rss": {
+            "median": 10108928,
+            "min": 10043392,
+            "max": 10141696
+          },
+          "sampled_peak_combined_rss": {
+            "median": 38289408,
+            "min": 38141952,
+            "max": 38486016
+          },
+          "client_cpu_seconds": {
+            "median": 0.013423872000000003,
+            "min": 0.011899915999999983,
+            "max": 0.014205248000000004
+          },
+          "server_cpu_seconds": {
+            "median": 0.007948460000000004,
+            "min": 0.006991585999999994,
+            "max": 0.00875716600000001
+          },
+          "messages_per_second": {
+            "median": 11366.663706597992,
+            "min": 9638.55421686747,
+            "max": 12094.86912973637
+          },
+          "seconds": {
+            "median": 0.011261,
+            "min": 0.010583,
+            "max": 0.01328
+          },
+          "max_worker_p50_ns": {
+            "median": 86000,
+            "min": 73000,
+            "max": 98000
+          },
+          "max_worker_p95_ns": {
+            "median": 112000,
+            "min": 102000,
+            "max": 121000
+          },
+          "max_worker_p99_ns": {
+            "median": 121000,
+            "min": 116000,
+            "max": 175000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 24707072,
+            "min": 24264704,
+            "max": 24805376
+          },
+          "sampled_peak_server_rss": {
+            "median": 7192576,
+            "min": 7110656,
+            "max": 7274496
+          },
+          "sampled_peak_combined_rss": {
+            "median": 31981568,
+            "min": 31375360,
+            "max": 31997952
+          },
+          "client_cpu_seconds": {
+            "median": 0.025107751999999997,
+            "min": 0.022267876000000006,
+            "max": 0.030389916000000003
+          },
+          "server_cpu_seconds": {
+            "median": 0.012192290000000001,
+            "min": 0.010215624,
+            "max": 0.014089624000000002
+          },
+          "messages_per_second": {
+            "median": 997.0711036330779,
+            "min": 995.5666174068601,
+            "max": 997.4362770690958
+          },
+          "seconds": {
+            "median": 0.128376,
+            "min": 0.128329,
+            "max": 0.12857
+          },
+          "max_worker_p50_ns": {
+            "median": 124000,
+            "min": 86000,
+            "max": 130000
+          },
+          "max_worker_p95_ns": {
+            "median": 155000,
+            "min": 148000,
+            "max": 177000
+          },
+          "max_worker_p99_ns": {
+            "median": 163000,
+            "min": 152000,
+            "max": 545000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 128,
+          "sampled_peak_client_rss": {
+            "median": 28164096,
+            "min": 28098560,
+            "max": 28393472
+          },
+          "sampled_peak_server_rss": {
+            "median": 10108928,
+            "min": 10043392,
+            "max": 10141696
+          },
+          "sampled_peak_combined_rss": {
+            "median": 38305792,
+            "min": 38141952,
+            "max": 38502400
+          },
+          "client_cpu_seconds": {
+            "median": 0.02955566399999998,
+            "min": 0.024109588,
+            "max": 0.029794831999999993
+          },
+          "server_cpu_seconds": {
+            "median": 0.013195583999999982,
+            "min": 0.010396164,
+            "max": 0.013897335999999996
+          },
+          "messages_per_second": {
+            "median": 997.3974161173188,
+            "min": 967.96636316888,
+            "max": 997.4051880654235
+          },
+          "seconds": {
+            "median": 0.128334,
+            "min": 0.128333,
+            "max": 0.132236
+          },
+          "max_worker_p50_ns": {
+            "median": 132000,
+            "min": 90000,
+            "max": 137000
+          },
+          "max_worker_p95_ns": {
+            "median": 160000,
+            "min": 143000,
+            "max": 173000
+          },
+          "max_worker_p99_ns": {
+            "median": 188000,
+            "min": 185000,
+            "max": 287000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-tuned",
+      "processes": 2,
+      "agents_per_process": 4,
+      "trials": 3,
+      "client_rss": {
+        "median": 34390016,
+        "min": 33849344,
+        "max": 34455552
+      },
+      "server_rss": {
+        "median": 5488640,
+        "min": 5472256,
+        "max": 5537792
+      },
+      "combined_rss": {
+        "median": 39862272,
+        "min": 39337984,
+        "max": 39993344
+      },
+      "client_fds": {
+        "median": 26,
+        "min": 26,
+        "max": 26
+      },
+      "client_threads": {
+        "median": 14,
+        "min": 13,
+        "max": 15
+      },
+      "goroutines": {
+        "median": 30,
+        "min": 30,
+        "max": 30
+      },
+      "heap_bytes": {
+        "median": 5572848,
+        "min": 5571992,
+        "max": 5583584
+      },
+      "runtime_bytes": {
+        "median": 19862032,
+        "min": 18866720,
+        "max": 20115984
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.003258289999999997,
+        "min": 0.0016958350000000014,
+        "max": 0.005256376000000004
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.006163873999999998,
+        "min": 0.001109792,
+        "max": 0.006462625000000003
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 10,
+        "min": 10,
+        "max": 10
+      },
+      "server_used_memory": {
+        "median": 1480480,
+        "min": 1480352,
+        "max": 1480480
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 37994496,
+            "min": 37814272,
+            "max": 38338560
+          },
+          "sampled_peak_server_rss": {
+            "median": 6553600,
+            "min": 6520832,
+            "max": 6569984
+          },
+          "sampled_peak_combined_rss": {
+            "median": 44564480,
+            "min": 44335104,
+            "max": 44892160
+          },
+          "client_cpu_seconds": {
+            "median": 0.008114917000000003,
+            "min": 0.006162166999999996,
+            "max": 0.013013667999999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.002590083,
+            "min": 0.002196666,
+            "max": 0.005785915999999995
+          },
+          "backlog_client_rss": {
+            "median": 35176448,
+            "min": 34734080,
+            "max": 35438592
+          },
+          "backlog_server_rss": {
+            "median": 6291456,
+            "min": 6275072,
+            "max": 6340608
+          },
+          "backlog_combined_rss": {
+            "median": 41451520,
+            "min": 41025536,
+            "max": 41779200
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 41058304,
+            "min": 40747008,
+            "max": 41238528
+          },
+          "sampled_peak_server_rss": {
+            "median": 13402112,
+            "min": 13205504,
+            "max": 13582336
+          },
+          "sampled_peak_combined_rss": {
+            "median": 54263808,
+            "min": 54149120,
+            "max": 54820864
+          },
+          "client_cpu_seconds": {
+            "median": 0.00759670400000001,
+            "min": 0.007426004000000014,
+            "max": 0.010561459999999995
+          },
+          "server_cpu_seconds": {
+            "median": 0.003522791999999997,
+            "min": 0.002605128000000005,
+            "max": 0.00469791600000001
+          },
+          "backlog_client_rss": {
+            "median": 40927232,
+            "min": 40517632,
+            "max": 41025536
+          },
+          "backlog_server_rss": {
+            "median": 12468224,
+            "min": 12435456,
+            "max": 12599296
+          },
+          "backlog_combined_rss": {
+            "median": 53395456,
+            "min": 52953088,
+            "max": 53624832
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 38584320,
+            "min": 38387712,
+            "max": 38797312
+          },
+          "sampled_peak_server_rss": {
+            "median": 6553600,
+            "min": 6520832,
+            "max": 6569984
+          },
+          "sampled_peak_combined_rss": {
+            "median": 45154304,
+            "min": 44908544,
+            "max": 45350912
+          },
+          "client_cpu_seconds": {
+            "median": 0.020380376,
+            "min": 0.020177831999999993,
+            "max": 0.037003042000000014
+          },
+          "server_cpu_seconds": {
+            "median": 0.010100126000000001,
+            "min": 0.008956042,
+            "max": 0.015834335000000005
+          },
+          "messages_per_second": {
+            "median": 20868.998125050948,
+            "min": 15522.677661896678,
+            "max": 23417.48993779729
+          },
+          "seconds": {
+            "median": 0.012267,
+            "min": 0.010932,
+            "max": 0.016492
+          },
+          "max_worker_p50_ns": {
+            "median": 87000,
+            "min": 77000,
+            "max": 116000
+          },
+          "max_worker_p95_ns": {
+            "median": 115000,
+            "min": 107000,
+            "max": 168000
+          },
+          "max_worker_p99_ns": {
+            "median": 128000,
+            "min": 120000,
+            "max": 212000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 41238528,
+            "min": 40878080,
+            "max": 41287680
+          },
+          "sampled_peak_server_rss": {
+            "median": 13434880,
+            "min": 13238272,
+            "max": 13598720
+          },
+          "sampled_peak_combined_rss": {
+            "median": 54476800,
+            "min": 54312960,
+            "max": 54886400
+          },
+          "client_cpu_seconds": {
+            "median": 0.03385929200000004,
+            "min": 0.027085786,
+            "max": 0.04026933200000002
+          },
+          "server_cpu_seconds": {
+            "median": 0.01268103999999999,
+            "min": 0.012332164,
+            "max": 0.016246291999999996
+          },
+          "messages_per_second": {
+            "median": 16625.535783868036,
+            "min": 14001.312623058411,
+            "max": 19309.096394629658
+          },
+          "seconds": {
+            "median": 0.015398,
+            "min": 0.013258,
+            "max": 0.018284
+          },
+          "max_worker_p50_ns": {
+            "median": 106000,
+            "min": 92000,
+            "max": 135000
+          },
+          "max_worker_p95_ns": {
+            "median": 170000,
+            "min": 143000,
+            "max": 240000
+          },
+          "max_worker_p99_ns": {
+            "median": 273000,
+            "min": 171000,
+            "max": 300000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 38961152,
+            "min": 38912000,
+            "max": 39157760
+          },
+          "sampled_peak_server_rss": {
+            "median": 6553600,
+            "min": 6520832,
+            "max": 6569984
+          },
+          "sampled_peak_combined_rss": {
+            "median": 45481984,
+            "min": 45481984,
+            "max": 45711360
+          },
+          "client_cpu_seconds": {
+            "median": 0.05603704100000001,
+            "min": 0.04434446000000001,
+            "max": 0.07160654400000001
+          },
+          "server_cpu_seconds": {
+            "median": 0.016869874,
+            "min": 0.014056749999999996,
+            "max": 0.024943542
+          },
+          "messages_per_second": {
+            "median": 1994.2820195221511,
+            "min": 1993.8937005420898,
+            "max": 1995.8212492593634
+          },
+          "seconds": {
+            "median": 0.128367,
+            "min": 0.128268,
+            "max": 0.128392
+          },
+          "max_worker_p50_ns": {
+            "median": 131000,
+            "min": 95000,
+            "max": 145000
+          },
+          "max_worker_p95_ns": {
+            "median": 163000,
+            "min": 136000,
+            "max": 184000
+          },
+          "max_worker_p99_ns": {
+            "median": 173000,
+            "min": 152000,
+            "max": 209000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 256,
+          "sampled_peak_client_rss": {
+            "median": 41369600,
+            "min": 41009152,
+            "max": 41467904
+          },
+          "sampled_peak_server_rss": {
+            "median": 13434880,
+            "min": 13238272,
+            "max": 13598720
+          },
+          "sampled_peak_combined_rss": {
+            "median": 54607872,
+            "min": 54444032,
+            "max": 55066624
+          },
+          "client_cpu_seconds": {
+            "median": 0.06428441200000001,
+            "min": 0.057046631999999986,
+            "max": 0.07133678400000004
+          },
+          "server_cpu_seconds": {
+            "median": 0.019736124000000008,
+            "min": 0.016869876000000006,
+            "max": 0.023547291999999997
+          },
+          "messages_per_second": {
+            "median": 1994.1888091732687,
+            "min": 1994.1577409931842,
+            "max": 1994.9969217820935
+          },
+          "seconds": {
+            "median": 0.128373,
+            "min": 0.128321,
+            "max": 0.128375
+          },
+          "max_worker_p50_ns": {
+            "median": 150000,
+            "min": 117000,
+            "max": 155000
+          },
+          "max_worker_p95_ns": {
+            "median": 196000,
+            "min": 168000,
+            "max": 214000
+          },
+          "max_worker_p99_ns": {
+            "median": 210000,
+            "min": 195000,
+            "max": 276000
+          }
+        }
+      ]
+    },
+    {
+      "mode": "valkey-tuned",
+      "processes": 8,
+      "agents_per_process": 4,
+      "trials": 3,
+      "client_rss": {
+        "median": 137232384,
+        "min": 136921088,
+        "max": 137838592
+      },
+      "server_rss": {
+        "median": 6078464,
+        "min": 6045696,
+        "max": 6094848
+      },
+      "combined_rss": {
+        "median": 143327232,
+        "min": 142966784,
+        "max": 143917056
+      },
+      "client_fds": {
+        "median": 104,
+        "min": 104,
+        "max": 104
+      },
+      "client_threads": {
+        "median": 55,
+        "min": 54,
+        "max": 62
+      },
+      "goroutines": {
+        "median": 120,
+        "min": 120,
+        "max": 120
+      },
+      "heap_bytes": {
+        "median": 22392656,
+        "min": 22389808,
+        "max": 22426008
+      },
+      "runtime_bytes": {
+        "median": 80189520,
+        "min": 79652928,
+        "max": 80873536
+      },
+      "idle_client_cpu_seconds": {
+        "median": 0.01520175,
+        "min": 0.004773166000000002,
+        "max": 0.015959083
+      },
+      "idle_server_cpu_seconds": {
+        "median": 0.007258375000000001,
+        "min": 0.0014038339999999996,
+        "max": 0.007738874999999999
+      },
+      "idle_xreadgroup_calls": {
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "server_connections": {
+        "median": 40,
+        "min": 40,
+        "max": 40
+      },
+      "server_used_memory": {
+        "median": 2030256,
+        "min": 2029936,
+        "max": 2030512
+      },
+      "workloads": [
+        {
+          "kind": "backlog",
+          "size": 1024,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 151699456,
+            "min": 150863872,
+            "max": 152125440
+          },
+          "sampled_peak_server_rss": {
+            "median": 8699904,
+            "min": 8683520,
+            "max": 8716288
+          },
+          "sampled_peak_combined_rss": {
+            "median": 160415744,
+            "min": 159563776,
+            "max": 160808960
+          },
+          "client_cpu_seconds": {
+            "median": 0.03251949799999998,
+            "min": 0.029999081999999982,
+            "max": 0.03473341599999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.011321832000000004,
+            "min": 0.007880539999999998,
+            "max": 0.012367002000000002
+          },
+          "backlog_client_rss": {
+            "median": 141066240,
+            "min": 140607488,
+            "max": 141590528
+          },
+          "backlog_server_rss": {
+            "median": 8060928,
+            "min": 8060928,
+            "max": 8110080
+          },
+          "backlog_combined_rss": {
+            "median": 149127168,
+            "min": 148668416,
+            "max": 149700608
+          }
+        },
+        {
+          "kind": "backlog",
+          "size": 16384,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 164921344,
+            "min": 164773888,
+            "max": 165068800
+          },
+          "sampled_peak_server_rss": {
+            "median": 33554432,
+            "min": 32653312,
+            "max": 34013184
+          },
+          "sampled_peak_combined_rss": {
+            "median": 198328320,
+            "min": 197722112,
+            "max": 198934528
+          },
+          "client_cpu_seconds": {
+            "median": 0.03429183400000002,
+            "min": 0.028784218000000084,
+            "max": 0.03630213399999993
+          },
+          "server_cpu_seconds": {
+            "median": 0.011389876000000021,
+            "min": 0.011367411999999993,
+            "max": 0.011629203999999976
+          },
+          "backlog_client_rss": {
+            "median": 164216832,
+            "min": 164134912,
+            "max": 164265984
+          },
+          "backlog_server_rss": {
+            "median": 31178752,
+            "min": 31145984,
+            "max": 31195136
+          },
+          "backlog_combined_rss": {
+            "median": 195411968,
+            "min": 195313664,
+            "max": 195411968
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 1024,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 153911296,
+            "min": 153468928,
+            "max": 154238976
+          },
+          "sampled_peak_server_rss": {
+            "median": 8732672,
+            "min": 8716288,
+            "max": 8765440
+          },
+          "sampled_peak_combined_rss": {
+            "median": 162676736,
+            "min": 162201600,
+            "max": 162955264
+          },
+          "client_cpu_seconds": {
+            "median": 0.122110998,
+            "min": 0.118594422,
+            "max": 0.12411345800000004
+          },
+          "server_cpu_seconds": {
+            "median": 0.031639667999999996,
+            "min": 0.030889418999999994,
+            "max": 0.031724994000000006
+          },
+          "messages_per_second": {
+            "median": 32090.253838921966,
+            "min": 32056.09817180065,
+            "max": 32159.793976319837
+          },
+          "seconds": {
+            "median": 0.03191,
+            "min": 0.031841,
+            "max": 0.031944
+          },
+          "max_worker_p50_ns": {
+            "median": 246000,
+            "min": 242000,
+            "max": 252000
+          },
+          "max_worker_p95_ns": {
+            "median": 345000,
+            "min": 335000,
+            "max": 356000
+          },
+          "max_worker_p99_ns": {
+            "median": 390000,
+            "min": 383000,
+            "max": 411000
+          }
+        },
+        {
+          "kind": "burst",
+          "size": 16384,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 165806080,
+            "min": 165642240,
+            "max": 165920768
+          },
+          "sampled_peak_server_rss": {
+            "median": 33669120,
+            "min": 32849920,
+            "max": 34144256
+          },
+          "sampled_peak_combined_rss": {
+            "median": 199311360,
+            "min": 198656000,
+            "max": 200065024
+          },
+          "client_cpu_seconds": {
+            "median": 0.16602636800000004,
+            "min": 0.154342294,
+            "max": 0.1719063839999999
+          },
+          "server_cpu_seconds": {
+            "median": 0.044523796000000004,
+            "min": 0.04269238,
+            "max": 0.04858174800000001
+          },
+          "messages_per_second": {
+            "median": 22332.722672947748,
+            "min": 16096.832508056275,
+            "max": 23340.627279358134
+          },
+          "seconds": {
+            "median": 0.045852,
+            "min": 0.043872,
+            "max": 0.063615
+          },
+          "max_worker_p50_ns": {
+            "median": 354000,
+            "min": 334000,
+            "max": 504000
+          },
+          "max_worker_p95_ns": {
+            "median": 547000,
+            "min": 522000,
+            "max": 1040000
+          },
+          "max_worker_p99_ns": {
+            "median": 722000,
+            "min": 657000,
+            "max": 1155000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 1024,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 155762688,
+            "min": 154746880,
+            "max": 156319744
+          },
+          "sampled_peak_server_rss": {
+            "median": 8732672,
+            "min": 8716288,
+            "max": 8765440
+          },
+          "sampled_peak_combined_rss": {
+            "median": 164528128,
+            "min": 163479552,
+            "max": 165036032
+          },
+          "client_cpu_seconds": {
+            "median": 0.281905667,
+            "min": 0.26454871099999994,
+            "max": 0.28309803699999997
+          },
+          "server_cpu_seconds": {
+            "median": 0.04833711999999998,
+            "min": 0.048287170000000004,
+            "max": 0.04968837200000001
+          },
+          "messages_per_second": {
+            "median": 7968.6855559792375,
+            "min": 7966.825640107987,
+            "max": 7974.643126932333
+          },
+          "seconds": {
+            "median": 0.128503,
+            "min": 0.128407,
+            "max": 0.128533
+          },
+          "max_worker_p50_ns": {
+            "median": 167000,
+            "min": 161000,
+            "max": 180000
+          },
+          "max_worker_p95_ns": {
+            "median": 282000,
+            "min": 281000,
+            "max": 287000
+          },
+          "max_worker_p99_ns": {
+            "median": 319000,
+            "min": 312000,
+            "max": 370000
+          }
+        },
+        {
+          "kind": "steady",
+          "size": 16384,
+          "count": 1024,
+          "sampled_peak_client_rss": {
+            "median": 166297600,
+            "min": 166150144,
+            "max": 166445056
+          },
+          "sampled_peak_server_rss": {
+            "median": 33767424,
+            "min": 32849920,
+            "max": 34144256
+          },
+          "sampled_peak_combined_rss": {
+            "median": 199917568,
+            "min": 199147520,
+            "max": 200589312
+          },
+          "client_cpu_seconds": {
+            "median": 0.296695496,
+            "min": 0.27584445199999996,
+            "max": 0.307568504
+          },
+          "server_cpu_seconds": {
+            "median": 0.060756951999999975,
+            "min": 0.05899336800000002,
+            "max": 0.06682646400000003
+          },
+          "messages_per_second": {
+            "median": 7965.834039938079,
+            "min": 7960.199004975124,
+            "max": 7968.809581248394
+          },
+          "seconds": {
+            "median": 0.128549,
+            "min": 0.128501,
+            "max": 0.12864
+          },
+          "max_worker_p50_ns": {
+            "median": 295000,
+            "min": 252000,
+            "max": 325000
+          },
+          "max_worker_p95_ns": {
+            "median": 427000,
+            "min": 389000,
+            "max": 460000
+          },
+          "max_worker_p99_ns": {
+            "median": 523000,
+            "min": 493000,
+            "max": 542000
+          }
+        }
+      ]
+    }
+  ],
+  "depth_one_allocations": [
+    {
+      "mode": "embedded",
+      "size": 1024,
+      "bytes_per_cycle": {
+        "median": 1488,
+        "min": 1488,
+        "max": 1488
+      },
+      "allocations_per_cycle": {
+        "median": 8,
+        "min": 8,
+        "max": 8
+      }
+    },
+    {
+      "mode": "embedded",
+      "size": 16384,
+      "bytes_per_cycle": {
+        "median": 16848,
+        "min": 16848,
+        "max": 16848
+      },
+      "allocations_per_cycle": {
+        "median": 8,
+        "min": 8,
+        "max": 8
+      }
+    },
+    {
+      "mode": "valkey-default",
+      "size": 1024,
+      "bytes_per_cycle": {
+        "median": 3834,
+        "min": 3832,
+        "max": 17912
+      },
+      "allocations_per_cycle": {
+        "median": 40,
+        "min": 40,
+        "max": 82
+      }
+    },
+    {
+      "mode": "valkey-default",
+      "size": 16384,
+      "bytes_per_cycle": {
+        "median": 33266,
+        "min": 19193,
+        "max": 33341
+      },
+      "allocations_per_cycle": {
+        "median": 82,
+        "min": 40,
+        "max": 82
+      }
+    },
+    {
+      "mode": "valkey-tuned",
+      "size": 1024,
+      "bytes_per_cycle": {
+        "median": 3833,
+        "min": 3833,
+        "max": 3833
+      },
+      "allocations_per_cycle": {
+        "median": 40,
+        "min": 40,
+        "max": 40
+      }
+    },
+    {
+      "mode": "valkey-tuned",
+      "size": 16384,
+      "bytes_per_cycle": {
+        "median": 19193,
+        "min": 19192,
+        "max": 19193
+      },
+      "allocations_per_cycle": {
+        "median": 40,
+        "min": 40,
+        "max": 40
+      }
+    }
+  ]
+}

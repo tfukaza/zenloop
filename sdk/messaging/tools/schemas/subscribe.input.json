@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "echo": {
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "urgency": {
+      "enum": [
+        "urgent",
+        "normal"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}

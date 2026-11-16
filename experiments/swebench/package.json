@@ -1,0 +1,9 @@
+{
+  "name": "zenloop-swebench-pilot",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.316",
+    "@earendil-works/pi-coding-agent": "1.4.0"
+  }
+}
