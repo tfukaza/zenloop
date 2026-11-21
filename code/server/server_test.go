@@ -13,6 +13,7 @@ import (
 	"github.com/tfukaza/zenloop/code/api"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -23,8 +24,8 @@ func (fakeModel) Generate(ctx context.Context, r model.Request) (model.Response,
 	return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "summary", Replay: model.NewReplay("private-provider", "private-model", "private-endpoint", []model.JSON{model.NewJSON([]byte(`{"secret":"replay-sentinel"}`))})}), StopReason: model.Complete}, nil
 }
 func TestSessionsAndStrictBoundary(t *testing.T) {
-	s, err := New(t.Context(), Config{Token: "test-token", NewSession: func(ctx context.Context) (*sdk.Session, error) {
-		return sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: fakeModel{}}}, sdk.SessionConfig{WorkingDir: t.TempDir()})
+	s, err := New(t.Context(), Config{Token: "test-token", NewSession: func(ctx context.Context, broker messaging.Broker) (*sdk.Session, error) {
+		return sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: fakeModel{}}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker})
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +113,8 @@ func (g gatedModel) Generate(ctx context.Context, _ model.Request) (model.Respon
 }
 func TestShutdownCancelsWorkAndObservers(t *testing.T) {
 	entered := make(chan struct{}, 1)
-	s, err := New(t.Context(), Config{Token: "token", NewSession: func(ctx context.Context) (*sdk.Session, error) {
-		return sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: gatedModel{entered}}}, sdk.SessionConfig{})
+	s, err := New(t.Context(), Config{Token: "token", NewSession: func(ctx context.Context, broker messaging.Broker) (*sdk.Session, error) {
+		return sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: gatedModel{entered}}}, sdk.SessionConfig{Messaging: broker})
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -149,8 +150,8 @@ func TestShutdownCancelsWorkAndObservers(t *testing.T) {
 func TestEventStreamCommittedSessionPublication(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	s, err := New(ctx, Config{Token: "token", NewSession: func(ctx context.Context) (*sdk.Session, error) {
-		return sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: fakeModel{}}}, sdk.SessionConfig{})
+	s, err := New(ctx, Config{Token: "token", NewSession: func(ctx context.Context, broker messaging.Broker) (*sdk.Session, error) {
+		return sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: fakeModel{}}}, sdk.SessionConfig{Messaging: broker})
 	}})
 	if err != nil {
 		t.Fatal(err)

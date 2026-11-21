@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -16,11 +17,16 @@ import (
 	codeyaml "github.com/tfukaza/zenloop/code/yaml"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/messaging/embedded"
+	messagingtools "github.com/tfukaza/zenloop/sdk/messaging/tools"
+	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
 type Config struct {
 	WorkingDir, Token string
-	NewSession        func(context.Context) (*sdk.Session, error)
+	// NewSession constructs a hosted session using the server-owned broker.
+	NewSession func(context.Context, messaging.Broker) (*sdk.Session, error)
 }
 type hosted struct {
 	session  *sdk.Session
@@ -33,6 +39,7 @@ type Server struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	cfg      Config
+	broker   messaging.Broker
 	mu       sync.Mutex
 	sessions map[string]*hosted
 	clients  map[chan string]struct{}
@@ -47,13 +54,34 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Token == "" {
 		return nil, fmt.Errorf("worker token required")
 	}
+	files, err := workspace.Open(cfg.WorkingDir)
+	if err != nil {
+		return nil, fmt.Errorf("project directory: %w", err)
+	}
+	cfg.WorkingDir, err = filepath.EvalSymlinks(files.WorkingDir())
+	_ = files.Close()
+	if err != nil {
+		return nil, fmt.Errorf("canonical project directory: %w", err)
+	}
 	ctx, cancel := context.WithCancel(ctx)
+	broker, err := embedded.New(ctx, messaging.Config{Limits: messaging.Limits{
+		MaxAgents: 256, MaxChannels: 64, MaxPendingMessages: 4096, MaxPendingBytes: 16 << 20,
+		MaxInboxMessages: 256, MaxInboxBytes: 4 << 20, MaxMessageBytes: 256 << 10,
+	}})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	s := &Server{ctx: ctx, cancel: cancel, cfg: cfg, broker: broker, sessions: map[string]*hosted{}, clients: map[chan string]struct{}{}}
 	if cfg.NewSession == nil {
-		cfg.NewSession = func(ctx context.Context) (*sdk.Session, error) {
-			return codeyaml.NewSession(ctx, codeyaml.SessionConfig{WorkingDir: cfg.WorkingDir})
+		s.cfg.NewSession = func(ctx context.Context, broker messaging.Broker) (*sdk.Session, error) {
+			return codeyaml.NewSession(ctx, codeyaml.SessionConfig{
+				WorkingDir: cfg.WorkingDir, Messaging: broker,
+				Tools: []tool.Tool{listAgentsTool{s}, messagingtools.Publish{}, messagingtools.Subscribe{}, messagingtools.Unsubscribe{}, messagingtools.ListQueues{}, messagingtools.PeekMessages{}, messagingtools.DeleteQueue{}},
+			})
 		}
 	}
-	return &Server{ctx: ctx, cancel: cancel, cfg: cfg, sessions: map[string]*hosted{}, clients: map[chan string]struct{}{}}, nil
+	return s, nil
 }
 func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
@@ -75,7 +103,7 @@ func (s *Server) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		result = errors.Join(result, ctx.Err())
 	}
-	return result
+	return errors.Join(result, s.broker.Close(ctx))
 }
 func (s *Server) notify(id string) {
 	s.mu.Lock()
@@ -143,6 +171,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sessions/{session}/operations/{operation}", s.receipt)
 	mux.HandleFunc("POST /api/v1/sessions/{session}/tasks/{task}/cancel", s.cancelTask)
 	mux.HandleFunc("GET /api/v1/sessions/{session}/work/{work}", s.work)
+	mux.HandleFunc("GET /api/v1/agents", s.listAgents)
 	mux.HandleFunc("GET /api/v1/events", s.events)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -198,7 +227,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	s.workers.Add(1)
 	s.mu.Unlock()
 	defer s.workers.Done()
-	session, err := s.cfg.NewSession(s.ctx)
+	session, err := s.cfg.NewSession(s.ctx, s.broker)
 	if err != nil {
 		failure(w, 400, err)
 		return

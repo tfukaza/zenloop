@@ -78,3 +78,15 @@ type Started struct {
 type Changed struct {
 	SessionID string `json:"session_id"`
 }
+
+// ProjectAgent is metadata for an agent registered with the project backend.
+type ProjectAgent struct {
+	ID          string `json:"id"`
+	SessionID   string `json:"session_id"`
+	ParentID    string `json:"parent_id,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Status      string `json:"status"`
+	Residency   string `json:"residency"`
+	Inbox       string `json:"inbox"`
+}

@@ -233,3 +233,14 @@ Run `go run ./examples/messaging` for direct publication, inspection, failed and
 successful saves, broadcasts, membership, and owner deletion. The
 [historical implementation plan and allocation measurements](archive/agent-messaging-plan/02-channels-ownership.md)
 remain available separately.
+
+## Hosted Code sessions
+
+Sessions created by one `zlc serve` worker share an embedded broker. Configure
+`list_agents` and `publish` in the agent's tool list to discover peers and send
+to their inbox addresses. Publish receipts confirm queue admission.
+
+Authenticated clients can read `GET /api/v1/agents` for agent IDs, parent and
+session IDs, status, residency, and inbox addresses. The endpoint returns
+metadata without conversation history. Separate workers have separate brokers,
+even when started in the same directory.
