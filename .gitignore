@@ -15,3 +15,6 @@ __pycache__/
 /ui/web/playwright-report/
 
 /examples/toolworker/.local/
+
+.DS_Store
+/.playwright-mcp/
