@@ -12,10 +12,10 @@ import (
 )
 
 func TestNativeModelFieldsLoadAndBind(t *testing.T) {
-	for _, tc := range []struct{ provider, field string }{{"openai", "reasoning_effort"}, {"anthropic", "effort"}, {"google", "thinking_level"}, {"inception", "reasoning_effort"}} {
+	for _, tc := range []struct{ provider, field string }{{"openai", "reasoning_effort"}, {"anthropic", "effort"}, {"google", "thinking_level"}, {"inception", "reasoning_effort"}, {"openrouter", "reasoning_effort"}} {
 		t.Run(tc.provider, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", fmt.Sprintf("model: {client: %s, id: test, %s: high}\ncompaction: {enabled: false}\n", tc.provider, tc.field))
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", fmt.Sprintf("model: {client: %s, id: test, %s: high}\ncompaction: {enabled: false}\n", tc.provider, tc.field))
 			calls := 0
 			setup, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: func(_ context.Context, d code.ModelDefinition) (model.Model, error) {
 				calls++
@@ -61,7 +61,7 @@ func TestRetiredNestedEffortYAMLRejected(t *testing.T) {
 				t.Skip("provider not compiled")
 			}
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", fmt.Sprintf("model: {client: %s, id: test, options: %s}\n", tc.provider, tc.options))
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", fmt.Sprintf("model: {client: %s, id: test, options: %s}\n", tc.provider, tc.options))
 			_, err := codeyaml.Load(t.Context(), dir)
 			if err == nil || !strings.Contains(err.Error(), "field") {
 				t.Fatalf("retired field accepted: %v", err)
@@ -71,10 +71,10 @@ func TestRetiredNestedEffortYAMLRejected(t *testing.T) {
 }
 
 func TestSeparateCompactionModelPreservesNativeFields(t *testing.T) {
-	for _, tc := range []struct{ provider, field string }{{"openai", "reasoning_effort"}, {"anthropic", "effort"}, {"google", "thinking_level"}, {"inception", "reasoning_effort"}} {
+	for _, tc := range []struct{ provider, field string }{{"openai", "reasoning_effort"}, {"anthropic", "effort"}, {"google", "thinking_level"}, {"inception", "reasoning_effort"}, {"openrouter", "reasoning_effort"}} {
 		t.Run(tc.provider, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", fmt.Sprintf("model: {client: %s, id: active}\ncompaction:\n  enabled: true\n  input_window_tokens: 10000\n  summary_input_window_tokens: 10000\n  model: {client: %s, id: summary, %s: high}\n", tc.provider, tc.provider, tc.field))
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", fmt.Sprintf("model: {client: %s, id: active}\ncompaction:\n  enabled: true\n  input_window_tokens: 10000\n  summary_input_window_tokens: 10000\n  model: {client: %s, id: summary, %s: high}\n", tc.provider, tc.provider, tc.field))
 			calls := map[string]int{}
 			_, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: func(_ context.Context, d code.ModelDefinition) (model.Model, error) {
 				calls[d.ID]++

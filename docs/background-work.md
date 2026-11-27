@@ -94,7 +94,7 @@ subagents: [reviewer]
 ```
 
 Modes are `foreground-only`, `background-only`, and `model-choice`. Lifetimes are
-`session` and `task`. Policies inherit from `.agent/config.yaml`, with child
+`session` and `task`. Policies inherit from `.zenloop/config.yaml`, with child
 entries overriding individual fields. Inherited policies for unselected tools are
 ignored. Root-only Go and CLI overrides retain their existing precedence. The
 harness's default shell permits model choice; file operations and management
@@ -117,8 +117,8 @@ retention policies, and OS isolation are separate features.
 ## Progress and waiting
 
 A turn ends after foreground tool results or background-launch receipts are
-committed. Observe it with `OnEvent` and `TurnEnd`. Background `WorkStart` and
-`WorkEnd` track the actual execution lifetime, which can extend beyond that turn.
+committed. Observe it through a native tracing processor and `tracing.EventTurnEnd`.
+Background tool implementation spans track the actual execution lifetime, which can extend beyond that turn.
 All progress hooks are opt-in. Use `Task.Wait` for one answer, `Session.WaitIdle`
 for current work settling, and `Session.WaitClosed` for full session shutdown. A retained
 idle root keeps the last wait pending until shutdown is requested.

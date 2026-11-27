@@ -79,7 +79,7 @@ func TestEditFile(t *testing.T) {
 			data, err := registry.Invoke(ctx, model.NewToolCall(model.ToolCallInput{Name: "edit", Arguments: args(tc.input)}))
 			if tc.errorText != "" {
 				if err == nil || !strings.Contains(strings.ToLower(err.Error()), tc.errorText) {
-					t.Fatalf("data=%s err=%v, want %q", data, err, tc.errorText)
+					t.Fatalf("data=%v err=%v, want %v", data, err, tc.errorText)
 				}
 			} else {
 				if err != nil {
@@ -90,7 +90,7 @@ func TestEditFile(t *testing.T) {
 					Edits int    `json:"edits_applied"`
 					Bytes int    `json:"bytes_written"`
 				}
-				if err := json.Unmarshal(data, &result); err != nil {
+				if err := json.Unmarshal(data.Data, &result); err != nil {
 					t.Fatal(err)
 				}
 				if result.Path != "file" || result.Edits != tc.count || result.Bytes != len(tc.after) {

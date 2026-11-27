@@ -23,7 +23,18 @@ type taskEndWriter struct {
 }
 
 func (w *taskEndWriter) Write(data []byte) (int, error) {
-	if bytes.Contains(data, []byte("task_end")) {
+	var record struct {
+		Kind string `json:"kind"`
+		Data struct {
+			Operation struct {
+				Kind string `json:"kind"`
+			} `json:"operation"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return 0, fmt.Errorf("decode task completion diagnostic: %w", err)
+	}
+	if record.Kind == "span.completed" && record.Data.Operation.Kind == "task" {
 		w.once.Do(func() { close(w.done) })
 	}
 	return len(data), nil
@@ -34,7 +45,7 @@ func TestCLIWaitsForBackgroundAndAggregatesChildTasks(t *testing.T) {
 	defer cancel()
 	dir := t.TempDir()
 	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: root}\nsubagents: [reviewer]\n")
-	writeHarnessFile(t, dir, "subagent/reviewer.md", "---\nname: reviewer\ndescription: Reviews code\nmodel: {id: child}\nsubagents: []\ntools: []\n---\n")
+	writeHarnessFile(t, dir, "agents/reviewer.md", "---\nname: reviewer\ndescription: Reviews code\nmodel: {id: child}\nsubagents: []\ntools: []\n---\n")
 	childRelease := make(chan struct{})
 	defer func() {
 		select {
@@ -92,6 +103,11 @@ func TestCLIWaitsForBackgroundAndAggregatesChildTasks(t *testing.T) {
 	case <-events.done:
 	case <-ctx.Done():
 		t.Fatal("parent task never completed")
+	}
+	select {
+	case err := <-finished:
+		t.Fatalf("CLI returned while background work was blocked: %v", err)
+	default:
 	}
 	if err := os.WriteFile(filepath.Join(dir, "release"), []byte("go"), 0600); err != nil {
 		t.Fatal(err)

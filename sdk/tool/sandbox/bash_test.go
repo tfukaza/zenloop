@@ -43,7 +43,7 @@ func TestRunnerUsesBash(t *testing.T) {
 	data, err := e.ShellTool().Execute(tool.Context{Context: ctx, Files: files}, input)
 	if missing != "" {
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "bash") {
-			t.Fatalf("missing runner Bash: data=%s err=%v", data, err)
+			t.Fatalf("missing runner Bash: data=%v err=%v", data, err)
 		}
 		if _, err := os.Stat(filepath.Join(missing, "marker")); !os.IsNotExist(err) {
 			t.Fatalf("fallback command ran: %v", err)
@@ -54,7 +54,7 @@ func TestRunnerUsesBash(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out builtin.ShellOutput
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Stdout != "two" || out.Stderr != "" || out.ExitCode != 0 {
@@ -65,6 +65,6 @@ func TestRunnerUsesBash(t *testing.T) {
 	cmd := exec.CommandContext(subCtx, os.Args[0], "-test.run=^TestRunnerUsesBash$")
 	cmd.Env = append(os.Environ(), "ZENLOOP_TEST_RUNNER_MISSING_BASH="+t.TempDir())
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("missing runner Bash subprocess: %v\n%s", err, output)
+		t.Fatalf("missing runner Bash subprocess: %v\n%v", err, output)
 	}
 }

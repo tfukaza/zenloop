@@ -14,7 +14,11 @@ func (t exampleTool1) Definition() tool.Definition {
 	d := tool.Definition{Name: "page", Description: "Read the next page", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"cursor": map[string]any{"type": "string"}}, "required": []any{"cursor"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"entries": map[string]any{"items": map[string]any{"additionalProperties": false, "properties": map[string]any{"count": map[string]any{"maximum": int64(9223372036854775807), "minimum": int64(-9223372036854775808), "type": "integer"}, "line": map[string]any{"maximum": int64(9223372036854775807), "minimum": int64(-9223372036854775808), "type": "integer"}, "path": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}, "required": []any{"path"}, "type": "object"}, "type": []any{"array", "null"}}, "next_cursor": map[string]any{"type": "string"}, "skipped_binary": map[string]any{"maximum": int64(9223372036854775807), "minimum": int64(-9223372036854775808), "type": "integer"}, "skipped_large": map[string]any{"maximum": int64(9223372036854775807), "minimum": int64(-9223372036854775808), "type": "integer"}}, "required": []any{"entries", "next_cursor", "skipped_binary", "skipped_large"}, "type": "object"}}
 	return d
 }
-func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (t exampleTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var input struct {
 		Cursor string "json:\"cursor\""
 	}
@@ -39,7 +43,11 @@ func (t mainTool1) Definition() tool.Definition {
 	t.ConfigureDefinition(&d)
 	return d
 }
-func (t mainTool1) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t mainTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (t mainTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
 	return output, err

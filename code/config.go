@@ -47,6 +47,7 @@ type LimitsDefinition struct {
 // Supplied lists replace inherited lists, and nested model/limit fields merge.
 // SystemPrompt is a root-config field; Markdown agent bodies provide child prompts.
 type AgentConfigUpdate struct {
+	Images *bool `yaml:"images"`
 	// ReplaceCompaction explicitly replaces the complete runtime compaction policy.
 	ReplaceCompaction *CompactionOverrides  `yaml:"-"`
 	Policy            *sdk.CapabilityPolicy `yaml:"policy"`
@@ -58,6 +59,7 @@ type AgentConfigUpdate struct {
 	Description      *string                       `yaml:"description"`
 	Model            ModelOverrides                `yaml:"model"`
 	SystemPrompt     *string                       `yaml:"system_prompt"`
+	DeferredTools    *[]string                     `yaml:"deferred_tools"`
 	Tools            *[]string                     `yaml:"tools"`
 	Skills           *[]string                     `yaml:"skills"`
 	Subagents        *[]string                     `yaml:"subagents"`
@@ -102,6 +104,8 @@ type ExecutionDefinition struct {
 }
 
 type AgentConfig struct {
+	Images           bool
+	toolsExplicit    bool
 	Policy           sdk.CapabilityPolicy
 	Capabilities     sdk.CapabilityUpdate
 	OutputSchema     map[string]any
@@ -110,6 +114,7 @@ type AgentConfig struct {
 	Description      string
 	Model            ModelDefinition
 	SystemPrompt     string
+	DeferredTools    []string
 	Tools            []string
 	Skills           []string
 	Subagents        []string
@@ -137,6 +142,7 @@ func ResolveAgentConfig(base AgentConfig, overrides ...AgentConfigUpdate) (Agent
 	out := base
 	out.Capabilities = mergeCapabilities(sdk.CapabilityUpdate{}, base.Capabilities)
 	out.Tools = slices.Clone(base.Tools)
+	out.DeferredTools = slices.Clone(base.DeferredTools)
 	out.Skills = slices.Clone(base.Skills)
 	out.Subagents = slices.Clone(base.Subagents)
 	out.Execution = maps.Clone(base.Execution)
@@ -162,6 +168,10 @@ func ResolveAgentConfig(base AgentConfig, overrides ...AgentConfigUpdate) (Agent
 		}
 		assign(&out.OutputSchema, o.OutputSchema)
 		out.Compaction.merge(o.Compaction)
+		assign(&out.Images, o.Images)
+		if o.Tools != nil {
+			out.toolsExplicit = true
+		}
 		assign(&out.Name, o.Name)
 		assign(&out.DeleteOnTaskEnd, o.DeleteOnTaskEnd)
 		assign(&out.SubagentLifetime, o.SubagentLifetime)
@@ -188,6 +198,9 @@ func ResolveAgentConfig(base AgentConfig, overrides ...AgentConfigUpdate) (Agent
 		assign(&out.Limits.MaxConcurrentTools, o.Limits.MaxConcurrentTools)
 		assign(&out.Limits.ModelTimeout, o.Limits.ModelTimeout)
 		assign(&out.Limits.ToolTimeout, o.Limits.ToolTimeout)
+		if o.DeferredTools != nil {
+			out.DeferredTools = slices.Clone(*o.DeferredTools)
+		}
 		if o.Tools != nil {
 			out.Tools = slices.Clone(*o.Tools)
 		}
@@ -261,7 +274,7 @@ func (d AgentConfig) validate() error {
 		name   string
 		values []string
 	}{
-		{"tool", d.Tools}, {"skill", d.Skills}, {"subagent", d.Subagents},
+		{"tool", d.Tools}, {"deferred tool", d.DeferredTools}, {"skill", d.Skills}, {"subagent", d.Subagents},
 	} {
 		seen := make(map[string]bool, len(selection.values))
 		for _, name := range selection.values {
@@ -272,6 +285,11 @@ func (d AgentConfig) validate() error {
 				return fmt.Errorf("duplicate %s %q", selection.name, name)
 			}
 			seen[name] = true
+		}
+	}
+	for _, name := range d.DeferredTools {
+		if slices.Contains(d.Tools, name) {
+			return fmt.Errorf("tool %q cannot be immediate and deferred", name)
 		}
 	}
 	return nil

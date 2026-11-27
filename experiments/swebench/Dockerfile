@@ -28,7 +28,7 @@ RUN ln -s /opt/pilot/node_modules/.bin/pi /opt/pilot/bin/pi \
     && git -C /testbed -c user.name=Pilot -c user.email=pilot@localhost commit -qm pilot-base \
     && test "$(git -C /testbed rev-parse HEAD^{tree})" = "$BASE_TREE" \
     && rm /tmp/pilot-files \
-    && mkdir -p /testbed/.agent /home/pilot /artifacts \
+    && mkdir -p /testbed/.zenloop /home/pilot /artifacts \
     && chmod -R a+rwX /testbed /home/pilot /artifacts
 ENV PATH=/opt/pilot/bin:/opt/miniconda3/envs/testbed/bin:/usr/local/bin:/usr/bin:/bin
 ENV HOME=/home/pilot PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1

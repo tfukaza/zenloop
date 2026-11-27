@@ -300,17 +300,16 @@ func TestIdleDeliveryHookErrorsAreObservableAndRetainBatch(t *testing.T) {
 			broker := lifecycleBroker(t)
 			sender := deliverySender(t, broker)
 			failure := errors.New("idle policy failed")
-			observed := make(chan error, 1)
-			callbacks := sdk.AgentCallbacks{
-
-				OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-					if c.Event.Kind == sdk.SchedulingFailed {
-						select {
-						case observed <- c.Event.Err:
-						default:
-						}
+			observed := make(chan string, 1)
+			callbacks := sdk.AgentCallbacks{}
+			provider := traceEvents(t, []func(traceObservation){func(c traceObservation) {
+				if c.Event.Kind == "scheduling_failed" {
+					select {
+					case observed <- c.Event.Attributes["outcome"]:
+					default:
 					}
-				}}}
+				}
+			}})
 			switch hook {
 			case "wake":
 				callbacks.ShouldWake = func(sdk.DeliveryContext) (bool, error) { return false, failure }
@@ -322,12 +321,12 @@ func TestIdleDeliveryHookErrorsAreObservableAndRetainBatch(t *testing.T) {
 			s := newDeliverySession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
 				t.Error("failed idle policy issued inference")
 				return completion("unexpected"), nil
-			})}, Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{}})
+			})}, Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{}}, provider)
 			receipt := publishDelivery(t, sender, s, "retain-after-idle-error", messaging.Normal)
 			select {
 			case err := <-observed:
-				if !errors.Is(err, failure) {
-					t.Fatalf("scheduling error identity: %v", err)
+				if err != "error" {
+					t.Fatalf("scheduling outcome: %v", err)
 				}
 			case <-ctx.Done():
 				t.Fatal("idle failure was not observed")
@@ -432,14 +431,15 @@ func TestIdleDeliverySurvivesCapacityFillingAfterSave(t *testing.T) {
 			inferred <- struct{}{}
 		}
 		return completion("ready"), nil
-	})}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-		if c.Event.Kind == sdk.DeliveryCommitted {
+	})}, Callbacks: sdk.AgentCallbacks{AfterDelivery: []sdk.AfterDeliveryCallback{func(c sdk.DeliveryResultContext) {
+		if c.SavedMessages > 0 {
 			select {
 			case committed <- struct{}{}:
 			default:
 			}
 		}
 	}}}}
+
 	occupierDefinition := &sdk.Agent{Name: "occupier", Description: "occupies subagent capacity", Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 		close(occupied)
 		select {

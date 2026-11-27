@@ -19,7 +19,7 @@
     "sdk/first-agent",
     "Your first SDK agent",
     "Core SDK",
-    "Create a reusable provider client, register it by name, and select a model with typed generation settings. Set OPENAI_API_KEY before running. Construction and selection validate configuration without inference or secret reads; requests read environment credentials with no keychain fallback. Agent holds the available clients and initial model; Session owns execution.",
+    "Create one reusable provider client, select one model with typed generation settings, and pass that model to Agent.Parameters.Model. Set OPENAI_API_KEY before running. Client construction and model selection validate configuration without inference or secret reads; requests read environment credentials with no keychain fallback. Session owns execution.",
     null,
     "sdk"
   ],
@@ -59,7 +59,7 @@
     "sdk/models",
     "Models and provider adapters",
     "Core SDK",
-    "model.Model is the provider-independent generation boundary. Requests contain messages and tools; responses contain an assistant message, stop reason, usage, and metadata. Adapter packages translate this boundary into provider protocols. Optional interfaces expose token counting and context behavior. Select explicit model IDs and configure credentials before running a provider-backed example. Provider options and reasoning formats differ; use the contracts below rather than assuming identical vendor behavior. Simple effort and level settings are top-level adapter fields: OpenAI and Inception use ReasoningEffort, Anthropic uses Effort, and Google uses ThinkingLevel. Values remain provider- and model-specific; advanced controls stay in Options. ClientConfig owns transport/authentication; ModelConfig owns generation settings. Agents expose Clients().Select(name, typedConfig); names and provider/config matching are checked before requests. See [advanced authentication](/docs/advanced/authentication/) for routing and runtime changes.",
+    "model.Model is the provider-independent generation boundary. Create a provider client with NewClient, select its model with SelectModel, and pass the result to Agent.Parameters.Model. ClientConfig owns transport and authentication; ModelConfig owns generation settings. OpenAI, Anthropic, Google, Inception, and OpenRouter each expose typed options. See [advanced model selection](/docs/advanced/authentication/#multiple-models-from-one-provider) for multiple models and multiple providers.",
     "docs/reasoning-providers.md",
     "sdk/model"
   ],
@@ -91,8 +91,8 @@
     "sdk/skills",
     "Skills",
     "Core SDK",
-    "skill.Definition contains name, description, and a SKILL.md path, not instruction text. NewCatalog validates and snapshots metadata without reading files. LoadTool exposes on-demand loading through the session filesystem. Names use lowercase letters, digits, and hyphens and are limited to 64 bytes; descriptions must contain 1\u20131024 UTF-8 characters. DefaultMaxSkillBytes is 1 MiB. Referenced resources resolve relative to the returned skill directory.",
-    null,
+    "Author skills using disk SKILL.md files or Go instructions, embedded files, and compiled scripts. Agents access per-agent resources through skills:// and docs://; compiled script execution requires explicit tool selection.",
+    "docs/bundled-skills.md",
     "sdk/skill"
   ],
   [
@@ -184,6 +184,22 @@
     "sdk/model"
   ],
   [
+    "advanced/tracing",
+    "Tracing and telemetry",
+    "Advanced",
+    "Native traces, pluggable JSON and OpenTelemetry processors, operation ownership, content controls, and worker propagation.",
+    "docs/tracing.md",
+    "sdk/tracing"
+  ],
+  [
+    "advanced/tool-workers",
+    "Container deployment and tool isolation",
+    "Advanced",
+    "Choose direct, container, or VM/dedicated-machine tool execution. Run the two-container Compose example, keep model credentials in the application, and understand the proposed OpenShell worker deployment.",
+    "docs/tool-worker-api-draft.md",
+    "sdk/toolworker"
+  ],
+  [
     "harness/first-task",
     "Run your first coding task",
     "Coding harness",
@@ -227,7 +243,7 @@
     "harness/reload",
     "Reloading and live configuration",
     "Coding harness",
-    "Catalog refresh and runtime updates serve different purposes. Refresh reconciles discovered metadata; updates change an agent's effective settings. Host-owned recipes must be preserved, and existing children do not automatically inherit later parent changes. Inspect effective definitions and capabilities when diagnosing why a tool or subagent is unavailable.",
+    "Reload skills, docs, or full configuration for the invoking agent at a safe turn boundary. Existing relatives retain their configuration, and failed reloads preserve the prior snapshot.",
     "docs/catalog-refresh.md",
     "code/yaml"
   ],
@@ -310,5 +326,21 @@
     "The service API consists of Config, Start, and Server lifecycle operations. Remote broker operations implement the SDK messaging contract. CLI flags configure service transport, storage, Valkey, and limits. The reference below is derived from exported source and the executable's own flag definitions.",
     null,
     "garden"
+  ],
+  [
+    "decisions",
+    "Native decision models",
+    "Core SDK",
+    "Call provider-specific decision APIs directly, then compose their native answers with generation or ordinary tools.",
+    "docs/decisions.md",
+    "sdk/provider/typesafe"
+  ],
+  [
+    "images",
+    "Image input",
+    "Core SDK",
+    "Default-off image attachments, tool results, provider delivery, and bounded transports.",
+    "docs/images.md",
+    "sdk"
   ]
 ]

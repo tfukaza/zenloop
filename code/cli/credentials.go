@@ -29,7 +29,7 @@ type credentialStatus struct {
 func runAuthStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("auth status", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	cwd := flags.String("cwd", "", "Project directory for .agent/config.yaml")
+	cwd := flags.String("cwd", "", "Project directory for .zenloop/config.yaml")
 	jsonOutput := flags.Bool("json", false, "Emit connection and credential metadata as JSON")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

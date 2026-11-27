@@ -192,7 +192,7 @@ class DockerTests(unittest.TestCase):
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["tool_calls"], 3)
         self.assertEqual((self.output / "report.md").read_text().strip(), REPORT.strip())
-        config = json.loads((self.output / "workspace/.agent/config.yaml").read_text())
+        config = json.loads((self.output / "workspace/.zenloop/config.yaml").read_text())
         self.assertEqual(config["session"]["clients"]["anthropic"]["connection"]["credential"], {"source": "env", "variable": "ANTHROPIC_API_KEY"})
         for path in self.output.rglob("*"):
             if path.is_file():

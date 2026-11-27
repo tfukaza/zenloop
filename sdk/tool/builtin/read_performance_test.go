@@ -35,7 +35,7 @@ func BenchmarkNumberedRead(b *testing.B) {
 				b.Fatal(err)
 			}
 			var out builtin.ReadFileOutput
-			if err = json.Unmarshal(data, &out); err != nil {
+			if err = json.Unmarshal(data.Data, &out); err != nil {
 				b.Fatal(err)
 			}
 			var expected strings.Builder

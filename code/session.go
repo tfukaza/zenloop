@@ -4,6 +4,8 @@ package code
 import (
 	"context"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/builtin"
 	"github.com/tfukaza/zenloop/sdk/tool/sandbox"
 )
 
@@ -25,6 +28,9 @@ type ResolveModelCallback func(context.Context, ModelDefinition) (model.Model, e
 // Bindings supplies host-owned implementations without reading configuration files.
 // RootOverrides affect only the root; named children inherit Config.Defaults.
 type Bindings struct {
+	MCP           MCPCatalog
+	Tracing       *tracing.Provider
+	Logger        *slog.Logger
 	sessionPolicy sdk.CapabilityPolicy
 	// ManageContext overrides configured compaction. Nil selects the built-in policy.
 	ManageContext sdk.ManageContextCallback
@@ -41,6 +47,8 @@ type Bindings struct {
 	TranscriptDir string
 	QueueLimits   sdk.QueueLimits
 	WorkLimits    sdk.WorkLimits
+	Docs          fs.FS
+	Skills        []skill.Definition
 	Tools         []tool.Tool
 	Messaging     messaging.Broker
 	RootOverrides AgentConfigUpdate
@@ -51,6 +59,7 @@ type Bindings struct {
 
 // Config is a file-independent coding-session recipe. BindSession snapshots it.
 type Config struct {
+	MCP      MCPConfig
 	Session  SessionSettings
 	Defaults AgentConfigUpdate
 	Root     AgentConfigUpdate
@@ -90,6 +99,10 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 	if err != nil {
 		return SessionSetup{}, err
 	}
+	cfg, err = configureMCP(document, cfg)
+	if err != nil {
+		return SessionSetup{}, err
+	}
 	cfg.sessionPolicy = document.Session.Policy
 	if _, err := tool.NewRegistry(cfg.Tools); err != nil {
 		return SessionSetup{}, err
@@ -102,6 +115,7 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 	if err != nil {
 		return SessionSetup{}, err
 	}
+	mcpAgentDefaults(&rootSettings, cfg)
 	agents := make(map[string]fileAgent, len(document.Agents))
 	for name, override := range document.Agents {
 		override.Name = &name
@@ -111,8 +125,10 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 		if err != nil {
 			return SessionSetup{}, fmt.Errorf("agent %s: %w", name, err)
 		}
+		mcpAgentDefaults(&settings, cfg)
 		agents[name] = fileAgent{path: name, settings: settings}
 	}
+	document.Skills = append(slices.Clone(document.Skills), cfg.Skills...)
 	skills := make(map[string]skill.Definition, len(document.Skills))
 	for _, s := range document.Skills {
 		if _, ok := skills[s.Name]; ok {
@@ -161,7 +177,7 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 	if err := ctx.Err(); err != nil {
 		return SessionSetup{}, err
 	}
-	return SessionSetup{Root: root, Config: sdk.SessionConfig{WorkingDir: cfg.WorkingDir, TranscriptDir: transcripts, QueueLimits: document.Session.QueueLimits, WorkLimits: document.Session.WorkLimits, Delivery: document.Session.Delivery, Policy: document.Session.Policy, Messaging: cfg.Messaging}}, nil
+	return SessionSetup{Root: root, Config: sdk.SessionConfig{Tracing: cfg.Tracing, Logger: cfg.Logger, WorkingDir: cfg.WorkingDir, TranscriptDir: transcripts, QueueLimits: document.Session.QueueLimits, WorkLimits: document.Session.WorkLimits, Delivery: document.Session.Delivery, Policy: document.Session.Policy, Messaging: cfg.Messaging}}, nil
 }
 func validateReferences(settings AgentConfig, agents map[string]fileAgent, skills map[string]skill.Definition) error {
 	for _, name := range settings.Skills {
@@ -194,7 +210,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 		return nil, fmt.Errorf("clients cannot change during a session")
 	}
 	update := sdk.AgentUpdate{Name: patch.Name, Description: patch.Description, OutputSchema: patch.OutputSchema, Capabilities: patch.Capabilities, Policy: patch.Policy}
-	update.Parameters = sdk.AgentParametersUpdate{SystemPrompt: patch.SystemPrompt, DeleteOnTaskEnd: patch.DeleteOnTaskEnd, MaxModelCalls: patch.Limits.MaxModelCalls, MaxConcurrentTools: patch.Limits.MaxConcurrentTools, ModelTimeout: patch.Limits.ModelTimeout, ToolTimeout: patch.Limits.ToolTimeout}
+	update.Parameters = sdk.AgentParametersUpdate{Images: patch.Images, SystemPrompt: patch.SystemPrompt, DeleteOnTaskEnd: patch.DeleteOnTaskEnd, MaxModelCalls: patch.Limits.MaxModelCalls, MaxConcurrentTools: patch.Limits.MaxConcurrentTools, ModelTimeout: patch.Limits.ModelTimeout, ToolTimeout: patch.Limits.ToolTimeout}
 	if patch.Model.Client != nil || patch.Model.ID != nil {
 		if patch.Model.Client == nil || patch.Model.ID == nil || *patch.Model.Client == "" || *patch.Model.ID == "" {
 			return nil, fmt.Errorf("model updates require complete client and id")
@@ -215,7 +231,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 		resolver := bindings.ResolveModel
 		if resolver == nil {
 			resolver = func(c context.Context, d ModelDefinition) (model.Model, error) {
-				return BindModel(c, d, bindings.Clients)
+				return SelectModel(c, d, bindings.Clients)
 			}
 		}
 		client, err := resolver(ctx, selected)
@@ -228,7 +244,33 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 	}
 
 	current := agent.Definition()
+	if _, explicit := patch.Capabilities.Tools["view_image"]; explicit && patch.Tools == nil && patch.DeferredTools == nil {
+		next := slices.Clone(current.Tools)
+		for i, t := range next {
+			if _, ok := tool.Implementation(t).(defaultViewImage); ok {
+				replacement, err := tool.Rebind(t, builtin.ViewImage{})
+				if err != nil {
+					return nil, err
+				}
+				next[i] = replacement
+			}
+		}
+		update.Tools = &next
+	}
+
 	update.Capabilities = mergeCapabilities(sdk.CapabilityUpdate{}, patch.Capabilities)
+	if patch.Images != nil && patch.Tools == nil && patch.DeferredTools == nil {
+		for _, t := range current.Tools {
+			if _, ok := tool.Implementation(t).(defaultViewImage); ok {
+				if _, explicit := patch.Capabilities.Tools["view_image"]; !explicit {
+					if update.Capabilities.Tools == nil {
+						update.Capabilities.Tools = map[string]bool{}
+					}
+					update.Capabilities.Tools["view_image"] = *patch.Images
+				}
+			}
+		}
+	}
 	selectNames := func(names *[]string, catalog []string, selections *map[string]bool) error {
 		if names == nil {
 			return nil
@@ -247,7 +289,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 		return nil
 	}
 	var tools, skills, children []string
-	for _, t := range current.Tools {
+	for _, t := range append(slices.Clone(current.Tools), current.DeferredTools...) {
 		tools = append(tools, t.Definition().Name)
 	}
 	for _, s := range current.Skills {
@@ -256,8 +298,10 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 	for _, c := range current.Subagents {
 		children = append(children, c.Name)
 	}
-	if err := selectNames(patch.Tools, tools, &update.Capabilities.Tools); err != nil {
-		return nil, err
+	if patch.Tools != nil || patch.DeferredTools != nil {
+		if err := patchToolSelections(current, agent.Capabilities().Tools, patch, &update); err != nil {
+			return nil, err
+		}
 	}
 	if err := selectNames(patch.Skills, skills, &update.Capabilities.Skills); err != nil {
 		return nil, err
@@ -320,7 +364,13 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 }
 
 func validateAgentBindings(settings AgentConfig, cfg Bindings) error {
-	for _, name := range settings.Tools {
+	for _, name := range append(slices.Clone(settings.Tools), settings.DeferredTools...) {
+		if isDiscoveryTool(name) {
+			if slices.Contains(settings.DeferredTools, name) {
+				return fmt.Errorf("%s cannot be deferred", name)
+			}
+			continue
+		}
 		if _, err := BuildTool(name, cfg); err != nil {
 			return err
 		}

@@ -57,11 +57,20 @@ type ArgumentValidationIssue struct {
 
 type Context struct {
 	context.Context
-	Agent  *agentctx.Agent
-	CallID string
-	Files  *workspace.FS
-	Work   work.Controller
-	IDs    wordid.Allocator
+	Agent     *agentctx.Agent
+	CallID    string
+	Resources *resource.FS
+	Files     *workspace.FS
+	Work      work.Controller
+	IDs       wordid.Allocator
+	// AllowTool restricts nested bridge catalogs and invocations. Nil uses the
+	// bridge's configured host policy without an additional agent restriction.
+	AllowTool func(string) bool
+	// InvokeTool runs a configured bridge registry call through the invoking
+	// agent's hooks and limits. Trusted bridges supply their own frozen registry.
+	InvokeTool func(context.Context, *Registry, model.ToolCall) (Result, error)
+	// ResolveTool supplies the invoking agent's frozen binding for schema and policy parity.
+	ResolveTool func(string) (Tool, bool)
 }
     Context carries cancellation, owned metadata, and session filesystem access.
     Files is session-owned: tools must not close it. Agent and its Session may
@@ -92,6 +101,9 @@ type DescriptionCallback func(DescriptionContext) (string, error)
 type DescriptionContext struct {
 	context.Context
 	Agent *agentctx.Agent
+	// AllowTool restricts tools advertised by nested bridges; nil preserves
+	// their configured host catalog when no runtime agent owns the description.
+	AllowTool func(string) bool
 }
     DescriptionContext supplies an owned agent snapshot, including the upcoming
     turn's model in Agent.Parameters.Model. Agent may be nil outside an agent
@@ -149,7 +161,7 @@ func (r *Registry) HasDynamicDescriptions() bool
     HasDynamicDescriptions reports whether resolving descriptions invokes
     callbacks.
 
-func (r *Registry) Invoke(ctx Context, call model.ToolCall) (json.RawMessage, error)
+func (r *Registry) Invoke(ctx Context, call model.ToolCall) (Result, error)
     Invoke validates a foreground invocation and its result. Arguments and
     results are independently owned; tools must not mutate result bytes after
     returning.
@@ -175,6 +187,19 @@ func (r *Registry) ValidateCall(call model.ToolCall) error
     coerce data. It is safe for concurrent calls after successful registry
     construction.
 
+type Result struct {
+	Data    json.RawMessage     `json:"data"`
+	Content []model.ContentPart `json:"content"`
+}
+    Result separates validated object data from optional model-facing content.
+    Nil Content uses the JSON data envelope; an explicitly empty slice
+    suppresses it. Callers transfer ownership of returned bytes and content to
+    the executor.
+
+func (r Result) Clone() Result
+    Clone returns an independently owned result, preserving absent versus empty
+    content.
+
 type TextResult struct {
 	Text string `json:"text"`
 }
@@ -182,7 +207,7 @@ type TextResult struct {
 
 type Tool interface {
 	Definition() Definition
-	Execute(Context, json.RawMessage) (json.RawMessage, error)
+	Execute(Context, json.RawMessage) (Result, error)
 }
     Tool implementations must honor context cancellation and permit concurrent
     Execute calls (or synchronize themselves). Definition must remain immutable.

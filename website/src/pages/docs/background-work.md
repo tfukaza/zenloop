@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model: m,
@@ -47,7 +43,7 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(output))
+	fmt.Println(string(output.Data))
 	err = session.Start("Suggest three steps for reviewing a small Go project.")
 	if err != nil {
 		return err
@@ -87,7 +83,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/builtin"
@@ -100,16 +95,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model: m,
@@ -137,7 +128,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(output))
+	fmt.Println(string(output.Data))
 	err = session.Start("Suggest three steps for reviewing a small Go project.")
 	if err != nil {
 		return err
@@ -257,7 +248,7 @@ subagents: [reviewer]
 ```
 
 Modes are `foreground-only`, `background-only`, and `model-choice`. Lifetimes are
-`session` and `task`. Policies inherit from `.agent/config.yaml`, with child
+`session` and `task`. Policies inherit from `.zenloop/config.yaml`, with child
 entries overriding individual fields. Inherited policies for unselected tools are
 ignored. Root-only Go and CLI overrides retain their existing precedence. The
 harness's default shell permits model choice; file operations and management
@@ -280,8 +271,8 @@ retention policies, and OS isolation are separate features.
 ## Progress and waiting
 
 A turn ends after foreground tool results or background-launch receipts are
-committed. Observe it with `OnEvent` and `TurnEnd`. Background `WorkStart` and
-`WorkEnd` track the actual execution lifetime, which can extend beyond that turn.
+committed. Observe it through a native tracing processor and `tracing.EventTurnEnd`.
+Background tool implementation spans track the actual execution lifetime, which can extend beyond that turn.
 All progress hooks are opt-in. Use `Task.Wait` for one answer, `Session.WaitIdle`
 for current work settling, and `Session.WaitClosed` for full session shutdown. A retained
 idle root keeps the last wait pending until shutdown is requested.

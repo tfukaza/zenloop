@@ -16,9 +16,9 @@ const outputSchemaYAML = "output_schema: {type: object, properties: {answer: {ty
 
 func TestOutputSchemaConfigBelongsToEachAgent(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: fake}\ntools: []\nsubagents: [plain, structured]\n"+outputSchemaYAML)
-	writeHarnessFile(t, dir, ".agent/subagent/plain.md", "---\nname: plain\ndescription: Plain child\nsubagents: []\n---\nPlain prompt\n")
-	writeHarnessFile(t, dir, ".agent/subagent/structured.md", "---\nname: structured\ndescription: Structured child\nsubagents: []\n"+strings.ReplaceAll(outputSchemaYAML, "answer", "child_answer")+"---\nStructured prompt\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: fake}\ntools: []\nsubagents: [plain, structured]\n"+outputSchemaYAML)
+	writeHarnessFile(t, dir, ".zenloop/agents/plain.md", "---\nname: plain\ndescription: Plain child\nsubagents: []\n---\nPlain prompt\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/structured.md", "---\nname: structured\ndescription: Structured child\nsubagents: []\n"+strings.ReplaceAll(outputSchemaYAML, "answer", "child_answer")+"---\nStructured prompt\n")
 	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(nil), ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return harnessModel(nil), nil }}
 	loaded, err := loadEffectiveSession(t, t.Context(), cfg)
 	if err != nil {
@@ -52,7 +52,7 @@ func TestOutputSchemaConfigRejectsInvalidSchemas(t *testing.T) {
 	for _, value := range []string{"{}", "{type: array}", "{type: object, required: invalid}", "{type: object, '$ref': 'https://external.invalid/schema'}", "null", "{type: object, type: array}"} {
 		t.Run(value, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", "tools: []\noutput_schema: "+value+"\n")
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\noutput_schema: "+value+"\n")
 			_, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(nil)})
 			if err == nil {
 				t.Fatal("invalid schema accepted")
@@ -63,7 +63,7 @@ func TestOutputSchemaConfigRejectsInvalidSchemas(t *testing.T) {
 
 func TestOutputSchemaReloadSetsAndClears(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "tools: []\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\ncompaction: {enabled: false}\n")
 	calls := 0
 	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(_ context.Context, req model.Request) (model.Response, error) {
 		calls++
@@ -96,8 +96,8 @@ func TestOutputSchemaReloadSetsAndClears(t *testing.T) {
 		if structured {
 			text += outputSchemaYAML
 		}
-		writeHarnessFile(t, dir, ".agent/config.yaml", text)
-		op, err := codeyaml.ReloadSession(t.Context(), s, cfg)
+		writeHarnessFile(t, dir, ".zenloop/config.yaml", text)
+		op, err := reloadForTest(t.Context(), s)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -62,17 +62,12 @@ func renderCapabilities(tools []model.ToolDefinition, catalog *skill.Catalog) (s
 	var b strings.Builder
 	b.WriteString("<tools>\n")
 	for _, definition := range tools {
-		parameters, err := json.Marshal(definition.Parameters())
-		if err != nil {
-			return "", fmt.Errorf("tool %q prompt schema: %w", definition.Name(), err)
-		}
+
 		b.WriteString("<tool>\n<name>")
 		writePromptText(&b, definition.Name())
 		b.WriteString("</name>\n<description>")
 		writePromptText(&b, definition.Description())
-		b.WriteString("</description>\n<parameters>")
-		writePromptText(&b, string(parameters))
-		b.WriteString("</parameters>\n<output_schema>")
+		b.WriteString("</description>\n<output_schema>")
 		output, err := json.Marshal(definition.OutputSchema())
 		if err != nil {
 			return "", err
@@ -83,6 +78,9 @@ func renderCapabilities(tools []model.ToolDefinition, catalog *skill.Catalog) (s
 	b.WriteString("</tools>\n<skills>\n")
 	if catalog != nil {
 		for _, entry := range catalog.Skills() {
+			if entry.Instructions == "" {
+				continue
+			}
 			b.WriteString("<skill>\n<name>")
 			writePromptText(&b, entry.Name)
 			b.WriteString("</name>\n<description>")
@@ -126,13 +124,22 @@ func (a *Session) composeSystemPrompt(ctx context.Context, run *Task, call int, 
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	descriptionContext := tool.DescriptionContext{Context: ctx}
+	descriptionContext := tool.DescriptionContext{Context: ctx, AllowTool: func(name string) bool { return allowsBridgeTool(definition, name) }}
 	if definition.dynamicDescriptions {
 		descriptionContext.Agent = a.agentContext(definition)
 	}
-	capabilities, definitions, err := definition.metaPrompt(descriptionContext)
+	capabilities, definitions, err := a.discoveryPrompt(definition, descriptionContext)
 	if err != nil {
 		return "", nil, err
+	}
+	if definition.resources.HasFiles("skills://") {
+		metadata += "\nSkills are available at skills://. List directories and use load_skill for instructions."
+	}
+	if definition.resources.HasFiles("docs://") {
+		metadata += "\nDocumentation is available at docs://. List, read, or search it as needed."
+	}
+	if _, ok := definition.tools.Lookup("run_skill_script"); ok {
+		metadata += "\nUse run_skill_script to invoke compiled scripts described by load_skill."
 	}
 	var continuationSection string
 	if continuation != nil {

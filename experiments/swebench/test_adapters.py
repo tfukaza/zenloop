@@ -31,7 +31,7 @@ class ConfigurationTests(unittest.TestCase):
                 for path in home.rglob('*.json'):
                     self.assertNotIn('sk-secret-test', path.read_text())
                 if harness == 'zenloop':
-                    config = json.loads((workspace / '.agent/config.yaml').read_text())
+                    config = json.loads((workspace / '.zenloop/config.yaml').read_text())
                     self.assertEqual(config['session']['credentials']['anthropic'],
                                      {'source': 'env', 'variable': 'ANTHROPIC_API_KEY'})
                     self.assertEqual(config['defaults']['model']['max_output_tokens'], 8192)

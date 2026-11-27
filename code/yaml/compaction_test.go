@@ -28,7 +28,7 @@ func TestLoadCompactionBindsOnlySummaryModel(t *testing.T) {
 	if err != nil || callback == nil || calls != 0 {
 		t.Fatalf("missing: %v %d", err, calls)
 	}
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: primary}\ntools: []\ncompaction:\n  enabled: true\n  input_window_tokens: 96000\n  model: {id: summary}\n  summary_input_window_tokens: 64000\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: primary}\ntools: []\ncompaction:\n  enabled: true\n  input_window_tokens: 96000\n  model: {id: summary}\n  summary_input_window_tokens: 64000\n")
 	callback, err = codeyaml.LoadCompaction(t.Context(), cfg)
 	if err != nil || callback == nil || calls != 1 {
 		t.Fatalf("loaded: %v %d", err, calls)
@@ -44,15 +44,15 @@ func TestCompactionConfigStrictValidationAndInheritance(t *testing.T) {
 	for _, section := range []string{"enabled: true, input_window_tokens: -1", "mystery: 1", "enabled: null", "enabled: true, input_window_tokens: 1000, target_tokens: 2000", "enabled: false, enabled: true"} {
 		t.Run(section, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", "compaction: {"+section+"}\n")
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "compaction: {"+section+"}\n")
 			if _, err := codeyaml.LoadCompaction(t.Context(), codeyaml.SessionConfig{WorkingDir: dir}); err == nil {
 				t.Fatal("invalid configuration accepted")
 			}
 		})
 	}
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: fake}\ntools: []\nsubagents: [child]\ncompaction: {enabled: true, input_window_tokens: 1000}\n")
-	writeHarnessFile(t, dir, ".agent/subagent/child.md", "---\nname: child\ndescription: child\nsubagents: []\ncompaction: {enabled: false}\n---\nChild prompt\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: fake}\ntools: []\nsubagents: [child]\ncompaction: {enabled: true, input_window_tokens: 1000}\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/child.md", "---\nname: child\ndescription: child\nsubagents: []\ncompaction: {enabled: false}\n---\nChild prompt\n")
 	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(nil), ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return harnessModel(nil), nil }}
 	loaded, err := codeyaml.LoadSession(t.Context(), cfg)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestCompactionConfigStrictValidationAndInheritance(t *testing.T) {
 
 func TestCompactionReloadAndHostOverride(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "tools: []\ncompaction: {enabled: true, input_window_tokens: 10000}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\ncompaction: {enabled: true, input_window_tokens: 10000}\n")
 	calls := 0
 	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
 		return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
@@ -80,7 +80,7 @@ func TestCompactionReloadAndHostOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
-	op, err := codeyaml.ReloadSession(t.Context(), s, cfg)
+	op, err := reloadForTest(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,9 +97,9 @@ func TestCompactionReloadAndHostOverride(t *testing.T) {
 	if calls != 1 || s.Definition().Callbacks.SystemPrompt == nil {
 		t.Fatalf("override lost: calls=%d", calls)
 	}
-	writeHarnessFile(t, dir, ".agent/config.yaml", "tools: []\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\ncompaction: {enabled: false}\n")
 	cfg.ManageContext = nil
-	op, err = codeyaml.ReloadSession(t.Context(), s, cfg)
+	op, err = reloadForTest(t.Context(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,11 +113,11 @@ func TestCompactionReloadAndHostOverride(t *testing.T) {
 	if _, err = s.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if s.Definition().Callbacks.ManageContext != nil || calls != 1 {
-		t.Fatal("reload did not disable compaction")
+	if s.Definition().Callbacks.ManageContext == nil || calls != 2 {
+		t.Fatal("reload did not preserve captured host compaction override")
 	}
-	writeHarnessFile(t, dir, ".agent/config.yaml", "compaction: {enabled: true, input_window_tokens: 1}\n")
-	if _, err := codeyaml.ReloadSession(t.Context(), s, cfg); err == nil || !strings.Contains(err.Error(), "compaction") {
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "compaction: {enabled: true, input_window_tokens: 1}\n")
+	if _, err := reloadForTest(t.Context(), s); err == nil || !strings.Contains(err.Error(), "compaction") {
 		t.Fatalf("invalid reload: %v", err)
 	}
 }

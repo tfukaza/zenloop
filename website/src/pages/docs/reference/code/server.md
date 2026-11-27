@@ -18,6 +18,8 @@ Package server hosts persistent coding sessions independently of HTTP clients.
 TYPES
 
 type Config struct {
+	// MaxRequestBytes bounds encoded HTTP bodies; zero selects 4 MiB.
+	MaxRequestBytes   int64
 	WorkingDir, Token string
 	NewSession        func(context.Context) (*sdk.Session, error)
 }

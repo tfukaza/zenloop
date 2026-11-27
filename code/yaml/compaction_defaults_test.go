@@ -61,7 +61,7 @@ func TestCoderCompactionDefaultsToEightyPercent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", "tools: []\n"+tc.section)
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\n"+tc.section)
 			m := &windowModel{window: tc.window, count: tc.count}
 			s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m})
 			if err != nil {
@@ -97,7 +97,7 @@ func TestUnknownModelWindowRequiresOverride(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", "tools: []\n"+tc.config)
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\n"+tc.config)
 			m := &unknownWindowModel{windowModel: windowModel{count: 8500}}
 			s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m})
 			if err != nil {

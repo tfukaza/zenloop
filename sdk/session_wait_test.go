@@ -19,9 +19,7 @@ func TestSessionWaitKeepsIdleAgentAvailable(t *testing.T) {
 	waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelWait()
 	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("answer"), nil })}})
-	if s.Definition().Callbacks.OnEvent != nil {
-		t.Fatal("progress callbacks enabled by default")
-	}
+
 	for _, prompt := range []string{"first", "follow-up"} {
 		task, err := sdk.StartTaskForTest(s, prompt)
 		if err != nil {
@@ -200,11 +198,11 @@ func TestRootDeletionEndsSessionAndJoinsDescendants(t *testing.T) {
 
 func TestSessionCancelFromProgressCallback(t *testing.T) {
 	var s *sdk.Session
-	s = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("answer"), nil })}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-		if c.Event.Kind == sdk.ModelStart {
+	s = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("answer"), nil })}, Callbacks: sdk.AgentCallbacks{}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "model_start" {
 			s.Cancel()
 		}
-	}}}})
+	}}))
 	task, err := sdk.StartTaskForTest(s, "stop from callback")
 	if err != nil {
 		t.Fatal(err)

@@ -14,7 +14,11 @@ func (t exampleTool1) Definition() tool.Definition {
 	d := tool.Definition{Name: "github_repository", Description: "Read metadata for the deployment's configured GitHub repository.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{}, "required": []any{}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"default_branch": map[string]any{"type": "string"}, "description": map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}}, "full_name": map[string]any{"type": "string"}, "private": map[string]any{"type": "boolean"}}, "required": []any{"full_name", "description", "private", "default_branch"}, "type": "object"}}
 	return d
 }
-func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (t exampleTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var input struct{}
 	if err := tool.DecodeArguments(raw, &input); err != nil {
 		return nil, err

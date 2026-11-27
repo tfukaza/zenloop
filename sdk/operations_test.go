@@ -290,8 +290,8 @@ func TestTaskEndSubmissionAndShutdownPending(t *testing.T) {
 	var s *sdk.Session
 	var once sync.Once
 	queued := make(chan *sdk.OperationHandle, 1)
-	s = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-		if c.Event.Kind == sdk.TaskEnd {
+	s = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "task_end" {
 			once.Do(func() {
 				text := "after task"
 				h, err := s.Submit(c, sdk.Operation{Message: &text, Urgency: messaging.Normal})
@@ -301,7 +301,7 @@ func TestTaskEndSubmissionAndShutdownPending(t *testing.T) {
 				queued <- h
 			})
 		}
-	}}}})
+	}}))
 	first, err := sdk.StartTaskForTest(s, "start")
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +366,7 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 			for _, msg := range r.Messages().All() {
 				text += msg.Text()
 			}
-			if !strings.Contains(string(text), "[System notice]\nAgent configuration updated.") || !strings.Contains(r.SystemPrompt(), "new-skill") {
+			if !strings.Contains(string(text), "[System notice]\nAgent configuration updated.") || !strings.Contains(r.SystemPrompt(), "skills://") {
 				t.Errorf("missing catalog/notice: %+v", r)
 			}
 		}

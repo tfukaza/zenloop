@@ -18,7 +18,7 @@ the services.
 ## Implemented client connection contract
 
 Zenloop supports direct keychain/environment credentials or a root `proxy` section
-in `.agent/config.yaml`. The proxy configuration contains provider-native route
+in `.zenloop/config.yaml`. The proxy configuration contains provider-native route
 roots and explicit bearer authentication from environment/keychain, or `none` for
 literal-loopback development endpoints. Direct `credentials` and `proxy` sections
 are mutually exclusive. Canonical provider identifiers are `openai`, `anthropic`,

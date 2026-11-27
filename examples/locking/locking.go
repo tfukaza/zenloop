@@ -15,15 +15,15 @@ func WithGate(t tool.Tool, gate chan struct{}) (tool.Tool, error) {
 	if t == nil || cap(gate) != 1 {
 		return nil, fmt.Errorf("a tool and capacity-one gate are required")
 	}
-	return gatedTool{Spec: t.Definition(), Fn: func(ctx tool.Context, args json.RawMessage) (json.RawMessage, error) {
+	return gatedTool{Spec: t.Definition(), Fn: func(ctx tool.Context, args json.RawMessage) (tool.Result, error) {
 		select {
 		case gate <- struct{}{}:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return tool.Result{}, ctx.Err()
 		}
 		defer func() { <-gate }()
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return tool.Result{}, err
 		}
 		return t.Execute(ctx, args)
 	}}, nil
@@ -36,12 +36,12 @@ const (
 
 type gatedTool struct {
 	Spec tool.Definition
-	Fn   func(tool.Context, json.RawMessage) (json.RawMessage, error)
+	Fn   func(tool.Context, json.RawMessage) (tool.Result, error)
 }
 
-func (t gatedTool) Run(ctx tool.Context, args json.RawMessage) (json.RawMessage, error) {
+func (t gatedTool) Run(ctx tool.Context, args json.RawMessage) (tool.Result, error) {
 	if t.Fn == nil {
-		return nil, fmt.Errorf("tool %q has no implementation", t.Spec.Name)
+		return tool.Result{}, fmt.Errorf("tool %q has no implementation", t.Spec.Name)
 	}
 	return t.Fn(ctx, args)
 }

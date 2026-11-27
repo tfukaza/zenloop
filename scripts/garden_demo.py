@@ -75,7 +75,7 @@ class Deployment:
                 directory = self.output / role
                 demo.prepare(directory, model or 'fixture-model', source='env')
                 (directory / 'artifacts').mkdir(mode=0o700)
-                config_file = directory / 'workspace/.agent/config.yaml'
+                config_file = directory / 'workspace/.zenloop/config.yaml'
                 config = json.loads(config_file.read_text())
                 config['defaults']['limits']['max_model_calls'] = 8
                 if not fixture:

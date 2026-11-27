@@ -32,6 +32,8 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error)
     Estimates cannot guarantee a provider will accept the resulting request.
 
 type Config struct {
+	// Images enables native image input for the summarizer independently of the agent.
+	Images                   bool
 	InputWindowTokens        int64
 	TargetTokens             int64
 	KeepRecentMessages       int

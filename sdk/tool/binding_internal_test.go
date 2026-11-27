@@ -11,7 +11,11 @@ type bindingTarget struct{ text string }
 func (t *bindingTarget) Definition() Definition {
 	return Definition{Name: "target", Parameters: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, OutputSchema: TextSchema()}
 }
-func (t *bindingTarget) Execute(Context, json.RawMessage) (json.RawMessage, error) {
+func (t *bindingTarget) Execute(ctx Context, raw json.RawMessage) (Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return Result{Data: data}, err
+}
+func (t *bindingTarget) executeObject(Context, json.RawMessage) (json.RawMessage, error) {
 	return Text(t.text), nil
 }
 
@@ -52,7 +56,7 @@ func TestPolicyReplacementDoesNotRetainOldBoundTargets(t *testing.T) {
 		t.Fatalf("retained %d executable targets, want only the latest", len(targets))
 	}
 	data, err := selected.Execute(Context{Context: t.Context()}, json.RawMessage(`{}`))
-	if err != nil || string(data) != `{"text":"latest-9"}` {
-		t.Fatalf("data=%s err=%v", data, err)
+	if err != nil || string(data.Data) != `{"text":"latest-9"}` {
+		t.Fatalf("data=%v err=%v", data, err)
 	}
 }

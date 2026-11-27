@@ -22,7 +22,7 @@ func TestTurnEndFollowsForegroundBatchAndPrecedesReview(t *testing.T) {
 	waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancelWait()
 	var calls atomic.Int32
-	var events []sdk.EventKind
+	var events []string
 	var turns []int
 	ended := 0
 	started := make(chan struct{}, 2)
@@ -51,38 +51,38 @@ func TestTurnEndFollowsForegroundBatchAndPrecedesReview(t *testing.T) {
 		}
 		return completion("answer"), nil
 	})}, Tools: []tool.Tool{implementation("a"), implementation("b")}, Callbacks: sdk.AgentCallbacks{
-		OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-			if c.Agent.ID != s.ID() || c.TaskID == "" {
-				t.Error("missing event identity")
-			}
-			events = append(events, c.Event.Kind)
-			if c.Event.Kind == sdk.ToolEnd {
-				ended++
-			}
-			if c.Event.Kind == sdk.TurnEnd {
-				if len(turns) == 0 {
-					select {
-					case turnEnded <- struct{}{}:
-					default:
-					}
-				}
-				if c.Event.Err != nil {
-					t.Errorf("recoverable tool error became failed turn: %v", c.Event.Err)
-				}
-				turns = append(turns, c.Event.ModelCall)
-			}
-			if c.Event.Kind == sdk.TurnEnd && len(turns) == 1 {
-				history := s.History()
-				if ended != 2 || history.At(history.Len()-1).Role() != model.Tool {
-					t.Error("turn ended before tool results committed")
-				}
-			}
-		}}, ReviewTaskResult: func(sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
-			if events[len(events)-1] != sdk.TurnEnd {
+		ReviewTaskResult: func(sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
+			if events[len(events)-1] != "turn_end" {
 				t.Error("review preceded turn end")
 			}
 			return sdk.TaskEndDecision{}, nil
-		}}})
+		}}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Attributes["agent_id"] != s.ID() || c.Event.Attributes["task_id"] == "" {
+			t.Error("missing event identity")
+		}
+		events = append(events, c.Event.Kind)
+		if c.Event.Kind == "tool_end" {
+			ended++
+		}
+		if c.Event.Kind == "turn_end" {
+			if len(turns) == 0 {
+				select {
+				case turnEnded <- struct{}{}:
+				default:
+				}
+			}
+			if c.Event.Attributes["outcome"] != "success" {
+				t.Errorf("recoverable tool error became failed turn: %v", c.Event.Attributes["outcome"])
+			}
+			turns = append(turns, int(c.Event.Measurements["model_call"]))
+		}
+		if c.Event.Kind == "turn_end" && len(turns) == 1 {
+			history := s.History()
+			if ended != 2 || history.At(history.Len()-1).Role() != model.Tool {
+				t.Error("turn ended before tool results committed")
+			}
+		}
+	}}))
 	task, err := sdk.StartTaskForTest(s, "use tools")
 	if err != nil {
 		t.Fatal(err)
@@ -102,13 +102,13 @@ func TestTurnEndFollowsForegroundBatchAndPrecedesReview(t *testing.T) {
 	if !reflect.DeepEqual(turns, []int{1, 2}) {
 		t.Fatalf("turn numbers=%v", turns)
 	}
-	var boundaries []sdk.EventKind
+	var boundaries []string
 	for _, e := range events {
-		if e == sdk.TurnEnd || e == sdk.TaskEnd {
+		if e == "turn_end" || e == "task_end" {
 			boundaries = append(boundaries, e)
 		}
 	}
-	if !reflect.DeepEqual(boundaries, []sdk.EventKind{sdk.TurnEnd, sdk.TurnEnd, sdk.TaskEnd}) {
+	if !reflect.DeepEqual(boundaries, []string{"turn_end", "turn_end", "task_end"}) {
 		t.Fatalf("boundaries=%v", boundaries)
 	}
 }
@@ -120,17 +120,22 @@ func TestTurnEndForStartedModelFailures(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			starts, ends := 0, 0
 			failure := errors.New("failed")
-			callbacks := sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-				if c.Event.Kind == sdk.ModelStart {
+			callbacks := sdk.AgentCallbacks{}
+			provider := traceEvents(t, []func(traceObservation){func(c traceObservation) {
+				if c.Event.Kind == "model_start" {
 					starts++
 				}
-				if c.Event.Kind == sdk.TurnEnd {
+				if c.Event.Kind == "turn_end" {
 					ends++
-					if c.Event.Err == nil {
-						t.Error("turn failure unreported")
+					wantOutcome := "error"
+					if stage == "cancellation" {
+						wantOutcome = "canceled"
+					}
+					if c.Event.Attributes["outcome"] != wantOutcome {
+						t.Errorf("turn outcome=%q want %q", c.Event.Attributes["outcome"], wantOutcome)
 					}
 				}
-			}}}
+			}})
 			if stage == "before model" {
 				callbacks.BeforeModel = []sdk.BeforeModelCallback{func(sdk.ModelRequestContext) error { return failure }}
 			}
@@ -151,7 +156,7 @@ func TestTurnEndForStartedModelFailures(t *testing.T) {
 				default:
 					return model.Response{}, failure
 				}
-			})}, Callbacks: callbacks})
+			})}, Callbacks: callbacks}, provider)
 			task, err := sdk.StartTaskForTest(s, "work")
 			if err != nil {
 				t.Fatal(err)
@@ -207,14 +212,14 @@ func TestTurnEndDoesNotWaitForBackgroundExecution(t *testing.T) {
 			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{call("one", "hold")}}), StopReason: model.ToolCalls}, nil
 		}
 		return completion("answer"), nil
-	})}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-		if c.Event.Kind == sdk.TurnEnd && c.Event.ModelCall == 1 {
+	})}, Callbacks: sdk.AgentCallbacks{}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "turn_end" && int(c.Event.Measurements["model_call"]) == 1 {
 			turnOnce.Do(func() { close(turnEnded) })
 		}
-		if c.Event.Kind == sdk.WorkEnd {
+		if c.Event.Kind == "work_end" {
 			close(workEnded)
 		}
-	}}}})
+	}}))
 	task, err := sdk.StartTaskForTest(s, "launch background work")
 	if err != nil {
 		t.Fatal(err)
@@ -237,15 +242,15 @@ func TestTurnEndDoesNotWaitForBackgroundExecution(t *testing.T) {
 }
 
 func TestStructuredTurnEndPrecedesCompletionReview(t *testing.T) {
-	events := []sdk.EventKind{}
+	events := []string{}
 	s := mustSession(t, sdk.Agent{OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"summary": map[string]any{"type": "string"}}, "required": []string{"summary"}, "additionalProperties": false}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
 		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "result", Name: "submit_result", Arguments: json.RawMessage(`{"summary":"done"}`)})}}), StopReason: model.ToolCalls}, nil
-	})}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) { events = append(events, c.Event.Kind) }}, ReviewTaskResult: func(sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
-		if events[len(events)-1] != sdk.TurnEnd {
+	})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
+		if events[len(events)-1] != "turn_end" {
 			t.Error("review preceded turn end")
 		}
 		return sdk.TaskEndDecision{}, nil
-	}}})
+	}}}, traceEvents(t, []func(traceObservation){func(c traceObservation) { events = append(events, c.Event.Kind) }}))
 	task, err := sdk.StartTaskForTest(s, "return a summary")
 	if err != nil {
 		t.Fatal(err)
@@ -256,24 +261,24 @@ func TestStructuredTurnEndPrecedesCompletionReview(t *testing.T) {
 	if err != nil || string(result.Output) != `{"summary":"done"}` {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	var ordered []sdk.EventKind
+	var ordered []string
 	for _, kind := range events {
-		if kind == sdk.ToolEnd || kind == sdk.TurnEnd || kind == sdk.TaskEnd {
+		if kind == "tool_end" || kind == "turn_end" || kind == "task_end" {
 			ordered = append(ordered, kind)
 		}
 	}
-	if !reflect.DeepEqual(ordered, []sdk.EventKind{sdk.ToolEnd, sdk.TurnEnd, sdk.TaskEnd}) {
+	if !reflect.DeepEqual(ordered, []string{"tool_end", "turn_end", "task_end"}) {
 		t.Fatalf("events=%v", ordered)
 	}
 }
 
-func TestTurnEndUsesEffectiveObserverForRootAndChild(t *testing.T) {
+func TestTurnEndPreservesUsageAndIdentityForRootAndChild(t *testing.T) {
 	for _, childCase := range []bool{false, true} {
 		t.Run(map[bool]string{false: "root", true: "child"}[childCase], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			type observed struct {
-				call, sink    int
+				call          int
 				agent, parent string
 			}
 			var observations []observed
@@ -285,31 +290,24 @@ func TestTurnEndUsesEffectiveObserverForRootAndChild(t *testing.T) {
 				}
 				response.Usage = model.Usage{InputTokens: 3, OutputTokens: 2, TotalTokens: 5, ReasoningTokens: new(int64(1))}
 				return response, nil
-			})}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-				if c.Event.Kind == sdk.TurnEnd {
-					t.Error("turn used baseline observer")
+			})}}
+			provider := traceEvents(t, []func(traceObservation){func(c traceObservation) {
+				if c.Event.Kind != "turn_end" {
+					return
 				}
-			}}, Configure: func(c sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
-				sink := c.ModelCall
-				observer := []sdk.EventCallback{func(c sdk.EventContext) {
-					if c.Event.Kind != sdk.TurnEnd {
-						return
-					}
-					observations = append(observations, observed{call: c.Event.ModelCall, sink: sink, agent: c.Agent.ID, parent: c.Agent.ParentID})
-					c.Agent.Name = "mutated"
-					if c.Event.Usage.ReasoningTokens == nil || *c.Event.Usage.ReasoningTokens != 1 || c.Event.Usage.InputTokens != 3 || c.Event.Usage.OutputTokens != 2 {
-						t.Errorf("per-turn usage missing: %+v", c.Event.Usage)
-					} else {
-						*c.Event.Usage.ReasoningTokens = 999
-					}
-				}}
-				return sdk.AgentUpdate{Callbacks: sdk.AgentCallbacksUpdate{OnEvent: &observer}}, nil
-			}}}
+				n := int(c.Event.Measurements["model_call"])
+				observations = append(observations, observed{call: n, agent: c.Event.Attributes["agent_id"], parent: c.Event.Attributes["parent_id"]})
+				u := eventUsage(c.Event)
+				if u.ReasoningTokens == nil || *u.ReasoningTokens != 1 || u.InputTokens != 3 || u.OutputTokens != 2 {
+					t.Errorf("per-turn usage missing: %+v", u)
+				}
+				c.Event.Measurements["model.reasoning_tokens"] = 999
+			}})
 			root := worker
 			if childCase {
 				root = &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("ack"), nil })}, Subagents: []*sdk.Agent{worker}}
 			}
-			s := mustSession(t, *root)
+			s := mustSession(t, *root, provider)
 			var task *sdk.Task
 			var err error
 			if childCase {
@@ -328,7 +326,7 @@ func TestTurnEndUsesEffectiveObserverForRootAndChild(t *testing.T) {
 				t.Fatalf("turns=%+v", observations)
 			}
 			for i, event := range observations {
-				if event.call != i+1 || event.sink != i+1 || event.agent != task.AgentID() {
+				if event.call != i+1 || event.agent != task.AgentID() {
 					t.Fatalf("wrong observer/identity: %+v", event)
 				}
 				if childCase && event.parent != s.ID() {

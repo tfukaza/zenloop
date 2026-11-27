@@ -62,10 +62,10 @@ print("passed")`
 	input, _ := json.Marshal(map[string]any{"code": source})
 	data, err := e.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, input)
 	if err != nil {
-		t.Fatalf("data=%s err=%v", data, err)
+		t.Fatalf("data=%v err=%v", data, err)
 	}
 	var out builtin.ShellOutput
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Stdout != "passed\n" || out.Stderr != "" || out.ExitCode != 0 {

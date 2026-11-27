@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -48,7 +49,7 @@ func TestHarnessYAMLSelectsCompiledModel(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "clients: {anthropic: {provider: anthropic, base_url: "+server.URL+", connection: {credential: {source: env, variable: HARNESS_ANTHROPIC_KEY}}}}\nmodel: {client: anthropic, id: yaml-model, max_output_tokens: 27, input_context_window_tokens: 10000}\ntools: []\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "clients: {anthropic: {provider: anthropic, base_url: "+server.URL+", connection: {credential: {source: env, variable: HARNESS_ANTHROPIC_KEY}}}}\nmodel: {client: anthropic, id: yaml-model, max_output_tokens: 27, input_context_window_tokens: 10000}\ntools: []\n")
 	t.Setenv("HARNESS_ANTHROPIC_KEY", "local-test-key")
 	session, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir})
 	if err != nil {
@@ -70,7 +71,7 @@ func TestHarnessYAMLSelectsCompiledModel(t *testing.T) {
 
 func TestHarnessUpfrontModelAndReload(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "name: initial\nsystem_prompt: Initial\ntools: [read]\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "name: initial\nsystem_prompt: Initial\ntools: [read]\n")
 	var prompts []string
 	client := harnessModel(func(_ context.Context, request model.Request) (model.Response, error) {
 		if request.Tools().Len() != 1 || request.Tools().At(0).Name() != "spawn_agent" {
@@ -93,8 +94,8 @@ func TestHarnessUpfrontModelAndReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	writeHarnessFile(t, dir, ".agent/config.yaml", "name: reloaded\nsystem_prompt: Reloaded\ntools: []\nlimits: {max_concurrent_tools: 2}\n")
-	op, err := codeyaml.ReloadSession(t.Context(), session, config)
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "name: reloaded\nsystem_prompt: Reloaded\ntools: []\nlimits: {max_concurrent_tools: 2}\n")
+	op, err := reloadForTest(t.Context(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +126,8 @@ func TestHarnessUpfrontModelAndReload(t *testing.T) {
 		t.Fatalf("callback lost: %v", prompts)
 	}
 	before := session.Snapshot()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "unknown: rejected\n")
-	if _, err := codeyaml.ReloadSession(t.Context(), session, config); err == nil {
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "unknown: rejected\n")
+	if _, err := reloadForTest(t.Context(), session); err == nil {
 		t.Fatal("invalid reload accepted")
 	}
 	after := session.Snapshot()
@@ -137,8 +138,8 @@ func TestHarnessUpfrontModelAndReload(t *testing.T) {
 
 func TestHarnessRootModelDoesNotOverrideChildren(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: child-model}\nsubagents: [child]\n")
-	writeHarnessFile(t, dir, ".agent/subagent/child.md", "---\nname: child\ndescription: Child\nsubagents: []\n---\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: child-model}\nsubagents: [child]\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/child.md", "---\nname: child\ndescription: Child\nsubagents: []\n---\n")
 	recorder := &modelRecorder{}
 	root := harnessModel(nil)
 	loaded, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: root, ResolveModel: recorder.factory})
@@ -147,5 +148,66 @@ func TestHarnessRootModelDoesNotOverrideChildren(t *testing.T) {
 	}
 	if len(recorder.selections) != 1 || recorder.selections[0].ID != "child-model" || len(loaded.Root.Subagents) != 1 {
 		t.Fatalf("root override leaked: %+v", recorder.selections)
+	}
+}
+
+func TestFullReloadRetainsDeniedBuiltinCatalogWithoutEnablingIt(t *testing.T) {
+	dir := t.TempDir()
+	config := func(prompt string) string {
+		return "session:\n  policy:\n    tools: {deny: [bash]}\ndefaults:\n  compaction: {enabled: false}\nroot:\n  system_prompt: " + prompt + "\n"
+	}
+	path := writeHarnessFile(t, dir, ".zenloop/config.yaml", "")
+	if err := os.WriteFile(path, []byte(config("OLD")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
+		for _, definition := range r.Tools().All() {
+			if definition.Name() == "bash" {
+				t.Error("denied bash exposed to model")
+			}
+		}
+		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
+	})
+	s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	if err := os.WriteFile(path, []byte(config("NEW")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloadForTest(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Parameters().SystemPrompt != "NEW" {
+		t.Fatal("reload rejected disabled catalog tool")
+	}
+	registered := false
+	for _, candidate := range s.Definition().Tools {
+		registered = registered || candidate.Definition().Name == "bash"
+	}
+	if !registered {
+		t.Fatal("denied registered tool was discarded")
+	}
+	if enabled, known := s.Capabilities().Tools["bash"]; !known || enabled {
+		t.Fatalf("denied tool state: %+v", s.Capabilities().Tools)
+	}
+	h, err := s.Update(t.Context(), sdk.AgentUpdate{Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": true}}})
+	if err == nil {
+		_, err = h.Wait(t.Context())
+	}
+	if err == nil {
+		t.Fatal("denied builtin re-enabled")
+	}
+	replacements := s.Definition().Tools
+	h, err = s.Update(t.Context(), sdk.AgentUpdate{Tools: &replacements, Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": true}}})
+	if err == nil {
+		_, err = h.Wait(t.Context())
+	}
+	if err == nil {
+		t.Fatal("replacement tool catalog bypassed denied builtin")
+	}
+	if s.Capabilities().Tools["bash"] || s.Parameters().SystemPrompt != "NEW" {
+		t.Fatal("rejected enable changed configuration")
 	}
 }

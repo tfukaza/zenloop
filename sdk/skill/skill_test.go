@@ -63,11 +63,11 @@ func TestLoadSkillBoundsAndEncoding(t *testing.T) {
 			}
 			got, err := (skill.LoadSkill{Catalog: catalog, MaxBytes: tc.limit}).Execute(ctx, json.RawMessage(`{"name":"example"}`))
 			if tc.errorText != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.errorText) || len(got) != 0 {
-					t.Fatalf("load: content=%q error=%v; want %q error and no content", got, err, tc.errorText)
+				if err == nil || !strings.Contains(err.Error(), tc.errorText) || len(got.Data) != 0 {
+					t.Fatalf("load: content=%v error=%v; want %v error and no content", got, err, tc.errorText)
 				}
-			} else if err != nil || decodedSkill(t, got).Instructions != tc.content {
-				t.Fatalf("load: content=%q error=%v; want complete skill content", got, err)
+			} else if err != nil || decodedSkill(t, got.Data).Instructions != tc.content {
+				t.Fatalf("load: content=%v error=%v; want complete skill content", got, err)
 			}
 		})
 	}
@@ -98,7 +98,7 @@ func TestLoadRechecksSkillPath(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			targetDir := dir
+			targetDir := filepath.Dir(path)
 			if outside {
 				targetDir = t.TempDir()
 			}
@@ -117,8 +117,14 @@ func TestLoadRechecksSkillPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := catalog.LoadTool().Execute(ctx, json.RawMessage(`{"name":"example"}`))
-			if err != nil || decodedSkill(t, got).Instructions != "REPLACEMENT" {
-				t.Fatalf("replacement not loaded: %q, %v", got, err)
+			if outside {
+				if err == nil {
+					t.Fatalf("escaping symlink returned %v", got)
+				}
+				return
+			}
+			if err != nil || decodedSkill(t, got.Data).Instructions != "REPLACEMENT" {
+				t.Fatalf("replacement not loaded: %v, %v", got, err)
 			}
 		})
 	}
@@ -148,8 +154,8 @@ func TestCatalogMetadataAndLazyFiles(t *testing.T) {
 	writeSkill(t, root, "example", content)
 	got, err := catalog.LoadTool().Execute(ctx, json.RawMessage(`{"name":"example"}`))
 	want := skill.LoadResult{Name: "example", Directory: "example", Instructions: content}
-	if err != nil || decodedSkill(t, got) != want {
-		t.Fatalf("load: %q, %v; want %q", got, err, want)
+	if err != nil || decodedSkill(t, got.Data) != want {
+		t.Fatalf("load: %v, %v; want %v", got, err, want)
 	}
 	if _, err := catalog.LoadTool().Execute(ctx, json.RawMessage(`{"name":"missing"}`)); err == nil {
 		t.Fatal("unknown skill accepted")
@@ -213,11 +219,11 @@ func TestCatalogAllowsExternalPathsAndPreservesResolution(t *testing.T) {
 			t.Fatal("path was rewritten")
 		}
 		got, err := catalog.LoadTool().Execute(skillContext(t, dir), json.RawMessage(`{"name":"example"}`))
-		if err != nil || decodedSkill(t, got).Instructions != "EXTERNAL" {
-			t.Fatalf("%s: %s, %v", name, got, err)
+		if err != nil || decodedSkill(t, got.Data).Instructions != "EXTERNAL" {
+			t.Fatalf("%v: %v, %v", name, got, err)
 		}
 		wantDirectory := strings.TrimSuffix(name, string(filepath.Separator)+"SKILL.md")
-		if directory := decodedSkill(t, got).Directory; directory != wantDirectory {
+		if directory := decodedSkill(t, got.Data).Directory; directory != wantDirectory {
 			t.Fatalf("directory = %q, want raw resource base %q", directory, wantDirectory)
 		}
 	}

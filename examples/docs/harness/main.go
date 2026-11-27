@@ -10,7 +10,6 @@ import (
 
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/sdk"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
@@ -21,16 +20,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	setup, err := code.BindSession(ctx, code.Config{}, code.Bindings{Model: m, Clients: clients})
+	setup, err := code.BindSession(ctx, code.Config{}, code.Bindings{Model: m})
 	if err != nil {
 		return err
 	}

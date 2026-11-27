@@ -48,7 +48,7 @@ func TestHostClientsOverrideProjectNamesAndOptions(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	text := "session:\n  clients:\n    project: {provider: anthropic}\ndefaults:\n  model: {client: host, id: first, options: {text: {verbosity: low}}}\n  compaction: {enabled: false}\n  tools: []\n"
@@ -75,7 +75,7 @@ func TestHostClientsOverrideProjectNamesAndOptions(t *testing.T) {
 	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
-	op, err := ReloadSession(t.Context(), session, cfg)
+	op, err := reloadForTest(t.Context(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +96,11 @@ func TestHostClientsOverrideProjectNamesAndOptions(t *testing.T) {
 	}
 	different, _ := model.NewClientSet(map[string]model.Client{"host": client})
 	cfg.Clients = different
-	if _, err := ReloadSession(t.Context(), session, cfg); err == nil {
-		t.Fatal("reload replaced host registry by equivalent object")
+	if _, err := reloadForTest(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	if session.Clients() != clients {
+		t.Fatal("reload replaced captured host registry")
 	}
 }
 
@@ -139,7 +142,7 @@ func TestGatewayCompiledHelperUsesSelectedRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	clients, _ := model.NewClientSet(map[string]model.Client{"company": client})
-	helper, err := clients.Select("company", openai.ModelConfig{Model: "helper", InputContextWindowTokens: 10000})
+	helper, err := clients.SelectModel("company", openai.ModelConfig{Model: "helper", InputContextWindowTokens: 10000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +160,7 @@ func TestReloadedRefreshToolRetainsProjectClientPolicy(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, subagentDirectory), 0700); err != nil {
 		t.Fatal(err)
 	}
-	text := "session:\n  clients:\n    company:\n      provider: openai\n      connection:\n        credential: {source: env, variable: FIRST_KEY}\ndefaults:\n  model: {client: company, id: test}\n  tools: [refresh_catalogs]\n  compaction: {enabled: false}\n  subagents: [child]\n"
+	text := "session:\n  clients:\n    company:\n      provider: openai\n      connection:\n        credential: {source: env, variable: FIRST_KEY}\ndefaults:\n  model: {client: company, id: test}\n  tools: [reload]\n  compaction: {enabled: false}\n  subagents: [child]\n"
 	path := filepath.Join(dir, rootConfigPath)
 	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
 		t.Fatal(err)
@@ -172,7 +175,7 @@ func TestReloadedRefreshToolRetainsProjectClientPolicy(t *testing.T) {
 	}
 	t.Cleanup(func() { session.Close(context.Background()) })
 	clients := session.Clients()
-	op, err := ReloadSession(t.Context(), session, cfg)
+	op, err := reloadForTest(t.Context(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +190,7 @@ func TestReloadedRefreshToolRetainsProjectClientPolicy(t *testing.T) {
 	}
 	var captured tool.Tool
 	for _, candidate := range session.Definition().Tools {
-		if candidate.Definition().Name == "refresh_catalogs" {
+		if candidate.Definition().Name == "reload" {
 			captured = candidate
 		}
 	}
@@ -199,9 +202,15 @@ func TestReloadedRefreshToolRetainsProjectClientPolicy(t *testing.T) {
 		t.Fatal("refresh tool lost binding")
 	}
 	bound := binder.BindAgent(session)
-	_, err = bound.Execute(tool.Context{Context: t.Context(), Files: session.Files()}, json.RawMessage(`{"subagents":["child"]}`))
-	if err == nil {
-		t.Fatal("captured refresh tool bypassed changed project credentials")
+	_, err = bound.Execute(tool.Context{Context: t.Context(), Files: session.Files()}, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Definition().Callbacks.ReloadConfig(t.Context(), session.Definition()); err == nil {
+		t.Fatal("captured reload callback bypassed changed project credentials")
 	}
 	if session.Clients() != clients {
 		t.Fatal("failed refresh changed registry")

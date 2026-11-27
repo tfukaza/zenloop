@@ -11,11 +11,11 @@ import (
 // Config supplies provider-specific model settings without authentication.
 type Config interface{ ProviderID() string }
 
-// Client binds immutable model settings to a reusable provider connection.
-// Implementations must permit concurrent binding and generation without I/O at binding.
+// Client selects immutable model settings to a reusable provider connection.
+// Implementations must permit concurrent selection and generation without I/O at selection.
 type Client interface {
 	ProviderID() string
-	BindModel(Config) (Model, error)
+	SelectModel(Config) (Model, error)
 }
 
 // ClientSet is an immutable, case-sensitive registry of application-owned clients.
@@ -35,8 +35,8 @@ func NewClientSet(clients map[string]Client) (*ClientSet, error) {
 	return &ClientSet{clients: maps.Clone(clients)}, nil
 }
 
-// Select binds typed configuration without retrieving credentials or performing inference.
-func (s *ClientSet) Select(name string, config Config) (Model, error) {
+// SelectModel selects typed configuration without retrieving credentials or performing inference.
+func (s *ClientSet) SelectModel(name string, config Config) (Model, error) {
 	if s == nil || s.clients[name] == nil {
 		return nil, fmt.Errorf("client %q is not registered", name)
 	}
@@ -47,14 +47,14 @@ func (s *ClientSet) Select(name string, config Config) (Model, error) {
 	if config.ProviderID() != client.ProviderID() {
 		return nil, fmt.Errorf("client %q requires %s model configuration", name, client.ProviderID())
 	}
-	bound, err := client.BindModel(config)
+	bound, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}
 	if nilValue(bound) {
 		return nil, fmt.Errorf("client %q returned a nil model", name)
 	}
-	binding := &clientModel{Model: bound, clients: s}
+	binding := &clientModel{Model: bound, clients: s, identity: Identity{Client: name, Provider: client.ProviderID(), Model: bound.ModelID()}}
 	if resetter, ok := bound.(ContextResetter); ok {
 		return &resetClientModel{clientModel: binding, resetter: resetter}, nil
 	}
@@ -93,7 +93,8 @@ func (s *ClientSet) Owns(m Model) bool {
 
 type clientModel struct {
 	Model
-	clients *ClientSet
+	clients  *ClientSet
+	identity Identity
 }
 
 func (m *clientModel) InputContextWindow() int64 {
@@ -116,4 +117,33 @@ type resetClientModel struct {
 
 func (m *resetClientModel) ResetContext(ctx context.Context, messages []Message) ([]Message, error) {
 	return m.resetter.ResetContext(ctx, messages)
+}
+
+// Identity describes a selected model without connection or credential data.
+type Identity struct{ Client, Provider, Model string }
+
+// IdentityOf returns selection provenance when available; unknown providers stay empty.
+func IdentityOf(m Model) Identity {
+	if m == nil {
+		return Identity{}
+	}
+	if r, ok := m.(*resetClientModel); ok {
+		return r.identity
+	}
+	if c, ok := m.(*clientModel); ok {
+		return c.identity
+	}
+	i := Identity{Model: m.ModelID()}
+	if p, ok := m.(interface{ ProviderID() string }); ok {
+		i.Provider = p.ProviderID()
+	}
+	return i
+}
+
+// ImageInputFormats forwards adapter format support through client bindings.
+func (m *clientModel) ImageInputFormats() []string {
+	if v, ok := m.Model.(ImageInput); ok {
+		return v.ImageInputFormats()
+	}
+	return []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
 }

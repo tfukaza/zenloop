@@ -85,7 +85,7 @@ does not requeue delivered messages, and shutdown still discards registrations.
 before the agent reservation is released. Each uses an independent snapshot; the
 observer cannot change the outcome.
 
-Agent `OnEvent` observes `DeliveryCommitted`, `DeliveryDeferred`, `WakeSuppressed`
+Native tracing processors observe `tracing.EventDeliveryCommitted`, `tracing.EventDeliveryDeferred`, `tracing.EventWakeSuppressed`
 and idle `SchedulingFailed` diagnostics. `Event.Delivery` contains the boundary,
 count and original body bytes, never bodies. Static disabled-wake notifications
 have zero counts because they require no queue read. Broker observers can see

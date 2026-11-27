@@ -3,6 +3,8 @@ package sdk
 import (
 	"context"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/resource"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -17,11 +19,17 @@ import (
 // preparedDefinition holds immutable session-owned bindings. Edges preserve the
 // source graph's cycles and shared nodes; no source definition pointers are retained.
 type preparedDefinition struct {
-	clients *model.ClientSet
+	promptSkills map[string]bool
+	clients      *model.ClientSet
+	docs         fs.FS
+	resources    *resource.FS
 
 	policy, ceiling        CapabilityPolicy
 	capabilities, selected CapabilityUpdate
 	catalogTools           []tool.Tool
+	catalogDeferredTools   []tool.Tool
+	deferredNames          map[string]bool
+	promptCatalog          *skill.Catalog
 	catalogSkills          []skill.Definition
 	catalogSubagents       []*preparedDefinition
 	catalogKey             string
@@ -133,11 +141,23 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 	if _, err := skill.NewCatalog(setup.Skills); err != nil {
 		return nil, err
 	}
-	registeredTools, err := tool.NewRegistry(setup.Tools)
+	registeredTools, err := tool.NewRegistry(append(slices.Clone(setup.Tools), setup.DeferredTools...))
 	if err != nil {
 		return nil, err
 	}
+	deferredNames := make(map[string]bool, len(setup.DeferredTools))
+	for _, t := range setup.DeferredTools {
+		deferredNames[t.Definition().Name] = true
+	}
 	toolNames := registeredTools.Names()
+	if len(deferredNames) > 0 {
+		for _, name := range []string{"search_tools", "load_tools"} {
+			if _, exists := registeredTools.Lookup(name); exists {
+				return nil, fmt.Errorf("%s is reserved for deferred discovery", name)
+			}
+			toolNames = append(toolNames, name)
+		}
+	}
 	if len(setup.Skills) > 0 {
 		toolNames = append(toolNames, "load_skill")
 	}
@@ -159,7 +179,8 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 	if err != nil {
 		return nil, err
 	}
-	allSkills := slices.Clone(setup.Skills)
+	snapshotCatalog, _ := skill.NewCatalog(setup.Skills)
+	allSkills := snapshotCatalog.Skills()
 	setup.Skills = nil
 	for _, v := range allSkills {
 		if selectedSkills[v.Name] {
@@ -170,11 +191,40 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 	if err != nil {
 		return nil, err
 	}
+	promptNames := setup.promptSkills
+	if promptNames == nil {
+		promptNames = make(map[string]bool)
+		for _, s := range setup.Skills {
+			if s.Instructions != "" {
+				promptNames[s.Name] = true
+			}
+		}
+	}
+	var advertised []skill.Definition
+	for _, s := range setup.Skills {
+		if promptNames[s.Name] {
+			advertised = append(advertised, s)
+		}
+	}
+	promptCatalog, _ := skill.NewCatalog(advertised)
 	var tools []tool.Tool
 	var allTools []tool.Tool
 	for _, name := range registeredTools.Names() {
 		t, _ := registeredTools.Lookup(name)
-		allTools = append(allTools, t)
+		if !deferredNames[name] {
+			allTools = append(allTools, t)
+		}
+		switch tool.Implementation(t).(type) {
+		case skill.Dispatcher, *skill.Dispatcher:
+			hasScripts := false
+			for _, s := range setup.Skills {
+				hasScripts = hasScripts || len(s.Scripts) > 0
+			}
+			if !hasScripts {
+				continue
+			}
+			t = skill.Dispatcher{Catalog: catalog}
+		}
 		if selectedTools[name] {
 			tools = append(tools, t)
 		}
@@ -191,6 +241,17 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 	}
 	if len(setup.Skills) > 0 && selectedTools["load_skill"] {
 		tools = append(tools, catalog.LoadTool())
+	}
+	for _, name := range []string{"search_tools", "load_tools"} {
+		if len(deferredNames) > 0 && selectedTools[name] {
+			accessible := false
+			for n := range deferredNames {
+				accessible = accessible || selectedTools[n]
+			}
+			if accessible {
+				tools = append(tools, discoveryTool{kind: name, agent: setup.discoveryAgent})
+			}
+		}
 	}
 	registry, err := tool.NewRegistry(tools)
 	if err != nil {
@@ -213,7 +274,7 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 		if err != nil {
 			return nil, err
 		}
-		staticPrompt, err = renderCapabilities(definitions, catalog)
+		staticPrompt, err = renderCapabilities(definitions, promptCatalog)
 		if err != nil {
 			return nil, err
 		}
@@ -225,7 +286,7 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 		}
 		prompt := staticPrompt
 		if dynamicDescriptions {
-			prompt, err = renderCapabilities(definitions, catalog)
+			prompt, err = renderCapabilities(definitions, promptCatalog)
 		}
 		if outputSchema != nil {
 			prompt += "\n<result-submission>\nText is commentary. To finish, call submit_result alone with the final result object. Do not combine it with other tool calls. Submission proposes completion; further work or feedback may require a fresh submission.\n</result-submission>"
@@ -233,9 +294,10 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 		return prompt, definitions, err
 	}
 	return &preparedDefinition{
-		clients: setup.Clients,
-		policy:  setup.Policy.clone(), ceiling: ceiling, capabilities: setup.Capabilities.clone(), selected: CapabilityUpdate{Tools: selectedTools, Skills: selectedSkills}, catalogTools: allTools, catalogSkills: allSkills,
-		catalogKey:          setup.CatalogKey,
+		clients: setup.Clients, docs: setup.Docs, promptSkills: promptNames,
+		policy: setup.Policy.clone(), ceiling: ceiling, capabilities: setup.Capabilities.clone(), selected: CapabilityUpdate{Tools: selectedTools, Skills: selectedSkills}, catalogTools: allTools, catalogSkills: allSkills,
+		catalogKey:           setup.CatalogKey,
+		catalogDeferredTools: snapshotToolList(registeredTools, deferredNames), deferredNames: deferredNames, promptCatalog: promptCatalog,
 		skills:              slices.Clone(setup.Skills),
 		name:                setup.Name,
 		description:         setup.Description,
@@ -255,6 +317,11 @@ func resolveParameters(parameters agentctx.AgentParameters) (agentctx.AgentParam
 	}
 	if cfg.Model == nil {
 		return cfg, fmt.Errorf("model is required")
+	}
+	if cfg.Images {
+		if capable, ok := cfg.Model.(model.ImageInput); ok && len(capable.ImageInputFormats()) == 0 {
+			return cfg, fmt.Errorf("model adapter does not support image input")
+		}
 	}
 	if cfg.MaxModelCalls == 0 {
 		cfg.MaxModelCalls = 32

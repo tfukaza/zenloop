@@ -54,7 +54,7 @@ does not establish the factual accuracy of generated values.
 
 ## Coding harness configuration
 
-Set `output_schema` in `.agent/config.yaml` for the root agent:
+Set `output_schema` in `.zenloop/config.yaml` for the root agent:
 
 ```yaml
 output_schema:

@@ -45,7 +45,7 @@ if err != nil {
 definition.Callbacks.ManageContext = manage // Nil when explicitly disabled.
 ```
 
-This reads the fixed `.agent/config.yaml` layout, applies `RootOverrides`, and
+This reads the fixed `.zenloop/config.yaml` layout, applies `RootOverrides`, and
 binds only an explicitly selected summary model. It does not discover subagents
 or skills and does not run inference. `codeyaml.LoadSession` and `codeyaml.NewSession`
 install the same policy automatically, including when the section is omitted.

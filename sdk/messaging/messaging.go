@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
 var (
@@ -195,6 +196,7 @@ type Limits struct {
 // Config is snapshotted at construction. Callback closures remain application-owned.
 // An unspecified DefaultUrgency selects Urgent. There are no live config setters.
 type Config struct {
+	Tracing        *tracing.Provider
 	Limits         Limits
 	DefaultUrgency Urgency
 	// DefaultChannelUrgency resolves Unspecified to Normal, unlike direct inboxes.

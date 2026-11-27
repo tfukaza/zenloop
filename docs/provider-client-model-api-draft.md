@@ -160,7 +160,7 @@ validation before network I/O.
 A possible alternative is a provider-specific selection constructor:
 
 ```go
-selection, err := client.Select(openai.ModelConfig{
+selection, err := client.SelectModel(openai.ModelConfig{
     Model: "review-model",
     ReasoningEffort: "high",
 })
@@ -191,7 +191,7 @@ Keep the client's concrete type when creating a selection, and store the actual
 client objects in the agent's allowed set rather than assigning string aliases:
 
 ```go
-initial, err := openaiClient.Select(openai.ModelConfig{
+initial, err := openaiClient.SelectModel(openai.ModelConfig{
     Model: "initial-model",
     ReasoningEffort: "high",
 })

@@ -314,17 +314,17 @@ func TestIdentityAllocationFailureDoesNotAdmitTask(t *testing.T) {
 			ctx := deliveryContext(t)
 			want := errors.New("identity authority unavailable")
 			broker := &failingIdentityBroker{Broker: lifecycleBroker(t), err: want}
-			failed := make(chan error, 1)
+			failed := make(chan string, 1)
 			var failures atomic.Int32
-			s := newDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-				if c.Event.Kind == sdk.SchedulingFailed {
+			s := newDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{}}, sdk.SessionConfig{Messaging: broker}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+				if c.Event.Kind == "scheduling_failed" {
 					failures.Add(1)
 					select {
-					case failed <- c.Event.Err:
+					case failed <- c.Event.Attributes["outcome"]:
 					default:
 					}
 				}
-			}}}}, sdk.SessionConfig{Messaging: broker})
+			}}))
 			broker.fail.Store(true)
 			for i := 0; ; i++ {
 				_, err := s.NewID(ctx, "probe")
@@ -350,8 +350,8 @@ func TestIdentityAllocationFailureDoesNotAdmitTask(t *testing.T) {
 				}
 				select {
 				case err := <-failed:
-					if !errors.Is(err, want) {
-						t.Fatalf("scheduling failure lost cause: %v", err)
+					if err != "error" {
+						t.Fatalf("scheduling failure outcome: %v", err)
 					}
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())

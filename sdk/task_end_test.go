@@ -98,15 +98,14 @@ func TestTaskEndContinuationIsOneRequestAndSnapshotsAreOwned(t *testing.T) {
 			}
 			return sdk.TaskEndDecision{}, nil
 		},
-		OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-			if c.Event.Kind == sdk.TaskStart {
-				starts++
-			}
-			if c.Event.Kind == sdk.TaskEnd {
-				ends++
-			}
-		}},
-	}})
+	}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "task_start" {
+			starts++
+		}
+		if c.Event.Kind == "task_end" {
+			ends++
+		}
+	}}))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	task, err := sdk.StartTaskForTest(s, "start")

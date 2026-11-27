@@ -58,8 +58,8 @@ func TestDerivedSchemaBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := r.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: "nulls", Arguments: json.RawMessage(`{}`)}))
-	if err != nil || string(data) != `{"slice":null,"map":null,"pointer":null}` {
-		t.Fatalf("%s %v", data, err)
+	if err != nil || string(data.Data) != `{"slice":null,"map":null,"pointer":null}` {
+		t.Fatalf("%v %v", data, err)
 	}
 }
 
@@ -97,7 +97,7 @@ func TestRegistryOwnsResultBytesAndRecoversPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 	original[0] = 'x'
-	if string(data) != `{"text":"original"}` {
+	if string(data.Data) != `{"text":"original"}` {
 		t.Fatal("returned data aliases implementation")
 	}
 	defined.Fn = func(tool.Context, json.RawMessage) (json.RawMessage, error) { panic("private panic payload") }
@@ -106,7 +106,7 @@ func TestRegistryOwnsResultBytesAndRecoversPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err = r.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: "owned", Arguments: json.RawMessage(`{}`)}))
-	if err == nil || err.Error() != "tool panic" || data != nil {
-		t.Fatalf("panic leaked: %s %v", data, err)
+	if err == nil || err.Error() != "tool panic" || data.Data != nil {
+		t.Fatalf("panic leaked: %v %v", data, err)
 	}
 }

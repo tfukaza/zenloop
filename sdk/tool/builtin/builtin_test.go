@@ -39,11 +39,11 @@ func TestFileTools(t *testing.T) {
 	}
 	got, err := r.Execute(ctx, args(map[string]string{"path": "hello.txt"}))
 	var read builtin.ReadFileOutput
-	if decodeErr := json.Unmarshal(got, &read); decodeErr != nil {
+	if decodeErr := json.Unmarshal(got.Data, &read); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
 	if err != nil || read.Text != "1: hello 🌎\n" || read.StartLine != 1 || read.EndLine != 1 {
-		t.Fatalf("%q, %v", got, err)
+		t.Fatalf("%v, %v", got, err)
 	}
 	if _, err := w.Execute(ctx, args(map[string]string{"path": "hello.txt", "content": ""})); err != nil {
 		t.Fatal(err)
@@ -67,8 +67,13 @@ func TestFileTools(t *testing.T) {
 	if data, err := os.ReadFile(outside); err != nil || string(data) != "changed" {
 		t.Fatalf("outside file changed: %q %v", data, err)
 	}
-	if _, err := r.Execute(ctx, args(map[string]string{"path": "."})); err == nil {
-		t.Fatal("directory accepted")
+	if raw, err := r.Execute(ctx, args(map[string]string{"path": "."})); err != nil {
+		t.Fatal(err)
+	} else {
+		var listing builtin.ReadFileOutput
+		if err := json.Unmarshal(raw.Data, &listing); err != nil || listing.Path != "." || listing.Text == "" {
+			t.Fatalf("directory listing: %v %v", raw, err)
+		}
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -102,15 +107,15 @@ func TestReadFileBoundsAndEncoding(t *testing.T) {
 			}
 			got, err := (builtin.ReadFile{MaxBytes: tc.limit}).Execute(toolContext(t, dir), json.RawMessage(`{"path":"input"}`))
 			if tc.errorText != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.errorText) || len(got) != 0 {
-					t.Fatalf("read: content=%q error=%v; want %q error and no content", got, err, tc.errorText)
+				if err == nil || !strings.Contains(err.Error(), tc.errorText) || len(got.Data) != 0 {
+					t.Fatalf("read: content=%v error=%v; want %v error and no content", got, err, tc.errorText)
 				}
 			} else {
 				var out builtin.ReadFileOutput
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := json.Unmarshal(got, &out); err != nil {
+				if err := json.Unmarshal(got.Data, &out); err != nil {
 					t.Fatal(err)
 				}
 				want := ""
@@ -118,7 +123,7 @@ func TestReadFileBoundsAndEncoding(t *testing.T) {
 					want = "1: " + tc.content + "\n"
 				}
 				if out.Text != want || out.Path != "input" {
-					t.Fatalf("read=%s, want text=%q", got, want)
+					t.Fatalf("read=%v, want text=%v", got, want)
 				}
 			}
 		})
@@ -140,7 +145,7 @@ func TestShellOutputAndFailure(t *testing.T) {
 		t.Fatal("exit failure not reported")
 	}
 	var out builtin.ShellOutput
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
+	if err := json.Unmarshal([]byte(text.Data), &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Stdout != "1234" || out.Stderr != "abcd" || out.ExitCode != 7 || !out.StdoutTruncated || !out.StderrTruncated {
@@ -150,7 +155,7 @@ func TestShellOutputAndFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
+	if err := json.Unmarshal([]byte(text.Data), &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Stdout) != 4 || !out.StdoutTruncated {
@@ -174,7 +179,7 @@ func TestShellOutputAndFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
+	if err := json.Unmarshal([]byte(text.Data), &out); err != nil {
 		t.Fatal(err)
 	}
 	actual, err := filepath.EvalSymlinks(dir)

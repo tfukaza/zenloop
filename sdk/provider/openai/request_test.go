@@ -308,7 +308,7 @@ func TestOpenAIEnvironmentConnectionDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := client.BindModel(openai.ModelConfig{Model: "fake"})
+		m, err := client.SelectModel(openai.ModelConfig{Model: "fake"})
 		if err != nil {
 			t.Fatal(err)
 		}

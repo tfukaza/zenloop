@@ -4,6 +4,7 @@ package embedded
 
 import (
 	"context"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 
 	"fmt"
 	"strings"
@@ -90,6 +91,7 @@ func (b *broker) begin(ctx context.Context) (context.Context, func(), error) {
 }
 
 func (b *broker) emit(ctx context.Context, e messaging.Event) {
+	b.cfg.Tracing.Emit(ctx, tracing.Event{Kind: "messaging." + string(e.Kind), Attributes: map[string]string{"operation": string(e.Operation), "agent_id": e.AgentID, "recipient_id": e.RecipientID, "queue": string(e.Queue)}, Measurements: map[string]float64{"count": float64(e.Count), "bytes": float64(e.Bytes)}})
 	if fn := b.cfg.Callbacks.OnEvent; fn != nil {
 		fn(messaging.EventContext{Context: ctx, Event: e})
 	}

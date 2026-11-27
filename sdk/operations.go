@@ -21,6 +21,8 @@ type BackgroundCompletion struct {
 // default to urgent. Urgent updates apply between complete turns. Completions
 // always remain normal and wait for a completion boundary.
 type Operation struct {
+	reload     *reloadRequest
+	Input      *UserMessage
 	Message    *string
 	Update     *AgentUpdate
 	Completion *BackgroundCompletion
@@ -113,6 +115,12 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 		return nil, err
 	}
 	n := 0
+	if op.reload != nil {
+		n++
+	}
+	if op.Input != nil {
+		n++
+	}
 	if op.Message != nil {
 		n++
 	}
@@ -125,17 +133,29 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if n != 1 || op.Urgency > messaging.Normal {
 		return nil, &ConfigError{errors.New("exactly one operation payload and a valid urgency are required")}
 	}
-	if op.NotifyOnError && op.Update == nil {
+	if op.NotifyOnError && op.Update == nil && op.reload == nil {
 		return nil, &ConfigError{errors.New("NotifyOnError requires an update")}
 	}
 	bytes := 0
+	if op.Input != nil {
+		v, n, err := op.Input.freeze()
+		if err != nil {
+			return nil, &ConfigError{Err: err}
+		}
+		op.Input = &v
+		bytes = n
+	}
 	if op.Message != nil {
 		v := *op.Message
 		op.Message = &v
 		bytes = len(v)
 	}
 	if op.Update != nil {
-		v, err := snapshotUpdate(ctx, *op.Update, a.Parameters())
+		patch := *op.Update
+		if err := a.enrichSubagentPatch(ctx, &patch); err != nil {
+			return nil, &ConfigError{Err: err}
+		}
+		v, err := snapshotUpdate(ctx, patch, a.Parameters())
 		if err != nil {
 			return nil, &ConfigError{err}
 		}
@@ -166,10 +186,10 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if a.failed {
 		return nil, ErrAgentFailed
 	}
-	if a.parentID != "" && !a.started && op.Update == nil {
+	if a.parentID != "" && !a.started && op.Update == nil && op.reload == nil {
 		return nil, ErrNotStarted
 	}
-	if a.suppressResume && op.Update == nil {
+	if a.suppressResume && op.Update == nil && op.reload == nil {
 		return nil, ErrAgentStopped
 	}
 	if err := ctx.Err(); err != nil {
@@ -240,9 +260,30 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 	for i, p := range batch {
 		op := p.operation
 		var err error
+		if op.reload != nil {
+			patch, reloadErr := a.reloadPatch(ctx, *op.reload)
+			if reloadErr != nil {
+				p.handle.finish(nil, reloadErr)
+				if op.NotifyOnError {
+					a.mu.Lock()
+					a.updateNotices = append(a.updateNotices, updateErrorNotice(reloadErr))
+					a.mu.Unlock()
+					applied = true
+				}
+				continue
+			}
+			op.Update = &patch
+		}
 		if op.Update != nil {
 			before := a.configuration()
 			next, validationErr := prepareUpdate(ctx, before, *op.Update)
+			if validationErr == nil {
+				if op.Update.Skills != nil || op.Update.Policy != nil || len(op.Update.Capabilities.Skills) > 0 || op.Update.Docs != nil {
+					next.resources, validationErr = a.refreshResources(ctx, next, before.resources, op.Update.Skills != nil || op.Update.Policy != nil || len(op.Update.Capabilities.Skills) > 0, op.Update.Docs != nil)
+				} else if next != before {
+					next.resources = before.resources
+				}
+			}
 			if validationErr != nil {
 				p.handle.finish(nil, &ConfigError{validationErr})
 				if op.NotifyOnError {
@@ -264,6 +305,7 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 			}
 			if err == nil {
 				a.mu.Lock()
+				a.reconcileDeferredLocked(next)
 				a.preparedDefinition = next
 				if catalogChange {
 					a.updateNotices = append(a.updateNotices, notice)
@@ -272,14 +314,18 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 			}
 		} else {
 			text := ""
-			if op.Message != nil {
+			var content []model.ContentPart
+			if op.Input != nil {
+				text = op.Input.Text
+				content = op.Input.Content
+			} else if op.Message != nil {
 				text = *op.Message
 			} else {
 				text = fmt.Sprintf("[Background %s %s completed]\n%s", op.Completion.Kind, op.Completion.ID, op.Completion.Text)
 			}
 			err = ctx.Err()
 			if err == nil {
-				err = a.appendMessage(model.NewMessage(model.MessageInput{Role: model.User, Text: text}))
+				err = a.appendMessage(model.NewMessage(model.MessageInput{Role: model.User, Text: text, Content: content}))
 			}
 		}
 		p.handle.finish(task, err)
@@ -335,7 +381,7 @@ scan:
 			if p.operation.Urgency != urgency {
 				continue
 			}
-			if p.operation.Update == nil || len(batch) == a.session.limits.BatchSize {
+			if p.operation.Update == nil && p.operation.reload == nil || len(batch) == a.session.limits.BatchSize {
 				break scan
 			}
 			batch = append(batch, p)
@@ -361,7 +407,7 @@ func (a *Session) configurationFirstLocked() bool {
 	for _, urgency := range []messaging.Urgency{messaging.Urgent, messaging.Normal} {
 		for _, p := range a.pending {
 			if p.operation.Urgency == urgency {
-				return p.operation.Update != nil
+				return p.operation.Update != nil || p.operation.reload != nil
 			}
 		}
 	}
@@ -372,6 +418,7 @@ func (a *Session) configurationFirstLocked() bool {
 type QueuedMessage struct {
 	ID      OperationID
 	Text    string
+	Content []model.ContentPart
 	Urgency messaging.Urgency
 }
 
@@ -382,6 +429,9 @@ func (a *Session) QueuedMessages() []QueuedMessage {
 	var out []QueuedMessage
 	for _, urgency := range []messaging.Urgency{messaging.Urgent, messaging.Normal} {
 		for _, p := range a.pending {
+			if p.operation.Input != nil && p.operation.Urgency == urgency {
+				out = append(out, QueuedMessage{ID: p.handle.ID(), Text: p.operation.Input.Text, Content: append([]model.ContentPart{}, p.operation.Input.Content...), Urgency: urgency})
+			}
 			if p.operation.Message != nil && p.operation.Urgency == urgency {
 				out = append(out, QueuedMessage{ID: p.handle.ID(), Text: *p.operation.Message, Urgency: urgency})
 			}

@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/resource"
+
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -24,8 +28,6 @@ const (
 	SearchDescription = "Search host text files with Go regular expressions, or literal=true. mode is content (default: matching lines), files (paths with matches), or count (matching lines per file, not occurrences). path defaults to the session working directory; absolute paths, parent paths, and explicit file symlinks are allowed. glob filters names relative to the selected directory. Hidden and ignored files and .git metadata are included. Symlinks are followed, ancestor directory cycles are skipped. Special files, binary/invalid UTF-8 and oversized files are skipped. Results use deterministic directory order. Host caps bound entries, serialized bytes and input file size. Filesystem errors preserve earlier results with truncated=true. Continue with cursor=next_cursor and the same query arguments; pages are exact on unchanged files and best effort after changes."
 )
 
-// zenloop:input-schema schemas/search.input.json
-// zenloop:output-schema schemas/search.output.json
 type Search struct {
 	MaxResults, MaxOutputBytes int
 	MaxFileBytes               int64
@@ -117,6 +119,10 @@ func (g Search) Run(c tool.Context, args SearchInput) (*SearchOutput, error) {
 		scope = "."
 	}
 	host, err := c.Files.Resolve(scope)
+	if resource.IsURI(scope) {
+		host = scope
+		err = nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +142,7 @@ func (g Search) Run(c tool.Context, args SearchInput) (*SearchOutput, error) {
 		Literal, IgnoreCase                    bool
 		Limit, HostResults, OutputBytes        int
 		FileBytes                              int64
-	}{args.Pattern, args.Mode, scope, host, c.Files.WorkingDir(), normalizedGlob, args.Literal, args.IgnoreCase, limit, hostResults, maxOutput, maxFile})
+	}{args.Pattern, args.Mode, scope, host, c.Files.WorkingDir() + resourceVersion(c), normalizedGlob, args.Literal, args.IgnoreCase, limit, hostResults, maxOutput, maxFile})
 	if err != nil {
 		return nil, err
 	}
@@ -167,11 +173,20 @@ func (g Search) Run(c tool.Context, args SearchInput) (*SearchOutput, error) {
 		if filter != nil && !filter.matches(filepath.ToSlash(filterName)) {
 			return nil
 		}
-		file, err := c.Files.OpenRead(name)
+		var file fs.File
+		var err error
+		if resource.IsURI(name) {
+			file, err = c.Resources.Open(name)
+		} else {
+			file, err = c.Files.OpenRead(name)
+		}
 		if err != nil {
 			return err
 		}
 		display := filepath.ToSlash(searchPath(scope, relative))
+		if resource.IsURI(name) {
+			display = name
+		}
 		nextBudget := budget
 		var matches []SearchMatch
 		nextPositions := positions
@@ -249,7 +264,7 @@ func (g Search) Run(c tool.Context, args SearchInput) (*SearchOutput, error) {
 		}
 		return nil
 	}
-	err = walkHostSearchAfter(c.Context, host, after, args.Mode == "content", visit)
+	err = walkResourceOrHost(c, host, after, args.Mode == "content", visit)
 	if errors.Is(err, errSearchComplete) {
 		err = nil
 	}
@@ -436,4 +451,47 @@ func walkHostSearchAfter(ctx context.Context, scope string, after *searchPositio
 		return ctx.Err()
 	}
 	return walk(scope, "")
+}
+
+func walkResourceOrHost(c tool.Context, scope string, after *searchPosition, includeCurrent bool, visit func(string, string) error) error {
+	if !resource.IsURI(scope) {
+		return walkHostSearchAfter(c, scope, after, includeCurrent, visit)
+	}
+	if c.Resources == nil {
+		return fmt.Errorf("resource catalog unavailable")
+	}
+	info, err := c.Resources.Stat(scope)
+	var names []string
+	if err == nil && !info.IsDir() {
+		names = []string{scope}
+	} else {
+		names, err = c.Resources.Paths(scope, false)
+	}
+	if err != nil {
+		return err
+	}
+	sort.Slice(names, func(i, j int) bool { return compareSearchPaths(names[i], names[j]) < 0 })
+	prefix := scope
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	for _, name := range names {
+		if err := c.Err(); err != nil {
+			return err
+		}
+		relative := strings.TrimPrefix(name, prefix)
+		if name == scope {
+			relative = filepath.Base(scope)
+		}
+		if after != nil {
+			order := compareSearchPaths(relative, after.Path)
+			if order < 0 || order == 0 && !includeCurrent {
+				continue
+			}
+		}
+		if err := visit(name, relative); err != nil {
+			return err
+		}
+	}
+	return nil
 }

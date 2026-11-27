@@ -8,7 +8,7 @@ configuration while a session is running.
 The product packages are:
 
 - **`sdk/`** — the agent runtime, providers, tools, skills, workspace, and messaging interfaces.
-- **`code/`** — the coding harness, automatic `.agent/` discovery, and `code/cli`.
+- **`code/`** — the coding harness, automatic `.zenloop/` discovery, and `code/cli`.
 - **`ui/`** — the optional SolidJS browser workspace and `ui/cli` (`zlc-ui`); see [UI setup](ui/README.md).
 - **`garden/`** — **Zenloop Garden**, the optional local messaging service in its own Go module, with `garden/cli`.
 
@@ -29,7 +29,7 @@ bin/zlc --client anthropic --model "$ZENLOOP_MODEL" \
 For stable macOS keychain authorization across rebuilds, follow the
 [signed build setup](docs/credentials.md#macos-application-identity-and-updates).
 Environment credentials are the default, with no keychain fallback. Optional
-keychains or external LLM gateways are explicit sources, configured in `.agent/config.yaml`; see
+keychains or external LLM gateways are explicit sources, configured in `.zenloop/config.yaml`; see
 [credential setup](docs/credentials.md). Provider model IDs are explicit. Provider tags optionally limit CLI dependencies;
 the SDK selects adapters through ordinary Go imports.
 Prompt caching is [enabled by default for all providers](docs/prompt-caching.md).
@@ -54,3 +54,5 @@ and the benchmark submodule.
 
 Configuration is available through typed Go APIs and an optional `code/yaml` loader.
 See [configuration APIs](docs/configuration.md) for startup, live updates, and capability policies.
+
+Optional MCP connections and shared deferred tools: [MCP guide](docs/mcp.md).

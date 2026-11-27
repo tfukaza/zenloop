@@ -13,8 +13,9 @@ Configure reusable named provider clients, custom credentials, gateways, and run
 ## Advanced provider authentication
 
 Provider clients own transport and authentication. Models own generation settings.
-Register a client once and select many models through its name. Client construction,
-model binding, and selection validate configuration without reading secrets or
+Select one model directly from a client for the common case, or reuse that client
+for several models. Named registries support multiple connections. Construction
+and model selection validate configuration without reading secrets or
 making network requests. Clients support concurrent use and remain application-owned.
 
 ## Environment credentials
@@ -119,35 +120,114 @@ use account `proxy`, under service `com.zenloop.api-keys`. Existing entries need
 no migration. This source may require OS setup and is unsuitable as an implicit
 fallback for automated workflows.
 
-## Reuse and runtime selection
+## Multiple models from one provider
+
+One client can select several models. An agent uses one selected model per model
+call. The first-agent tutorial needs only one client and one model; no registry
+is required for either fixed selection or reuse of one client.
 
 ```go
+client, err := openai.NewClient(openai.ClientConfig{})
+if err != nil { return err }
+initial, err := client.SelectModel(openai.ModelConfig{Model: initialModelID})
+if err != nil { return err }
+next, err := client.SelectModel(openai.ModelConfig{Model: nextModelID})
+if err != nil { return err }
+root := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: initial}}
+```
+
+After constructing a session, change its baseline model and wait for the operation:
+
+```go
+operation, err := session.Update(ctx, sdk.AgentUpdate{
+    Parameters: sdk.AgentParametersUpdate{Model: &next},
+})
+if err != nil { return err }
+if _, err := operation.Wait(ctx); err != nil { return err }
+```
+
+Updates apply at safe turn boundaries. Existing in-flight calls keep their model.
+The [complete single-provider example](https://github.com/tfukaza/zenloop/blob/main/examples/docs/models/main.go) executes
+two independent tasks with different models from one OpenAI client:
+
+```sh
+export OPENAI_API_KEY=...
+export ZENLOOP_MODEL=your-first-openai-model
+export ZENLOOP_NEXT_MODEL=your-second-openai-model
+go run ./examples/docs/models
+```
+
+## Multiple models from multiple providers
+
+Create one client per connection and register them under application-chosen names:
+
+```go
+openaiClient, err := openai.NewClient(openai.ClientConfig{})
+if err != nil { return err }
+routerClient, err := openrouter.NewClient(openrouter.ClientConfig{})
+if err != nil { return err }
 clients, err := model.NewClientSet(map[string]model.Client{
-    "company": client,
+    "direct": openaiClient,
+    "router": routerClient,
 })
-if err != nil {
-    return err
-}
-initial, err := clients.Select("company", anthropic.ModelConfig{
-    Model: "your-model-id",
-    Effort: "high",
-})
-if err != nil {
-    return err
-}
+if err != nil { return err }
+initial, err := clients.SelectModel("direct", openai.ModelConfig{Model: openaiModelID})
+if err != nil { return err }
 root := &sdk.Agent{
-    Name: "assistant",
     Clients: clients,
     Parameters: agentctx.AgentParameters{Model: initial},
 }
 ```
 
-Use `session.Clients().Select(name, typedConfig)` to select another registered
-connection or model. Pass the result in
-`session.Update(ctx, sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{Model: &next}})`
-and wait on the returned operation. Existing in-flight calls keep their model;
-updates apply at safe turn boundaries. Inside `Configure`, use `c.Clients()` and
-return a model override for just that turn. The persistent baseline stays intact.
+Select another model through the running session's registry, then apply the same
+`Session.Update` shown above:
+
+```go
+next, err := session.Clients().SelectModel("router", openrouter.ModelConfig{
+    Model: openrouterModelID,
+})
+if err != nil { return err }
+```
+
+The [complete multiple-provider example](https://github.com/tfukaza/zenloop/blob/main/examples/docs/providers/main.go)
+uses OpenAI followed by OpenRouter:
+
+```sh
+export OPENAI_API_KEY=...
+export OPENROUTER_API_KEY=...
+export ZENLOOP_MODEL=your-openai-model
+export ZENLOOP_NEXT_MODEL=your-openrouter-model
+go run ./examples/docs/providers
+```
+
+Both runnable examples explicitly clear the working context between independent
+tasks with `session.EditContext` and `c.Editor.Select()`. This avoids carrying
+opaque reasoning into an incompatible model. For a continuing conversation,
+portable history follows the existing replay rules; incompatible reasoning returns
+an error. Use an explicitly requested [context reset](/docs/sdk/context/) when needed.
+Model selection never silently discards retained reasoning.
+
+## Per-turn model selection
+
+A `Configure` callback can return a model override for one turn. This leaves the
+persistent baseline unchanged. Capture a reusable client for single-provider
+selection, or use the invoking agent's registry for named connections:
+
+```go
+root.Callbacks.Configure = func(c sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
+    next, err := c.Clients().SelectModel("router", openrouter.ModelConfig{
+        Model: openrouterModelID,
+    })
+    if err != nil { return sdk.AgentUpdate{}, err }
+    return sdk.AgentUpdate{
+        Parameters: sdk.AgentParametersUpdate{Model: &next},
+    }, nil
+}
+```
+
+Install callbacks on the recipe before constructing the session. Applications
+own selection policy; this callback example always chooses the named model.
+History portability still applies to per-turn overrides.
 
 Names are exact and case-sensitive. Go checks configuration fields; client/name
 lookup and concrete provider/config pairing are checked before network access.
@@ -158,8 +238,8 @@ remain usable without a registry.
 
 Client registries and callbacks are routing APIs, not security boundaries. Code
 with the application's permissions can access its environment or call its secret
-retriever. See the separate [isolation architecture](https://github.com/tfukaza/zenloop/blob/main/docs/isolation-architecture.md)
-for proposed deployment boundaries.
+retriever. See [container deployment and tool isolation](/docs/advanced/tool-workers/)
+for the three execution tiers, a working Compose deployment, and OpenShell placement.
 
 
 ## API reference
@@ -170,4 +250,6 @@ for proposed deployment boundaries.
 ## Continue reading
 
 - [Deterministic agent teams](/docs/advanced/orchestration/)
+- [Tracing and telemetry](/docs/advanced/tracing/)
+- [Container deployment and tool isolation](/docs/advanced/tool-workers/)
 

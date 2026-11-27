@@ -122,7 +122,7 @@ class Deployment:
             for name, value in zip(('anthropic-key', 'github-token'), secrets):
                 (self.staging / name).write_text(value)
             demo.write_json(self.staging / 'gateway.json', gateway_config(github_repository, fixture))
-            config_path = self.output / 'workspace/.agent/config.yaml'
+            config_path = self.output / 'workspace/.zenloop/config.yaml'
             config = json.loads(config_path.read_text())
             config['session']['clients'] = {'anthropic': {'provider': 'anthropic', 'connection': {'gateway': {'credential': {'source': 'env', 'variable': 'ZENLOOP_PROXY_TOKEN'}, 'url': 'https://agentgateway:8443/anthropic'}}}}
             demo.write_json(config_path, config)

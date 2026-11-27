@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"reflect"
 	"strings"
 	"sync"
@@ -21,9 +22,12 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
-func newDeliverySession(t *testing.T, root *sdk.Agent, cfg sdk.SessionConfig) *sdk.Session {
+func newDeliverySession(t *testing.T, root *sdk.Agent, cfg sdk.SessionConfig, providers ...*tracing.Provider) *sdk.Session {
 	t.Helper()
 	cfg.WorkingDir = t.TempDir()
+	if len(providers) > 0 {
+		cfg.Tracing = providers[0]
+	}
 	if root == nil {
 		root = &sdk.Agent{}
 	}

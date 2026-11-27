@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"sync"
 	"time"
 
@@ -42,7 +43,7 @@ type ToolRun struct {
 	info   work.Info
 	done   chan struct{}
 	cancel context.CancelFunc
-	data   json.RawMessage
+	data   tool.Result
 	err    error
 }
 
@@ -56,18 +57,18 @@ func (r *ToolRun) Snapshot() work.Info { r.mu.Lock(); defer r.mu.Unlock(); retur
 
 func (r *ToolRun) Status() work.Status { return r.Snapshot().Status }
 
-func (r *ToolRun) Wait(ctx context.Context) (json.RawMessage, error) {
+func (r *ToolRun) Wait(ctx context.Context) (tool.Result, error) {
 	if ctx == nil {
-		return nil, errNilContext
+		return tool.Result{}, errNilContext
 	}
 	select {
 	case <-r.done:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return tool.Result{}, ctx.Err()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append(json.RawMessage(nil), r.data...), r.err
+	return r.data.Clone(), r.err
 }
 
 // Background returns owned snapshots of work directly invoked by this agent.
@@ -151,7 +152,12 @@ func (s *sessionRuntime) SetWorkLimits(l WorkLimits) error {
 
 // StartTool admits a registered background-capable tool with business arguments.
 // It does not append a model tool call; completion is delivered to this agent.
-func (a *Session) StartTool(name string, args json.RawMessage) (*ToolRun, error) {
+func (a *Session) StartTool(name string, args json.RawMessage) (run *ToolRun, err error) {
+	defer func() {
+		if err != nil {
+			a.emitWorkEvent(a.ctx, "", diagnosticEvent{Kind: tracing.EventToolRejected, Stage: "host", ToolName: name, Err: err})
+		}
+	}()
 	if err := a.checkDeleted(); err != nil {
 		return nil, err
 	}
@@ -238,10 +244,17 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 	go func() {
 		defer s.workers.Done()
 		defer a.workers.Done()
+		if task != nil {
+			<-task.traceReady
+			task.mu.Lock()
+			identity := task.traceIdentity
+			task.mu.Unlock()
+			ctx = tracing.WithContext(ctx, identity)
+		}
 		started := time.Now()
-		a.emitWorkEvent(ctx, d, origin, Event{Kind: WorkStart, WorkID: r.ID(), ToolName: call.Name(), CallID: call.ID()})
+		a.emitWorkEvent(ctx, origin, diagnosticEvent{Kind: tracing.EventWorkStart, WorkID: r.ID(), ToolName: call.Name(), CallID: call.ID()})
 		text, err, canceled := a.executeTool(ctx, d, origin, r.ID(), call, p.Tool, args)
-		a.emitWorkEvent(ctx, d, origin, Event{Kind: WorkEnd, WorkID: r.ID(), ToolName: call.Name(), CallID: call.ID(), Duration: time.Since(started), Err: err})
+		a.emitWorkEvent(ctx, origin, diagnosticEvent{Kind: tracing.EventWorkEnd, WorkID: r.ID(), ToolName: call.Name(), CallID: call.ID(), Duration: time.Since(started), Err: err})
 		cancel()
 		status := work.Completed
 		if err != nil {
@@ -269,7 +282,7 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 	return r, nil
 }
 
-func executeTool(ctx context.Context, t tool.Tool, c tool.Context, args json.RawMessage) (text json.RawMessage, err error) {
+func executeTool(ctx context.Context, t tool.Tool, c tool.Context, args json.RawMessage) (text tool.Result, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("tool panic")

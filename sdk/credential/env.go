@@ -107,6 +107,10 @@ func EnvironmentVariables(provider string) []string {
 		return []string{"ANTHROPIC_API_KEY"}
 	case "google":
 		return []string{"GOOGLE_API_KEY", "GEMINI_API_KEY"}
+	case "openrouter":
+		return []string{"OPENROUTER_API_KEY"}
+	case "typesafe":
+		return []string{"TYPESAFE_API_KEY"}
 	case "inception":
 		return []string{"INCEPTION_API_KEY"}
 	default:

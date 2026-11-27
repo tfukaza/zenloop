@@ -68,8 +68,8 @@ func TestRebindPreservesSchemaAndCustomPreparation(t *testing.T) {
 		t.Fatalf("prepared=%+v err=%v", prepared, err)
 	}
 	data, err := registry.Invoke(tool.Context{Context: t.Context()}, call)
-	if err != nil || string(data) != `{"text":"bound"}` {
-		t.Fatalf("data=%s err=%v", data, err)
+	if err != nil || string(data.Data) != `{"text":"bound"}` {
+		t.Fatalf("data=%v err=%v", data, err)
 	}
 	if err = registry.ValidateCall(model.NewToolCall(model.ToolCallInput{Name: "check", Arguments: json.RawMessage(`{"value":"wrong"}`)})); err == nil {
 		t.Fatal("original input schema lost")
@@ -87,8 +87,8 @@ func TestRebindPreservesSchemaAndCustomPreparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data, err = bound.Execute(tool.Context{Context: t.Context()}, json.RawMessage(`{}`)); err == nil || data != nil {
-		t.Fatalf("original output schema lost: %s %v", data, err)
+	if data, err := bound.Execute(tool.Context{Context: t.Context()}, json.RawMessage(`{}`)); err == nil || data.Data != nil {
+		t.Fatalf("original output schema lost: %v %v", data, err)
 	}
 }
 
@@ -125,8 +125,8 @@ func TestReboundExecutionPolicyCanBeReplaced(t *testing.T) {
 			args = json.RawMessage(`{"value":1,"background":false}`)
 		}
 		data, err := registry.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: "check", Arguments: args}))
-		if err != nil || string(data) != `{"text":"replacement"}` {
-			t.Fatalf("data=%s err=%v", data, err)
+		if err != nil || string(data.Data) != `{"text":"replacement"}` {
+			t.Fatalf("data=%v err=%v", data, err)
 		}
 	}
 }

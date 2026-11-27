@@ -39,7 +39,7 @@ func exchangeFixtureWithIDs(t *testing.T, e *Executor, ids wordid.Allocator) (*w
 	go func() {
 		data, err := e.exchange(ctx, tool.Context{Context: ctx, CallID: "outer-calm-blue-otter-1", IDs: ids}, incoming, &wire.Writer{W: outgoing})
 		_ = outgoing.Close()
-		done <- exchangeResult{data, err}
+		done <- exchangeResult{data.Data, err}
 	}()
 	t.Cleanup(func() { cancel(); _ = incoming.Close(); _ = send.Close(); _ = outgoing.Close(); _ = receive.Close() })
 	return &wire.Writer{W: send}, receive, done
@@ -78,7 +78,7 @@ func TestTransportRejectsMalformedAndReplayedCalls(t *testing.T) {
 			}
 			result := receiveResult(t, done)
 			if result.err == nil || result.data != nil {
-				t.Fatalf("malformed request passed: %s %v", result.data, result.err)
+				t.Fatalf("malformed request passed: %v %v", result.data, result.err)
 			}
 			<-drained
 		})
@@ -131,7 +131,7 @@ func TestTransportBoundsQueueAndRevokesCallsOnExit(t *testing.T) {
 	}
 	result := receiveResult(t, done)
 	if result.err != nil || active.Load() != 0 {
-		t.Fatalf("exit did not join calls: %s %v active=%d", result.data, result.err, active.Load())
+		t.Fatalf("exit did not join calls: %v %v active=%d", result.data, result.err, active.Load())
 	}
 	// A new invocation can use the permit after cancellation of queued and active work.
 	if calls.Load() != 1 {

@@ -51,11 +51,11 @@ func TestActualWorkerSessionIsolation(t *testing.T) {
 	}))
 	defer fixture.Close()
 	projectDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(projectDir, ".agent"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(projectDir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	config := fmt.Sprintf("session:\n  clients:\n    anthropic:\n      provider: anthropic\n      connection:\n        gateway: {url: %q, credential: {source: none}}\ndefaults:\n  model: {client: anthropic, id: fixture}\n  tools: []\n  skills: []\n  compaction: {enabled: false}\n", fixture.URL)
-	if err := os.WriteFile(filepath.Join(projectDir, ".agent/config.yaml"), []byte(config), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, ".zenloop/config.yaml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	server, err := New(ctx, Config{Binary: binary, RegistryPath: filepath.Join(t.TempDir(), "projects.json"), Host: "ui.test"})

@@ -12,7 +12,7 @@ func bindGoogleModel(connection google.ClientConfig, config google.ModelConfig) 
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(config)
+	m, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +23,7 @@ func bindInceptionModel(connection inception.ClientConfig, config inception.Mode
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(config)
+	m, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func bindOpenAIModel(connection openai.ClientConfig, config openai.ModelConfig) 
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(config)
+	m, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +45,7 @@ func bindAnthropicModel(connection anthropic.ClientConfig, config anthropic.Mode
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(config)
+	m, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}

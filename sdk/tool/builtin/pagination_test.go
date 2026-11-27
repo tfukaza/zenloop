@@ -35,10 +35,10 @@ func readPage(t *testing.T, impl builtin.ReadFile, c tool.Context, input map[str
 	t.Helper()
 	data, err := impl.Execute(c, args(input))
 	if err != nil {
-		t.Fatalf("read page: data=%s err=%v", data, err)
+		t.Fatalf("read page: data=%v err=%v", data, err)
 	}
 	var out builtin.ReadFileOutput
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	return out
@@ -110,7 +110,7 @@ func TestReadCursorOverflowResumesAtBeginningOfLine(t *testing.T) {
 		t.Fatalf("overflow lost prior valid page: %+v", first)
 	}
 	if data, err := impl.Execute(c, args(map[string]any{"path": "file", "cursor": *first.NextCursor})); err == nil {
-		t.Fatalf("continuation skipped the unreturnable line: %s", data)
+		t.Fatalf("continuation skipped the unreturnable line: %v", data)
 	}
 }
 
@@ -192,23 +192,23 @@ func TestSearchCursorPagesPreserveModeAndDFSOrder(t *testing.T) {
 					t.Fatal(err)
 				}
 				var out builtin.SearchOutput
-				if err := json.Unmarshal(data, &out); err != nil {
+				if err := json.Unmarshal(data.Data, &out); err != nil {
 					t.Fatal(err)
 				}
 				if len(out.Matches)+len(out.Paths)+len(out.Counts) != 1 {
-					t.Fatalf("unexpected page entries: %s", data)
+					t.Fatalf("unexpected page entries: %v", data)
 				}
 				matches = append(matches, out.Matches...)
 				paths = append(paths, out.Paths...)
 				counts = append(counts, out.Counts...)
 				if out.NextCursor == nil {
 					if out.Truncated {
-						t.Fatalf("exact EOF marked truncated: %s", data)
+						t.Fatalf("exact EOF marked truncated: %v", data)
 					}
 					break
 				}
 				if !out.Truncated || cursor == *out.NextCursor {
-					t.Fatalf("invalid continuation: %s", data)
+					t.Fatalf("invalid continuation: %v", data)
 				}
 				cursor = *out.NextCursor
 			}
@@ -242,11 +242,11 @@ func TestSearchCursorOnlyFollowsValidatedFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 				var out builtin.SearchOutput
-				if err := json.Unmarshal(data, &out); err != nil {
+				if err := json.Unmarshal(data.Data, &out); err != nil {
 					t.Fatal(err)
 				}
 				if out.NextCursor != nil || out.Truncated || out.SkippedBinary != 1 {
-					t.Fatalf("invalid lookahead produced continuation: %s", data)
+					t.Fatalf("invalid lookahead produced continuation: %v", data)
 				}
 			})
 		}
@@ -262,16 +262,16 @@ func TestSearchCursorBindingDefaultsAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	var first builtin.SearchOutput
-	if err := json.Unmarshal(data, &first); err != nil || first.NextCursor == nil {
-		t.Fatalf("first page: %s %v", data, err)
+	if err := json.Unmarshal(data.Data, &first); err != nil || first.NextCursor == nil {
+		t.Fatalf("first page: %v %v", data, err)
 	}
 	base := map[string]any{"pattern": "hit", "mode": "content", "path": ".", "limit": 1, "cursor": *first.NextCursor}
 	second, err := impl.Execute(toolContext(t, dir), args(base))
 	if err != nil {
 		t.Fatalf("equivalent explicit defaults or new filesystem rejected: %v", err)
 	}
-	if replay, err := impl.Execute(c, args(base)); err != nil || string(replay) != string(second) {
-		t.Fatalf("cursor did not replay same page: %s %v", replay, err)
+	if replay, err := impl.Execute(c, args(base)); err != nil || string(replay.Data) != string(second.Data) {
+		t.Fatalf("cursor did not replay same page: %v %v", replay, err)
 	}
 	for key, value := range map[string]any{"pattern": "other", "mode": "files", "path": "a", "glob": "*", "literal": true, "ignore_case": true} {
 		changed := map[string]any{}
@@ -309,11 +309,11 @@ func TestGlobCursorPagesAndByteLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(data) > 1000 {
-			t.Fatalf("glob exceeded serialized budget: %d", len(data))
+		if len(data.Data) > 1000 {
+			t.Fatalf("glob exceeded serialized budget: %d", len(data.Data))
 		}
 		var out builtin.GlobOutput
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		paths = append(paths, out.Paths...)
@@ -324,7 +324,7 @@ func TestGlobCursorPagesAndByteLimits(t *testing.T) {
 			break
 		}
 		if !out.Truncated || len(out.Paths) != 1 {
-			t.Fatalf("glob made no progress: %s", data)
+			t.Fatalf("glob made no progress: %v", data)
 		}
 		input["cursor"] = *out.NextCursor
 	}
@@ -349,15 +349,15 @@ func TestSearchCursorBytePagesPreserveEscapedText(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(data) > 700 {
-			t.Fatalf("serialized output exceeds byte cap: %d", len(data))
+		if len(data.Data) > 700 {
+			t.Fatalf("serialized output exceeds byte cap: %d", len(data.Data))
 		}
 		var out builtin.SearchOutput
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if len(out.Matches) == 0 {
-			t.Fatalf("empty continuation page: %s", data)
+			t.Fatalf("empty continuation page: %v", data)
 		}
 		got = append(got, out.Matches...)
 		if out.NextCursor == nil {
@@ -398,15 +398,15 @@ func TestGlobCursorBytePagesPreserveUnicodePaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(data) > 700 {
-			t.Fatalf("serialized glob exceeds byte cap: %d", len(data))
+		if len(data.Data) > 700 {
+			t.Fatalf("serialized glob exceeds byte cap: %d", len(data.Data))
 		}
 		var out builtin.GlobOutput
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if len(out.Paths) == 0 {
-			t.Fatalf("empty glob continuation: %s", data)
+			t.Fatalf("empty glob continuation: %v", data)
 		}
 		got = append(got, out.Paths...)
 		if out.NextCursor == nil {
@@ -436,31 +436,31 @@ func TestCursorFitsUsingLastReturnedPath(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(data) > 500 {
-					t.Fatalf("cursor exceeds serialized budget: %d", len(data))
+				if len(data.Data) > 500 {
+					t.Fatalf("cursor exceeds serialized budget: %d", len(data.Data))
 				}
 				var out struct {
 					Matches    []builtin.SearchMatch `json:"matches"`
 					Paths      []string              `json:"paths"`
 					NextCursor *string               `json:"next_cursor"`
 				}
-				if err := json.Unmarshal(data, &out); err != nil {
+				if err := json.Unmarshal(data.Data, &out); err != nil {
 					t.Fatal(err)
 				}
 				if kind == "search" {
 					if len(out.Matches) != 1 || out.Matches[0].Path != want {
-						t.Fatalf("wrong search path: %s", data)
+						t.Fatalf("wrong search path: %v", data)
 					}
 				} else if !reflect.DeepEqual(out.Paths, []string{want}) {
-					t.Fatalf("wrong glob path: %s", data)
+					t.Fatalf("wrong glob path: %v", data)
 				}
 				if page == 0 {
 					if out.NextCursor == nil {
-						t.Fatalf("missing cursor before long omitted path: %s", data)
+						t.Fatalf("missing cursor before long omitted path: %v", data)
 					}
 					input["cursor"] = *out.NextCursor
 				} else if out.NextCursor != nil {
-					t.Fatalf("cursor at EOF: %s", data)
+					t.Fatalf("cursor at EOF: %v", data)
 				}
 			}
 		})
@@ -485,8 +485,8 @@ func TestCursorResumesAfterLastReturnedPathWhenFilesChange(t *testing.T) {
 			var first struct {
 				NextCursor *string `json:"next_cursor"`
 			}
-			if err := json.Unmarshal(data, &first); err != nil || first.NextCursor == nil {
-				t.Fatalf("first page: %s %v", data, err)
+			if err := json.Unmarshal(data.Data, &first); err != nil || first.NextCursor == nil {
+				t.Fatalf("first page: %v %v", data, err)
 			}
 			if err := os.Remove(filepath.Join(dir, "a")); err != nil {
 				t.Fatal(err)
@@ -503,15 +503,15 @@ func TestCursorResumesAfterLastReturnedPathWhenFilesChange(t *testing.T) {
 				Matches []builtin.SearchMatch `json:"matches"`
 				Paths   []string              `json:"paths"`
 			}
-			if err := json.Unmarshal(data, &out); err != nil {
+			if err := json.Unmarshal(data.Data, &out); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "search" {
 				if len(out.Matches) != 1 || out.Matches[0].Path != "b" {
-					t.Fatalf("continuation skipped inserted path after last result: %s", data)
+					t.Fatalf("continuation skipped inserted path after last result: %v", data)
 				}
 			} else if !reflect.DeepEqual(out.Paths, []string{"b"}) {
-				t.Fatalf("continuation skipped inserted path after last result: %s", data)
+				t.Fatalf("continuation skipped inserted path after last result: %v", data)
 			}
 		})
 	}
@@ -526,8 +526,8 @@ func TestSearchCursorRevalidatesEntireResumedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var first builtin.SearchOutput
-	if err := json.Unmarshal(data, &first); err != nil || first.NextCursor == nil {
-		t.Fatalf("first page: %s %v", data, err)
+	if err := json.Unmarshal(data.Data, &first); err != nil || first.NextCursor == nil {
+		t.Fatalf("first page: %v %v", data, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("hit\nhit\n\x00"), 0600); err != nil {
 		t.Fatal(err)
@@ -538,12 +538,12 @@ func TestSearchCursorRevalidatesEntireResumedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out builtin.SearchOutput
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	want := []builtin.SearchMatch{{Path: "b", Line: 1, Text: "hit"}}
 	if !reflect.DeepEqual(out.Matches, want) || out.SkippedBinary != 1 || out.NextCursor != nil {
-		t.Fatalf("resumed invalid file leaked matches: %s", data)
+		t.Fatalf("resumed invalid file leaked matches: %v", data)
 	}
 }
 
@@ -567,7 +567,7 @@ func TestCursorRejectsNonUTF8FilenameWithoutLooping(t *testing.T) {
 				data, err := impl.Execute(c, args(map[string]any{"pattern": pattern, "limit": limit}))
 				if limit == 1 {
 					if err == nil || !strings.Contains(err.Error(), "UTF-8") {
-						t.Fatalf("unrepresentable cursor did not fail clearly: %s %v", data, err)
+						t.Fatalf("unrepresentable cursor did not fail clearly: %v %v", data, err)
 					}
 				} else if err != nil {
 					t.Fatalf("nonpaginated filename behavior changed: %v", err)
@@ -575,13 +575,13 @@ func TestCursorRejectsNonUTF8FilenameWithoutLooping(t *testing.T) {
 				var out struct {
 					NextCursor *string `json:"next_cursor"`
 				}
-				if len(data) > 0 {
-					if err := json.Unmarshal(data, &out); err != nil {
+				if len(data.Data) > 0 {
+					if err := json.Unmarshal(data.Data, &out); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if out.NextCursor != nil {
-					t.Fatalf("lossy cursor could repeat forever: %s", data)
+					t.Fatalf("lossy cursor could repeat forever: %v", data)
 				}
 			}
 		})

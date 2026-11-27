@@ -12,11 +12,16 @@ import (
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
-func treeSession(t *testing.T, root *sdk.Agent) *sdk.Session {
+func treeSession(t *testing.T, root *sdk.Agent, providers ...*tracing.Provider) *sdk.Session {
 	t.Helper()
-	s, err := sdk.NewSession(t.Context(), root, sdk.SessionConfig{WorkingDir: t.TempDir()})
+	cfg := sdk.SessionConfig{WorkingDir: t.TempDir()}
+	if len(providers) > 0 {
+		cfg.Tracing = providers[0]
+	}
+	s, err := sdk.NewSession(t.Context(), root, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +78,16 @@ func TestPreparedSessionTreeWaitsForEveryChild(t *testing.T) {
 						return completion(outputs[i]), nil
 					})}})
 				}
+				waits := make(chan tracing.Event, 1)
+				provider := traceEvents(t, []func(traceObservation){func(c traceObservation) {
+					if c.Event.Kind == "task.child_wait" {
+						select {
+						case waits <- c.Event:
+						default:
+							t.Error("extra child wait event")
+						}
+					}
+				}})
 				root := treeSession(t, &sdk.Agent{Subagents: recipes, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 					rootCalls.Add(1)
 					text := treeRequestText(r)
@@ -85,7 +100,7 @@ func TestPreparedSessionTreeWaitsForEveryChild(t *testing.T) {
 						t.Errorf("root ran without ordered child results and instruction: %s", text)
 					}
 					return completion("consolidated answer"), nil
-				})}})
+				})}}, provider)
 				children, err := root.Spawn(sdk.SpawnRequest{Name: "reviewer0", Instruction: "assignment0"}, sdk.SpawnRequest{Name: "reviewer1", Instruction: "assignment1"})
 				if err != nil {
 					t.Fatal(err)
@@ -125,6 +140,21 @@ func TestPreparedSessionTreeWaitsForEveryChild(t *testing.T) {
 						t.Fatalf("root result: %q, %v", result.Text, err)
 					}
 				}
+				select {
+				case event := <-waits:
+					value, ok := event.Measurements["task.child_wait.duration"]
+					if !ok || value < 0 || event.Attributes["agent_id"] != root.ID() || event.Attributes["task_id"] == "" || event.Context.TraceID == "" || event.Context.SpanID == "" {
+						t.Fatalf("child wait record=%#v", event)
+					}
+				default:
+					t.Fatal("root completed without child wait diagnostic")
+				}
+				select {
+				case <-waits:
+					t.Fatal("duplicate child wait diagnostic")
+				default:
+				}
+
 				if rootCalls.Load() != 1 || calls[0].Load() != 1 || calls[1].Load() != 1 {
 					t.Fatalf("model calls: root=%d children=%d,%d", rootCalls.Load(), calls[0].Load(), calls[1].Load())
 				}

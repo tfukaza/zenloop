@@ -140,3 +140,5 @@ behavioral tests.
 Report meaningful changes, intentional contract changes, validation, required
 review outcomes, and unresolved limitations. If required delegation is unavailable,
 disclose the missing reviews; self-review does not satisfy them.
+
+For key agent-facing design choices, use [design-agentic-tests](../design-agentic-tests/SKILL.md) to define controlled success, cost, token, and latency evidence. Routine refactors do not require live experiments.

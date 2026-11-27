@@ -19,21 +19,23 @@ type ToolExecutionUpdate struct {
 func applyExecutionUpdates(recipe *Agent, updates map[string]ToolExecutionUpdate) error {
 	for name, patch := range updates {
 		found := false
-		for i, t := range recipe.Tools {
-			if t.Definition().Name != name {
-				continue
+		for _, list := range []*[]tool.Tool{&recipe.Tools, &recipe.DeferredTools} {
+			for i, t := range *list {
+				if t.Definition().Name != name {
+					continue
+				}
+				found = true
+				options := tool.Execution(t)
+				assign(&options.Mode, patch.Mode)
+				assign(&options.Lifetime, patch.Lifetime)
+				assign(&options.Timeout, patch.Timeout)
+				next, err := tool.WithExecution(t, options)
+				if err != nil {
+					return err
+				}
+				(*list)[i] = next
+				break
 			}
-			found = true
-			options := tool.Execution(t)
-			assign(&options.Mode, patch.Mode)
-			assign(&options.Lifetime, patch.Lifetime)
-			assign(&options.Timeout, patch.Timeout)
-			next, err := tool.WithExecution(t, options)
-			if err != nil {
-				return err
-			}
-			recipe.Tools[i] = next
-			break
 		}
 		if !found {
 			return fmt.Errorf("unknown execution tool %q", name)

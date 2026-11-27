@@ -77,7 +77,7 @@ type reboundTool struct {
 func (t reboundTool) Definition() Definition {
 	return cloneDefinition(t.spec)
 }
-func (t reboundTool) Execute(ctx Context, args json.RawMessage) (json.RawMessage, error) {
+func (t reboundTool) Execute(ctx Context, args json.RawMessage) (Result, error) {
 	return t.implementation.Execute(ctx, args)
 }
 func (t reboundTool) ExecutionOptions() ExecutionOptions {

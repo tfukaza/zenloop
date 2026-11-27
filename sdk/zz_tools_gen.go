@@ -16,17 +16,17 @@ func (t resultSubmissionToolDefinition) Definition() tool.Definition {
 	d.DescriptionCallback = t.Describe
 	return d
 }
-func (t resultSubmissionToolDefinition) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t resultSubmissionToolDefinition) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
 	data, encodeErr := json.Marshal(output)
 	if encodeErr != nil {
-		return nil, fmt.Errorf("cannot encode tool result")
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
 	}
 	if string(data) == "null" && err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
-	return data, err
+	return tool.Result{Data: data}, err
 }
 
 var _ tool.Tool = (*spawnAgentTool)(nil)
@@ -36,18 +36,18 @@ func (t spawnAgentTool) Definition() tool.Definition {
 	t.ConfigureDefinition(&d)
 	return d
 }
-func (t spawnAgentTool) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t spawnAgentTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	var input spawnAgentInput
 	if err := tool.DecodeArguments(raw, &input); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	output, err := t.Run(ctx, input)
 	data, encodeErr := json.Marshal(output)
 	if encodeErr != nil {
-		return nil, fmt.Errorf("cannot encode tool result")
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
 	}
 	if string(data) == "null" && err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
-	return data, err
+	return tool.Result{Data: data}, err
 }

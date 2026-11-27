@@ -117,7 +117,8 @@ func run() error {
 			case <-c.Done():
 				return nil, c.Err()
 			}
-			return implementation.Execute(c, args)
+			value, err := implementation.Execute(c, args)
+			return value.Data, err
 		}}
 		m := &scriptedModel{mode: *mode, files: *files, lines: *lines}
 		s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{gated}}, sdk.SessionConfig{WorkingDir: *dir})

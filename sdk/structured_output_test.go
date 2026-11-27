@@ -81,15 +81,15 @@ func TestStructuredResultCompletesAndReplays(t *testing.T) {
 			}
 			c.Result.Output[0] = '!'
 			return sdk.TaskEndDecision{}, nil
-		}, OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-			if c.Event.Kind == sdk.ToolStart {
-				starts++
-			}
-			if c.Event.Kind == sdk.ToolEnd {
-				ends++
-			}
-		}},
-	}}, sdk.SessionConfig{TranscriptDir: dir})
+		},
+	}}, withTraceConfig(sdk.SessionConfig{TranscriptDir: dir}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "tool_start" {
+			starts++
+		}
+		if c.Event.Kind == "tool_end" {
+			ends++
+		}
+	}})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,14 +173,14 @@ func TestStructuredResultCorrections(t *testing.T) {
 					t.Error("invalid proposal reached completion hook")
 				}
 				return sdk.TaskEndDecision{}, nil
-			}, OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-				if c.Event.Kind == sdk.ToolStart {
+			}}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+				if c.Event.Kind == "tool_start" {
 					starts++
 				}
-				if c.Event.Kind == sdk.ToolEnd {
+				if c.Event.Kind == "tool_end" {
 					ends++
 				}
-			}}}})
+			}}))
 			r, err := runSession(s, t.Context(), "start")
 			if err != nil || string(r.Output) != `{"answer":2}` || calls != 2 || hooks != 1 || sideEffects != 0 || r.ToolCalls != tc.toolErrors+1 || starts != tc.toolErrors+1 || ends != starts {
 				t.Fatalf("result=%+v err=%v calls=%d hooks=%d side effects=%d events=%d/%d", r, err, calls, hooks, sideEffects, starts, ends)

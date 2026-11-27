@@ -25,7 +25,7 @@ client, err := anthropic.NewClient(anthropic.ClientConfig{})
 if err != nil {
     return err
 }
-m, err := client.BindModel(anthropic.ModelConfig{
+m, err := client.SelectModel(anthropic.ModelConfig{
     Model: modelID,
     Options: anthropic.Options{
         CacheControl: &anthropic.CacheOptions{Type: "ephemeral", TTL: "1h"},
@@ -42,7 +42,7 @@ sent to the API and conflicts with an explicit `CacheControl` or a
 `cache_control` extension value. Invalid or contradictory configuration returns
 an error. Provider failures are not silently retried with caching disabled.
 
-Zenloop Code's `.agent/config.yaml` accepts the same options:
+Zenloop Code's `.zenloop/config.yaml` accepts the same options:
 
 ```yaml
 defaults:
@@ -119,3 +119,6 @@ Provider references: [Claude prompt caching](https://platform.claude.com/docs/en
 [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching),
 [Gemini caching](https://ai.google.dev/gemini-api/docs/caching), and
 [Inception FAQ](https://docs.inceptionlabs.ai/resources/faq).
+
+See [Provider prompt caching and context limits](provider-cache-research.md) for
+lifetime semantics, model limits, and the timed verification plan.

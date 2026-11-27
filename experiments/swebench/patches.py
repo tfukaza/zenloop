@@ -22,7 +22,7 @@ def read_snapshot(stream):
             if not parts or parts[0] == ".git" or member.isdir():
                 continue
             name = PurePosixPath(*parts).as_posix()
-            if name == ".agent/config.yaml":
+            if name == ".zenloop/config.yaml":
                 continue
             if name in files:
                 raise ValueError("duplicate path in workspace archive")

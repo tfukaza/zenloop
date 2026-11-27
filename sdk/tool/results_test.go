@@ -34,8 +34,8 @@ func TestTypedToolContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := registry.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: "lookup", Arguments: json.RawMessage(`{"id":1}`)}))
-	if err != nil || string(data) != `{"title":"issue","tags":["open"]}` {
-		t.Fatalf("data=%s err=%v", data, err)
+	if err != nil || string(data.Data) != `{"title":"issue","tags":["open"]}` {
+		t.Fatalf("data=%v err=%v", data, err)
 	}
 	schema := registry.Definitions()[0].OutputSchema
 	props := schema["properties"].(map[string]any)
@@ -82,8 +82,8 @@ func TestRegistryResultValidation(t *testing.T) {
 			}
 			data, err := r.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: "test", Arguments: json.RawMessage(`{}`)}))
 			if !test.valid {
-				if err == nil || data != nil {
-					t.Fatalf("invalid output passed: %s %v", data, err)
+				if err == nil || data.Data != nil {
+					t.Fatalf("invalid output passed: %v %v", data, err)
 				}
 				return
 			}
@@ -93,8 +93,8 @@ func TestRegistryResultValidation(t *testing.T) {
 			if !test.failure && err != nil {
 				t.Fatal(err)
 			}
-			if string(data) != test.data {
-				t.Fatalf("data=%s", data)
+			if string(data.Data) != test.data {
+				t.Fatalf("data=%v", data)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ package builtin
 import (
 	"fmt"
 
+	"github.com/tfukaza/zenloop/sdk/resource"
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
@@ -12,8 +13,6 @@ const (
 	WriteFileDescription = "Create or replace a UTF-8 regular file using a path relative to the session working directory. Absolute paths and parent paths are allowed. Parent directories must exist; writes and edits through this session filesystem are serialized."
 )
 
-// zenloop:input-schema schemas/write.input.json
-// zenloop:output-schema schemas/write.output.json
 type WriteFile struct{}
 
 type WriteFileInput struct {
@@ -28,6 +27,9 @@ type WriteFileOutput struct {
 
 func (w WriteFile) Run(ctx tool.Context, args WriteFileInput) (*WriteFileOutput, error) {
 
+	if resource.IsURI(args.Path) {
+		return nil, fmt.Errorf("resource namespaces are read-only")
+	}
 	if args.Content == nil {
 		return nil, fmt.Errorf("content is required")
 	}

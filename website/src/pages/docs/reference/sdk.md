@@ -60,6 +60,18 @@ func DefaultSystemMetadata(ctx PromptContext) (string, error)
     DefaultSystemMetadata describes the configured agent and working directory.
     Call it from a custom callback to extend the default metadata.
 
+func ReloadDocsTool() tool.Tool
+    ReloadDocsTool returns the optional per-agent docs reload tool.
+
+func ReloadSkillsTool() tool.Tool
+    ReloadSkillsTool returns the optional per-agent skills reload tool.
+
+func ReloadTool() tool.Tool
+    ReloadTool returns the optional per-agent configuration reload tool.
+
+func RunSkillScriptTool() tool.Tool
+    RunSkillScriptTool returns the optional compiled-script dispatcher.
+
 
 TYPES
 
@@ -84,6 +96,7 @@ type AfterToolCallback func(ToolResultContext)
     tool callbacks.
 
 type Agent struct {
+
 	// Clients is an immutable registry; nil children inherit their parent registry.
 	Clients *model.ClientSet `json:"-"`
 
@@ -99,9 +112,14 @@ type Agent struct {
 	OutputSchema map[string]any
 	Parameters   agentctx.AgentParameters
 	Tools        []tool.Tool
-	Skills       []skill.Definition
-	Callbacks    AgentCallbacks
-	Subagents    []*Agent
+	// DeferredTools registers permitted tools whose schemas require load_tools.
+	DeferredTools []tool.Tool
+	// Docs supplies immutable documentation files merged with .zenloop/docs.
+	Docs      fs.FS
+	Skills    []skill.Definition
+	Callbacks AgentCallbacks
+	Subagents []*Agent
+	// Has unexported fields.
 }
     Agent is a reusable recipe. Assemble it before session construction.
     NewSession validates and snapshots the reachable definition graph, including
@@ -111,6 +129,7 @@ type Agent struct {
     application-owned and shared.
 
 type AgentCallbacks struct {
+	ReloadConfig     ReloadConfigCallback
 	Configure        ConfigureCallback
 	PrepareContext   PrepareContextCallback
 	ManageContext    ManageContextCallback
@@ -128,19 +147,18 @@ type AgentCallbacks struct {
 	ReviewTaskResult ReviewTaskResultCallback
 	SystemPrompt     SystemPromptCallback
 	SystemMetadata   SystemMetadataCallback
-	OnEvent          []EventCallback
 }
     AgentCallbacks lists optional behavior. Nil prompt/metadata callbacks select
     their static/default guidance; nil decisions allow progress. Other nil hooks
     do nothing. Hook lists run in declaration order; nil entries are invalid.
     Before hooks stop at the first error; After hooks observe and cannot alter
-    outcomes. Definitions and updates snapshot lists; captured application state
-    stays shared. Callbacks run outside state locks and must honor cancellation
-    and not panic. Tool hooks may overlap. OnEvent alone is serialized per
-    agent. Shared captures require synchronization; never wait for work that
-    depends on this hook returning.
+    outcomes. Definitions and updates snapshot lists; captured application
+    state stays shared. Callbacks run outside state locks and must honor
+    cancellation and not panic. Tool hooks may overlap. Shared captures require
+    synchronization; never wait for work that depends on this hook returning.
 
 type AgentCallbacksUpdate struct {
+	ReloadConfig   *ReloadConfigCallback
 	Configure      *ConfigureCallback
 	PrepareContext *PrepareContextCallback
 	ManageContext  *ManageContextCallback
@@ -159,13 +177,13 @@ type AgentCallbacksUpdate struct {
 	ReviewTaskResult *ReviewTaskResultCallback
 	SystemPrompt     *SystemPromptCallback
 	SystemMetadata   *SystemMetadataCallback
-	OnEvent          *[]EventCallback
 }
     AgentCallbacksUpdate patches individual callbacks. Omitted pointers preserve
     fields. Supplied hook lists replace the list; an empty list clears it.
     A pointer to a nil single callback removes that callback.
 
 type AgentParametersUpdate struct {
+	Images             *bool
 	DeleteOnTaskEnd    *bool
 	SubagentLifetime   *work.Lifetime
 	Model              *model.Model
@@ -215,6 +233,7 @@ type AgentUpdate struct {
 	// PreserveSubagentSelections retains live selections for surviving catalog names.
 	// Explicit Capabilities entries take precedence.
 	PreserveSubagentSelections bool
+	Docs                       *fs.FS
 	Execution                  map[string]ToolExecutionUpdate
 	Capabilities               CapabilityUpdate
 	Policy                     *CapabilityPolicy
@@ -222,12 +241,13 @@ type AgentUpdate struct {
 	Description                *string
 	// OutputSchema preserves the schema when omitted and clears it when pointing
 	// to a nil map. A nonnil map replaces the complete schema.
-	OutputSchema *map[string]any
-	Parameters   AgentParametersUpdate
-	Callbacks    AgentCallbacksUpdate
-	Tools        *[]tool.Tool
-	Skills       *[]skill.Definition
-	Subagents    *[]*Agent
+	OutputSchema  *map[string]any
+	Parameters    AgentParametersUpdate
+	Callbacks     AgentCallbacksUpdate
+	Tools         *[]tool.Tool
+	DeferredTools *[]tool.Tool
+	Skills        *[]skill.Definition
+	Subagents     *[]*Agent
 }
     AgentUpdate patches configuration. Nil pointers preserve fields; supplied
     lists replace selections. Parameters and Callbacks merge individually.
@@ -489,14 +509,6 @@ const (
 	DeliveryWakeSuppressed      DeliveryDisposition = "wake_suppressed"
 	DeliveryFailed              DeliveryDisposition = "failed"
 )
-type DeliveryEvent struct {
-	Reason DeliveryReason
-	Count  int
-	Bytes  int
-}
-    DeliveryEvent describes a body-free batch outcome. Bytes counts original
-    bodies.
-
 type DeliveryLimits struct {
 	MaxMessages      int
 	MaxBytes         int
@@ -526,58 +538,6 @@ type DeliveryResultContext struct {
     SavedMessages counts messages inserted into history, including when broker
     finalization subsequently fails. A failed finalization fences retries.
 
-type Event struct {
-	Delivery        *DeliveryEvent
-	WorkID          string
-	Reasoning       model.List[string]
-	Metadata        model.Metadata
-	Kind            EventKind
-	ModelCall       int
-	CallID          string
-	ToolName        string
-	Text            string
-	Duration        time.Duration
-	InputTokenCount model.TokenCount
-	Usage           model.Usage
-	Err             error
-}
-    Event contains diagnostic activity data. Identity belongs to EventContext.
-
-type EventCallback func(ctx EventContext)
-    EventCallback observes synchronous, serialized diagnostics, not
-    committed-state notifications. Context follows the originating task, work,
-    or scheduling operation; TaskID may be empty and final events are delivered
-    even after cancellation.
-
-type EventContext struct {
-	context.Context
-	Agent  *agentctx.Agent
-	TaskID string
-	Event  Event
-}
-    EventContext supplies an owned event payload and its execution identity.
-
-func (c EventContext) Clients() *model.ClientSet
-    Clients returns the invoking agent's immutable provider client registry.
-
-type EventKind string
-
-const (
-	TaskStart EventKind = "task_start"
-	TaskEnd   EventKind = "task_end"
-	// TurnEnd follows a started model call and its foreground tool results.
-	TurnEnd           EventKind = "turn_end"
-	ModelStart        EventKind = "model_start"
-	ModelEnd          EventKind = "model_end"
-	ToolStart         EventKind = "tool_start"
-	ToolEnd           EventKind = "tool_end"
-	SchedulingFailed  EventKind = "scheduling_failed"
-	DeliveryCommitted EventKind = "delivery_committed"
-	DeliveryDeferred  EventKind = "delivery_deferred"
-	WakeSuppressed    EventKind = "wake_suppressed"
-	WorkStart         EventKind = "work_start"
-	WorkEnd           EventKind = "work_end"
-)
 type FormatDeliveryCallback func(DeliveryContext) (string, error)
     FormatDeliveryCallback renders the batch as one user-role history message.
     The result must be nonempty and fit the configured rendered-byte limit.
@@ -648,6 +608,7 @@ type NameRules struct {
     not a sandbox.
 
 type Operation struct {
+	Input      *UserMessage
 	Message    *string
 	Update     *AgentUpdate
 	Completion *BackgroundCompletion
@@ -655,6 +616,7 @@ type Operation struct {
 	// NotifyOnError adds request-only feedback if an admitted update is rejected
 	// at application. It is valid only with Update; the handle still reports error.
 	NotifyOnError bool
+	// Has unexported fields.
 }
     Operation supplies exactly one payload. Messages default to urgent;
     updates default to urgent. Urgent updates apply between complete turns.
@@ -736,9 +698,14 @@ type QueueLimits struct {
 type QueuedMessage struct {
 	ID      OperationID
 	Text    string
+	Content []model.ContentPart
 	Urgency messaging.Urgency
 }
     QueuedMessage describes a pending local user message.
+
+type ReloadConfigCallback func(context.Context, *Agent) (AgentUpdate, error)
+    ReloadConfigCallback prepares a replacement patch for the invoking agent.
+    It receives an owned snapshot and runs outside runtime locks.
 
 type ReviewTaskResultCallback func(TaskEndContext) (TaskEndDecision, error)
     ReviewTaskResultCallback reviews a candidate after pending work is drained.
@@ -871,6 +838,15 @@ func (a *Session) Queues(ctx context.Context) ([]messaging.QueueInfo, error)
     Queues lists named channels visible through this agent's authorization
     policy.
 
+func (a *Session) Reload(ctx context.Context) (*OperationHandle, error)
+    Reload queues an atomic configuration and resource reload for this agent.
+
+func (a *Session) ReloadDocs(ctx context.Context) (*OperationHandle, error)
+    ReloadDocs queues discovery of this agent's disk documentation.
+
+func (a *Session) ReloadSkills(ctx context.Context) (*OperationHandle, error)
+    ReloadSkills queues discovery of this agent's disk skills.
+
 func (a *Session) SetWorkLimits(l WorkLimits) error
     SetWorkLimits changes the shared runtime work limits.
 
@@ -892,7 +868,10 @@ func (a *Session) Start(message string) error
     otherwise it returns ErrParentNotStarted. Busy, failed, or closed sessions
     reject admission without starting work.
 
-func (a *Session) StartTool(name string, args json.RawMessage) (*ToolRun, error)
+func (a *Session) StartInput(v UserMessage) error
+    StartInput starts an assignment with independently owned multipart input.
+
+func (a *Session) StartTool(name string, args json.RawMessage) (run *ToolRun, err error)
     StartTool admits a registered background-capable tool with business
     arguments. It does not append a model tool call; completion is delivered to
     this agent.
@@ -947,6 +926,8 @@ func (a *Session) WorkingDir() string
     WorkingDir returns the shared runtime working directory.
 
 type SessionConfig struct {
+	Tracing       *tracing.Provider
+	Logger        *slog.Logger
 	Policy        CapabilityPolicy
 	WorkingDir    string // sessionRuntime directory; empty resolves to the process working directory.
 	TranscriptDir string
@@ -1120,7 +1101,7 @@ type ToolExecutionUpdate struct {
 
 type ToolResultContext struct {
 	ToolCallContext
-	Result  json.RawMessage
+	Result  tool.Result
 	Invoked bool
 	Err     error
 }
@@ -1143,7 +1124,7 @@ func (r *ToolRun) Snapshot() work.Info
 
 func (r *ToolRun) Status() work.Status
 
-func (r *ToolRun) Wait(ctx context.Context) (json.RawMessage, error)
+func (r *ToolRun) Wait(ctx context.Context) (tool.Result, error)
 
 type UnitCursor struct {
 	// Has unexported fields.
@@ -1152,6 +1133,12 @@ type UnitCursor struct {
 
 func (c *UnitCursor) Prev() (ContextUnit, bool)
     Prev returns the preceding complete unit, or false at the beginning.
+
+type UserMessage struct {
+	Text    string              `json:"text,omitempty"`
+	Content []model.ContentPart `json:"content,omitempty"`
+}
+    UserMessage supplies either legacy text or ordered multipart input.
 
 type WorkLimits struct {
 	MaxBackgroundTools int

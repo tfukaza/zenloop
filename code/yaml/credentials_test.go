@@ -19,8 +19,8 @@ func TestHarnessShellEnvironmentAcrossDefinitions(t *testing.T) {
 	t.Setenv("ZENLOOP_ALLOWED", "visible")
 	t.Setenv("ZENLOOP_OTHER", "also-visible")
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: fake}\ntools: [bash]\nsubagents: [child]\n")
-	writeHarnessFile(t, dir, ".agent/subagent/child.md", "---\nname: child\ndescription: Helper\ntools: [bash]\nsubagents: []\n---\nHelp.")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: fake}\ntools: [bash]\nsubagents: [child]\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/child.md", "---\nname: child\ndescription: Helper\ntools: [bash]\nsubagents: []\n---\nHelp.")
 	cfg, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return harnessModel(nil), nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestHarnessShellEnvironmentAcrossDefinitions(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out builtin.ShellOutput
-		if err := json.Unmarshal(text, &out); err != nil {
+		if err := json.Unmarshal(text.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if out.Stdout != "visible|also-visible" {
@@ -76,7 +76,7 @@ func TestBackgroundShellInheritsProcessEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out builtin.ShellOutput
-	if err = json.Unmarshal([]byte(text), &out); err != nil {
+	if err = json.Unmarshal([]byte(text.Data), &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Stdout != "visible|private" {

@@ -34,11 +34,15 @@ Choose the SDK when embedding agents in a Go application, the coding harness whe
 - [Workspaces, identities, and credentials](/docs/sdk/resources/)
 - [Messaging interfaces and delivery](/docs/sdk/messaging/)
 - [SDK package and API index](/docs/sdk/api/)
+- [Native decision models](/docs/decisions/)
+- [Image input](/docs/images/)
 
 ## Advanced
 
 - [Deterministic agent teams](/docs/advanced/orchestration/)
 - [Provider clients and authentication](/docs/advanced/authentication/)
+- [Tracing and telemetry](/docs/advanced/tracing/)
+- [Container deployment and tool isolation](/docs/advanced/tool-workers/)
 
 ## Coding harness
 

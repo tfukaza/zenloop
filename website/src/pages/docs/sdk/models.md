@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -75,7 +71,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
@@ -86,16 +81,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -136,7 +127,7 @@ func main() {
 
 </details>
 
-model.Model is the provider-independent generation boundary. Requests contain messages and tools; responses contain an assistant message, stop reason, usage, and metadata. Adapter packages translate this boundary into provider protocols. Optional interfaces expose token counting and context behavior. Select explicit model IDs and configure credentials before running a provider-backed example. Provider options and reasoning formats differ; use the contracts below rather than assuming identical vendor behavior. Simple effort and level settings are top-level adapter fields: OpenAI and Inception use ReasoningEffort, Anthropic uses Effort, and Google uses ThinkingLevel. Values remain provider- and model-specific; advanced controls stay in Options. ClientConfig owns transport/authentication; ModelConfig owns generation settings. Agents expose Clients().Select(name, typedConfig); names and provider/config matching are checked before requests. See [advanced authentication](/docs/advanced/authentication/) for routing and runtime changes.
+model.Model is the provider-independent generation boundary. Create a provider client with NewClient, select its model with SelectModel, and pass the result to Agent.Parameters.Model. ClientConfig owns transport and authentication; ModelConfig owns generation settings. OpenAI, Anthropic, Google, Inception, and OpenRouter each expose typed options. See [advanced model selection](/docs/advanced/authentication/#multiple-models-from-one-provider) for multiple models and multiple providers.
 
 ## Detailed contract and examples
 
@@ -245,7 +236,7 @@ client, err := openai.NewClient(openai.ClientConfig{})
 if err != nil {
     return err
 }
-m, err := client.BindModel(openai.ModelConfig{
+m, err := client.SelectModel(openai.ModelConfig{
     Model: "gpt-6.1-sol",
     ReasoningEffort: "high",
     MaxOutputTokens: 16384,
@@ -274,7 +265,7 @@ client, err := anthropic.NewClient(anthropic.ClientConfig{})
 if err != nil {
     return err
 }
-m, err := client.BindModel(anthropic.ModelConfig{
+m, err := client.SelectModel(anthropic.ModelConfig{
     Model: modelID,
     MaxOutputTokens: 16384,
     Effort: "high",
@@ -310,7 +301,7 @@ client, err := google.NewClient(google.ClientConfig{})
 if err != nil {
     return err
 }
-m, err := client.BindModel(google.ModelConfig{
+m, err := client.SelectModel(google.ModelConfig{
     Model: modelID,
     MaxOutputTokens: 16384,
     ThinkingLevel: "high",
@@ -338,7 +329,7 @@ client, err := inception.NewClient(inception.ClientConfig{})
 if err != nil {
     return err
 }
-m, err := client.BindModel(inception.ModelConfig{
+m, err := client.SelectModel(inception.ModelConfig{
     Model: modelID,
     MaxOutputTokens: 4096,
     ReasoningEffort: "low",
@@ -459,6 +450,53 @@ in-flight requests keep old storage alive until their owners release it.
 See [shared storage validation](https://github.com/tfukaza/zenloop/blob/main/docs/shared-storage.md) for production-path measurements,
 ownership limitations, and benchmark commands.
 
+## OpenRouter
+
+OpenRouter uses its own client and model configuration. Its model IDs are the
+IDs accepted by OpenRouter, rather than the IDs used by direct provider clients.
+
+```go
+client, err := openrouter.NewClient(openrouter.ClientConfig{})
+if err != nil { return err }
+m, err := client.SelectModel(openrouter.ModelConfig{
+    Model: modelID,
+    ReasoningEffort: "high",
+    Options: openrouter.Options{
+        Provider: &openrouter.ProviderOptions{
+            Sort: "latency",
+            RequireParameters: new(true),
+        },
+    },
+})
+if err != nil { return err }
+```
+
+The default endpoint is `https://openrouter.ai/api/v1`; credentials default to
+`OPENROUTER_API_KEY`, read per request without keychain fallback. Explicit
+credentials, request authentication callbacks, HTTP clients, gateways, and base
+URLs follow the other adapters' contracts. OpenAI environment settings are not
+inherited. Run `go run ./examples/openrouter` with a prompt on stdin and
+`ZENLOOP_MODEL` set to an OpenRouter model ID.
+
+The adapter uses non-streaming Chat Completions with text, tools, structured
+output, reasoning replay, and usage. It retains complete native assistant messages,
+including `reasoning_details`, separately from readable reasoning. Model
+construction makes no network request. Input context capacity needs an explicit
+`InputContextWindowTokens` override; it is otherwise unknown.
+
+`Options.Provider` exposes optional `Order`, `Only`, `Ignore`, `AllowFallbacks`,
+`RequireParameters`, `DataCollection`, `ZDR`, and `Sort` fields. OpenRouter applies
+these preferences upstream. Omitted options retain OpenRouter defaults; pointer
+booleans distinguish omission from explicit false. `Sort` supports `price`,
+`latency`, and `throughput`. Additional native options can use `ExtraBody`, subject
+to the adapter's extension conflict and protected-field rules.
+
+Routing preferences do not add local retries or model-discovery requests.
+Streaming, multimodal content, and hosted tools are unsupported. See the
+[OpenRouter API reference](https://openrouter.ai/docs/api_reference/overview),
+[reasoning documentation](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
+and [routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection).
+
 
 ## API reference
 
@@ -485,4 +523,6 @@ ownership limitations, and benchmark commands.
 - [Workspaces, identities, and credentials](/docs/sdk/resources/)
 - [Messaging interfaces and delivery](/docs/sdk/messaging/)
 - [SDK package and API index](/docs/sdk/api/)
+- [Native decision models](/docs/decisions/)
+- [Image input](/docs/images/)
 

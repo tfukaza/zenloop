@@ -9,7 +9,7 @@ func bindOpenAIModel(connection openai.ClientConfig, config openai.ModelConfig) 
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(config)
+	m, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/messaging/remote"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
 // WorkerConfig selects a fully local scripted workload. Only a synthetic benchmark credential is used.
@@ -175,6 +176,7 @@ func (a *trackedAgent) waitInitial(ctx context.Context) error {
 // Worker owns sessions, one selected broker, and bounded script execution.
 // Execute is serialized by the controller; SDK tool/model work is concurrent.
 type Worker struct {
+	tracing                      *tracing.Provider
 	cfg                          WorkerConfig
 	ctx                          context.Context
 	cancel                       context.CancelFunc
@@ -204,6 +206,17 @@ type Worker struct {
 	profileStarted, traceStarted bool
 	finalPeek, finalConsume      uint64
 	eventsMu                     sync.Mutex
+}
+
+type diagnostics struct {
+	tracing.ProcessorBase
+	worker *Worker
+}
+
+func (p diagnostics) OnEvent(_ context.Context, e tracing.Event) {
+	if outcome := e.Attributes["outcome"]; outcome != "" && outcome != "success" {
+		p.worker.fail(fmt.Errorf("sdk diagnostic %s: %s", e.Kind, outcome))
+	}
 }
 
 // NewWorker constructs real SDK sessions and optionally binds their own inboxes.
@@ -253,6 +266,10 @@ func NewWorker(parent context.Context, cfg WorkerConfig) (w *Worker, err error) 
 			_ = constructed.Close(cleanup)
 		}
 	}()
+	w.tracing, err = tracing.NewProvider(tracing.Config{Processors: []tracing.Processor{diagnostics{worker: w}}})
+	if err != nil {
+		return nil, err
+	}
 	if cfg.Provider != "fake" {
 		w.transport = &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 30 * time.Second}
 		w.client = &http.Client{Transport: &workerTransport{worker: w}, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return fmt.Errorf("fixture redirects are unsupported") }}
@@ -329,11 +346,7 @@ func NewWorker(parent context.Context, cfg WorkerConfig) (w *Worker, err error) 
 		if w.broker != nil {
 			binding = w.broker
 		}
-		callbacks := sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(e sdk.EventContext) {
-			if e.Event.Err != nil {
-				w.fail(e.Event.Err)
-			}
-		}}}
+		callbacks := sdk.AgentCallbacks{}
 		if cfg.Compaction {
 			policy, policyErr := compaction.New(compaction.Config{InputWindowTokens: 1 << 30})
 			if policyErr != nil {
@@ -346,7 +359,7 @@ func NewWorker(parent context.Context, cfg WorkerConfig) (w *Worker, err error) 
 				return policy.Compact(c)
 			}
 		}
-		s, sessionErr := sdk.NewSession(ctx, &sdk.Agent{Name: identity, Parameters: agentctx.AgentParameters{Model: m, SystemPrompt: "Resource probe for " + identity, MaxModelCalls: 128}, Tools: []tool.Tool{w.echo(index)}, Callbacks: callbacks}, sdk.SessionConfig{Messaging: binding, TranscriptDir: cfg.TranscriptDir})
+		s, sessionErr := sdk.NewSession(ctx, &sdk.Agent{Name: identity, Parameters: agentctx.AgentParameters{Model: m, SystemPrompt: "Resource probe for " + identity, MaxModelCalls: 128}, Tools: []tool.Tool{w.echo(index)}, Callbacks: callbacks}, sdk.SessionConfig{Tracing: w.tracing, Messaging: binding, TranscriptDir: cfg.TranscriptDir})
 		if sessionErr != nil {
 			return nil, sessionErr
 		}
@@ -810,6 +823,7 @@ func (w *Worker) Close(ctx context.Context) error {
 	}
 	w.closed = true
 	var errs []error
+	errs = append(errs, w.tracing.Shutdown(ctx))
 	if w.profile != nil {
 		if w.profileStarted {
 			pprof.StopCPUProfile()

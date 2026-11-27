@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/tfukaza/zenloop/sdk/skill"
@@ -30,7 +31,7 @@ func catalogNotice(before, after *preparedDefinition, patch AgentUpdate) string 
 			if !found {
 				catalogChange(&b, "skill", "added", s.Name)
 				changed = true
-			} else if previous != s {
+			} else if !reflect.DeepEqual(previous, s) {
 				catalogChange(&b, "skill", "updated", s.Name)
 				changed = true
 			}

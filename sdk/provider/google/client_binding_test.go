@@ -9,7 +9,7 @@ func bindGoogleModel(connection google.ClientConfig, config google.ModelConfig) 
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(config)
+	m, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}

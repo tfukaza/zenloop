@@ -14,7 +14,11 @@ func (t workerTool1) Definition() tool.Definition {
 	t.ConfigureDefinition(&d)
 	return d
 }
-func (t workerTool1) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t workerTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (t workerTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
 	return output, err

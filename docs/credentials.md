@@ -1,7 +1,7 @@
 # Credentials and named clients
 
 Environment variables are the default for unattended applications. No keychain
-fallback is used. Configure source references per named client in `.agent/config.yaml`:
+fallback is used. Configure source references per named client in `.zenloop/config.yaml`:
 
 ```yaml
 session:

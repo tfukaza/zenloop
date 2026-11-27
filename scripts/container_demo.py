@@ -34,7 +34,7 @@ def run_demo(image, model, output, timeout=180, *, base_url=None):
         raise ValueError("ANTHROPIC_API_KEY must be supplied through the environment")
     output = output.resolve()
     demo.prepare(output, model, source="env", base_url=base_url)
-    config_path = output / "workspace/.agent/config.yaml"
+    config_path = output / "workspace/.zenloop/config.yaml"
     config = json.loads(config_path.read_text())
     config["session"]["clients"]["anthropic"]["connection"]["credential"]["variable"] = "ANTHROPIC_API_KEY"
     demo.write_json(config_path, config)

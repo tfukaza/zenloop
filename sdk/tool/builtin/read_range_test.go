@@ -48,14 +48,14 @@ func TestReadNumberedRanges(t *testing.T) {
 				Next       *int `json:"next_line"`
 				Truncated  bool
 			}
-			if err := json.Unmarshal(data, &out); err != nil {
+			if err := json.Unmarshal(data.Data, &out); err != nil {
 				t.Fatal(err)
 			}
 			if out.Path != "file" || out.Text != tc.want || out.First != tc.first || out.Last != tc.last || out.Truncated != tc.truncated {
-				t.Fatalf("result=%s", data)
+				t.Fatalf("result=%v", data)
 			}
 			if tc.next == 0 && out.Next != nil || tc.next != 0 && (out.Next == nil || *out.Next != tc.next) {
-				t.Fatalf("next_line=%s", data)
+				t.Fatalf("next_line=%v", data)
 			}
 		})
 	}
@@ -77,7 +77,7 @@ func TestReadDefaultPageAndValidation(t *testing.T) {
 		Next      *int `json:"next_line"`
 		Truncated bool
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Count(out.Text, "\n") != 2000 || !strings.HasSuffix(out.Text, "2000: x\n") || !out.Truncated || out.Next == nil || *out.Next != 2001 {
@@ -99,7 +99,7 @@ func TestReadDefaultPageAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Count(out.Text, "\n") != 2000 || !strings.HasPrefix(out.Text, "2: x\n") || !strings.HasSuffix(out.Text, "2001: x\n") || out.Next == nil || *out.Next != 2002 || !out.Truncated {

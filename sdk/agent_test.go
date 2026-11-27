@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -43,9 +44,13 @@ func spec(name string) tool.Definition {
 	return tool.Definition{Name: name, Parameters: map[string]any{"type": "object", "properties": map[string]any{}}, OutputSchema: tool.TextSchema()}
 }
 
-func mustSession(t *testing.T, cfg sdk.Agent) *sdk.Session {
+func mustSession(t *testing.T, cfg sdk.Agent, providers ...*tracing.Provider) *sdk.Session {
 	t.Helper()
-	a, err := sdk.NewSession(context.Background(), &cfg, sdk.SessionConfig{})
+	config := sdk.SessionConfig{}
+	if len(providers) > 0 {
+		config.Tracing = providers[0]
+	}
+	a, err := sdk.NewSession(context.Background(), &cfg, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +130,7 @@ func TestBoundedConcurrencyAndStableResults(t *testing.T) {
 	started := make(chan string, 8)
 	finished := make(chan string, 8)
 	var active, peak atomic.Int32
-	var events []sdk.Event // callback serialization is checked by the race detector.
+	var events []tracing.Event // The native recording processor synchronizes concurrent callbacks.
 	names := []string{"read", "write", "bash", "custom", "other"}
 	releases := make(map[string]chan struct{}, len(names))
 	var tools []tool.Tool
@@ -170,13 +175,12 @@ func TestBoundedConcurrencyAndStableResults(t *testing.T) {
 		}
 		return completion("done"), nil
 	})
-	agent := mustSession(t, sdk.Agent{Tools: tools, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(ctx sdk.EventContext) {
+	agent := mustSession(t, sdk.Agent{Tools: tools, Callbacks: sdk.AgentCallbacks{}, Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 2}}, traceEvents(t, []func(traceObservation){func(ctx traceObservation) {
 		events = append(events, ctx.Event)
-		if ctx.Event.Kind == sdk.ToolEnd {
-			finished <- ctx.Event.ToolName
+		if ctx.Event.Kind == "tool_end" {
+			finished <- ctx.Event.Attributes["tool"]
 		}
-	}}}, Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 2},
-	})
+	}}))
 	run, err := sdk.StartTaskForTest(agent, "go")
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +226,7 @@ func TestBoundedConcurrencyAndStableResults(t *testing.T) {
 	if peak.Load() != 2 {
 		t.Fatalf("peak concurrency = %d", peak.Load())
 	}
-	if len(events) != 18 || events[0].Kind != sdk.TaskStart || events[len(events)-1].Kind != sdk.TaskEnd {
+	if len(events) != 23 || events[0].Kind != "task_start" || events[len(events)-1].Kind != "task_end" {
 		t.Fatalf("events: %+v", events)
 	}
 }
@@ -394,26 +398,25 @@ func TestTaskEndKeepsSessionBusy(t *testing.T) {
 		}
 	}()
 	var first atomic.Bool
-	a := mustSession(t, sdk.Agent{Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(ctx sdk.EventContext) {
+	a := mustSession(t, sdk.Agent{Callbacks: sdk.AgentCallbacks{}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}}, traceEvents(t, []func(traceObservation){func(ctx traceObservation) {
 		e := ctx.Event
-		if e.Kind == sdk.TaskEnd && first.CompareAndSwap(false, true) {
+		if e.Kind == "task_end" && first.CompareAndSwap(false, true) {
 			close(ending)
 			<-release
 		}
-	}}}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })},
-	})
+	}}))
 	s := a
 	done := make(chan error, 1)
 	go func() { _, err := runSession(s, context.Background(), "first"); done <- err }()
-	awaitSignal(t, ending, "TaskEnd callback")
+	awaitSignal(t, ending, "task_end callback")
 	if _, err := runSession(s, context.Background(), "overlap"); !errors.Is(err, sdk.ErrBusy) {
-		t.Errorf("run accepted during TaskEnd: %v", err)
+		t.Errorf("run accepted during task_end: %v", err)
 	}
 	if s.History().Len() != 2 {
-		t.Error("TaskEnd cannot inspect final history")
+		t.Error("task_end cannot inspect final history")
 	}
 	close(release)
-	if err := awaitError(t, done, "TaskEnd completion"); err != nil {
+	if err := awaitError(t, done, "task_end completion"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runSession(s, context.Background(), "next"); err != nil {
@@ -451,7 +454,7 @@ func runSession(s *sdk.Session, ctx context.Context, message string) (sdk.TaskRe
 	return result, err
 }
 
-func TestReasoningEventsCannotMutateHistoryOrUsage(t *testing.T) {
+func TestModelObserversCannotMutateHistoryOrUsage(t *testing.T) {
 	count := int64(7)
 	m := modelFunc(func(context.Context, model.Request) (model.Response, error) {
 		r := completion("answer")
@@ -462,15 +465,11 @@ func TestReasoningEventsCannotMutateHistoryOrUsage(t *testing.T) {
 		r.Metadata.InputTransformations = json.RawMessage(`[]`)
 		return r, nil
 	})
-	session := mustSession(t, sdk.Agent{Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(ctx sdk.EventContext) {
-		e := ctx.Event
-		if e.Kind == sdk.ModelEnd {
-			e.Reasoning = model.List[string]{}
-			*e.Usage.ReasoningTokens = 99
-			e.Metadata.InputTransformations[0] = 'x'
-		}
-	}}}, Parameters: agentctx.AgentParameters{Model: m},
-	})
+	session := mustSession(t, sdk.Agent{Callbacks: sdk.AgentCallbacks{AfterModel: []sdk.AfterModelCallback{func(c sdk.ModelResultContext) {
+		c.Response.Message = model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "changed"})
+		*c.Response.Usage.ReasoningTokens = 99
+		c.Response.Metadata.InputTransformations[0] = 'x'
+	}}}, Parameters: agentctx.AgentParameters{Model: m}})
 	handle, err := sdk.StartTaskForTest(session, "hello")
 	if err != nil {
 		t.Fatal(err)
@@ -559,22 +558,19 @@ func TestSchemaValidationRecoversBeforeHandlerExecution(t *testing.T) {
 	session := mustSession(t, sdk.Agent{Tools: []tool.Tool{tooltest.Fixture{Spec: definition, Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		handled.Add(1)
 		return tool.Text("accepted"), nil
-	}}}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(ctx sdk.EventContext) {
+	}}}, Callbacks: sdk.AgentCallbacks{}, Parameters: agentctx.AgentParameters{Model: m},
+	}, traceEvents(t, []func(traceObservation){func(ctx traceObservation) {
 		event := ctx.Event
-		if event.Kind == sdk.ToolEnd && event.Err != nil {
-			var validation *tool.ArgumentValidationError
-			if errors.As(event.Err, &validation) {
-				validationErrors.Add(1)
-			}
+		if event.Kind == "tool_end" && event.Attributes["outcome"] == "error" {
+			validationErrors.Add(1)
 		}
-	}}}, Parameters: agentctx.AgentParameters{Model: m},
-	})
+	}}))
 	result, err := runSession(session, context.Background(), "validate and recover")
 	if err != nil || result.Text != "recovered" {
 		t.Fatalf("run failed instead of recovering: %+v %v", result, err)
 	}
 	if validationErrors.Load() < 2 {
-		t.Fatalf("schema errors not surfaced as typed tool events: %d", validationErrors.Load())
+		t.Fatalf("schema errors not surfaced as failed tool events: %d", validationErrors.Load())
 	}
 	followup, err := runSession(session, context.Background(), "next")
 	if err != nil || followup.Text != "follow-up" {

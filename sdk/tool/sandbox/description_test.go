@@ -72,7 +72,7 @@ func TestSandboxCatalogUsesInvokingModel(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !strings.Contains(defs[0].Description(), `"description":"current-model"`) {
-					t.Fatalf("model description: %s", defs[0].Description())
+					t.Fatalf("model description: %v", defs[0].Description())
 				}
 			}
 			_, err = e.CodeTool().Execute(c, []byte(`{"code":"pass"}`))

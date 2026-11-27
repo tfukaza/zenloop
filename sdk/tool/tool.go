@@ -13,6 +13,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/resource"
 	"github.com/tfukaza/zenloop/sdk/wordid"
 	"github.com/tfukaza/zenloop/sdk/work"
 	"github.com/tfukaza/zenloop/sdk/workspace"
@@ -24,11 +25,20 @@ import (
 // allocator for nested calls; use the execution context for cancellation.
 type Context struct {
 	context.Context
-	Agent  *agentctx.Agent
-	CallID string
-	Files  *workspace.FS
-	Work   work.Controller
-	IDs    wordid.Allocator
+	Agent     *agentctx.Agent
+	CallID    string
+	Resources *resource.FS
+	Files     *workspace.FS
+	Work      work.Controller
+	IDs       wordid.Allocator
+	// AllowTool restricts nested bridge catalogs and invocations. Nil uses the
+	// bridge's configured host policy without an additional agent restriction.
+	AllowTool func(string) bool
+	// InvokeTool runs a configured bridge registry call through the invoking
+	// agent's hooks and limits. Trusted bridges supply their own frozen registry.
+	InvokeTool func(context.Context, *Registry, model.ToolCall) (Result, error)
+	// ResolveTool supplies the invoking agent's frozen binding for schema and policy parity.
+	ResolveTool func(string) (Tool, bool)
 }
 
 // Definition describes an executable tool. Schemas are snapshotted at registration;
@@ -46,6 +56,9 @@ type Definition struct {
 type DescriptionContext struct {
 	context.Context
 	Agent *agentctx.Agent
+	// AllowTool restricts tools advertised by nested bridges; nil preserves
+	// their configured host catalog when no runtime agent owns the description.
+	AllowTool func(string) bool
 }
 
 // DescriptionCallback replaces static guidance before each model request. Empty
@@ -58,7 +71,7 @@ type DescriptionCallback func(DescriptionContext) (string, error)
 // The harness passes Execute independently owned argument bytes for each call.
 type Tool interface {
 	Definition() Definition
-	Execute(Context, json.RawMessage) (json.RawMessage, error)
+	Execute(Context, json.RawMessage) (Result, error)
 }
 
 // Implementation unwraps SDK metadata, validation, and scheduling decorators.

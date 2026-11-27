@@ -115,6 +115,16 @@
     "group": "Advanced"
   },
   {
+    "slug": "advanced/tracing",
+    "title": "Tracing and telemetry",
+    "group": "Advanced"
+  },
+  {
+    "slug": "advanced/tool-workers",
+    "title": "Container deployment and tool isolation",
+    "group": "Advanced"
+  },
+  {
     "slug": "harness/first-task",
     "title": "Run your first coding task",
     "group": "Coding harness"
@@ -193,5 +203,15 @@
     "slug": "garden/api",
     "title": "Garden API and CLI reference",
     "group": "Garden"
+  },
+  {
+    "slug": "decisions",
+    "title": "Native decision models",
+    "group": "Core SDK"
+  },
+  {
+    "slug": "images",
+    "title": "Image input",
+    "group": "Core SDK"
   }
 ]

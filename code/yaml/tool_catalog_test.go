@@ -13,7 +13,7 @@ import (
 )
 
 func TestToolCatalogNamesAndConstruction(t *testing.T) {
-	want := []string{"bash", "cancel_background", "edit", "execute_code", "glob", "list_background", "read", "search", "wait_agent", "wait_tool", "write"}
+	want := []string{"bash", "cancel_background", "edit", "execute_code", "glob", "list_background", "read", "search", "view_image", "wait_agent", "wait_tool", "write"}
 	names := code.ToolNames()
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("tool names=%v", names)

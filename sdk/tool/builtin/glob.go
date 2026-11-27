@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/resource"
 	"path/filepath"
 	"strings"
 
@@ -15,8 +16,6 @@ const (
 	GlobDescription = "Find regular files with an absolute or relative glob pattern: *, ?, character classes, and whole-segment ** for zero or more directory levels. path is an absolute or session-relative directory (default .); absolute patterns override it. Results retain absolute or session-relative paths in deterministic directory order. Hidden and ignored files and .git metadata are included. Symlinks are followed; ancestor directory cycles and special files are skipped. limit is capped by host policy; results report truncation and next_cursor. Continue with cursor and the same query arguments; pages are exact on unchanged files and best effort after changes."
 )
 
-// zenloop:input-schema schemas/glob.input.json
-// zenloop:output-schema schemas/glob.output.json
 type Glob struct{ MaxResults, MaxOutputBytes int }
 
 type GlobInput struct {
@@ -48,6 +47,11 @@ func (g Glob) Run(c tool.Context, args GlobInput) (*GlobOutput, error) {
 		scope = "."
 	}
 	pattern := filepath.ToSlash(args.Pattern)
+	if resource.IsURI(pattern) {
+		scheme, tail, _ := strings.Cut(pattern, "://")
+		scope = scheme + "://"
+		pattern = tail
+	}
 	if pattern == "" {
 		return nil, fmt.Errorf("glob pattern must be nonempty")
 	}
@@ -73,6 +77,10 @@ func (g Glob) Run(c tool.Context, args GlobInput) (*GlobOutput, error) {
 		return nil, err
 	}
 	host, err := c.Files.Resolve(scope)
+	if resource.IsURI(scope) {
+		host = scope
+		err = nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +93,7 @@ func (g Glob) Run(c tool.Context, args GlobInput) (*GlobOutput, error) {
 		Scope, Host, WorkingDir         string
 		Pattern                         []string
 		Limit, HostResults, OutputBytes int
-	}{scope, host, c.Files.WorkingDir(), matcher.segments, limit, hostResults, maxOutput})
+	}{scope, host, c.Files.WorkingDir() + resourceVersion(c), matcher.segments, limit, hostResults, maxOutput})
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +114,7 @@ func (g Glob) Run(c tool.Context, args GlobInput) (*GlobOutput, error) {
 	}
 	var positions []searchPosition
 	hasMore := false
-	err = walkHostSearchAfter(c, host, after, false, func(_ string, relative string) error {
+	err = walkResourceOrHost(c, host, after, false, func(_ string, relative string) error {
 		if !matcher.matches(filepath.ToSlash(relative)) {
 			return nil
 		}

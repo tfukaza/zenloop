@@ -72,6 +72,7 @@ func TestStaticPromptAndCallbackPrecedence(t *testing.T) {
 
 func TestDefinitionIsSnapshottedAtConstruction(t *testing.T) {
 	dir := t.TempDir()
+	phase1File(t, dir, "original/SKILL.md", "INITIAL CONTENT")
 	originalTool := spec("original_tool")
 	originalTool.Parameters["properties"] = map[string]any{"value": map[string]any{"type": "string"}}
 	tools := []tool.Tool{tooltest.Fixture{Spec: originalTool, Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
@@ -88,7 +89,7 @@ func TestDefinitionIsSnapshottedAtConstruction(t *testing.T) {
 		if err != nil {
 			return model.Response{}, err
 		}
-		if strings.TrimSpace(sections["system-prompt"]) != "original guidance" || !strings.Contains(sections["skills"], "Original skill description") || !strings.Contains(sections["skills"], "original-skill") || strings.Contains(req.SystemPrompt(), "replacement") {
+		if strings.TrimSpace(sections["system-prompt"]) != "original guidance" || !strings.Contains(sections["system-metadata"], "skills://") || strings.Contains(sections["skills"], "Original skill description") || strings.Contains(req.SystemPrompt(), "replacement") {
 			return model.Response{}, fmt.Errorf("changed capabilities or guidance: %s", req.SystemPrompt())
 		}
 		if req.Tools().Len() != 2 || req.Tools().At(0).Name() != "original_tool" || req.Tools().At(1).Name() != "load_skill" {
@@ -131,10 +132,7 @@ func TestDefinitionIsSnapshottedAtConstruction(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	// No file existed at construction; loading must observe this later file.
-	if err := os.Mkdir(filepath.Join(dir, "original"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	// Contents remain live after membership has been snapshotted.
 	if err := os.WriteFile(filepath.Join(dir, "original", "SKILL.md"), []byte("ORIGINAL FILE CONTENT"), 0600); err != nil {
 		t.Fatal(err)
 	}

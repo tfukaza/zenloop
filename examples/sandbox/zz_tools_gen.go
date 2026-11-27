@@ -14,7 +14,11 @@ func (t exampleTool1) Definition() tool.Definition {
 	d := tool.Definition{Name: "lookup_issue", Description: "Look up an issue by number.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"id": map[string]any{"description": "Issue number", "maximum": int64(9223372036854775807), "minimum": int64(-9223372036854775808), "type": "integer"}}, "required": []any{"id"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"id": map[string]any{"maximum": int64(9223372036854775807), "minimum": int64(-9223372036854775808), "type": "integer"}, "state": map[string]any{"description": "Issue status", "type": "string"}, "title": map[string]any{"type": "string"}}, "required": []any{"id", "title", "state"}, "type": "object"}}
 	return d
 }
-func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (t exampleTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var input issueInput
 	if err := tool.DecodeArguments(raw, &input); err != nil {
 		return nil, err

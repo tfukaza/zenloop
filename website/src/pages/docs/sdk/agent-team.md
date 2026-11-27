@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 	// These recipes describe specialists; registering them does not start work.
-	riskReviewer := &sdk.Agent{Clients: clients,
+	riskReviewer := &sdk.Agent{
 		Name:        "risk_reviewer",
 		Description: "Identify operational risks in a website migration plan.",
 		Parameters: agentctx.AgentParameters{
@@ -33,7 +29,7 @@ func example(ctx context.Context) error {
 			SystemPrompt: "Review the supplied plan for operational risks. Return a short list of risks and mitigations.",
 		},
 	}
-	validationReviewer := &sdk.Agent{Clients: clients,
+	validationReviewer := &sdk.Agent{
 		Name:        "validation_reviewer",
 		Description: "Recommend validation checks for a website migration plan.",
 		Parameters: agentctx.AgentParameters{
@@ -41,7 +37,7 @@ func example(ctx context.Context) error {
 			SystemPrompt: "Review the supplied plan and propose a short validation checklist before publication.",
 		},
 	}
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "lead",
 		Parameters: agentctx.AgentParameters{
 			Model: m,
@@ -97,7 +93,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/builtin"
@@ -110,16 +105,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 	// These recipes describe specialists; registering them does not start work.
-	riskReviewer := &sdk.Agent{Clients: clients,
+	riskReviewer := &sdk.Agent{
 		Name:        "risk_reviewer",
 		Description: "Identify operational risks in a website migration plan.",
 		Parameters: agentctx.AgentParameters{
@@ -127,7 +118,7 @@ func run() error {
 			SystemPrompt: "Review the supplied plan for operational risks. Return a short list of risks and mitigations.",
 		},
 	}
-	validationReviewer := &sdk.Agent{Clients: clients,
+	validationReviewer := &sdk.Agent{
 		Name:        "validation_reviewer",
 		Description: "Recommend validation checks for a website migration plan.",
 		Parameters: agentctx.AgentParameters{
@@ -135,7 +126,7 @@ func run() error {
 			SystemPrompt: "Review the supplied plan and propose a short validation checklist before publication.",
 		},
 	}
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "lead",
 		Parameters: agentctx.AgentParameters{
 			Model: m,
@@ -209,4 +200,6 @@ The host starts one root task and prints its final answer. The lead is instructe
 - [Workspaces, identities, and credentials](/docs/sdk/resources/)
 - [Messaging interfaces and delivery](/docs/sdk/messaging/)
 - [SDK package and API index](/docs/sdk/api/)
+- [Native decision models](/docs/decisions/)
+- [Image input](/docs/images/)
 

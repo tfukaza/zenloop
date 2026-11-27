@@ -2,10 +2,11 @@ package sdk
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"slices"
 	"strings"
 
@@ -39,7 +40,7 @@ func (s *sessionRuntime) watchInbox(a *Session) {
 				a.mu.Unlock()
 				if disabled {
 					if idle {
-						a.emitDeliveryEvent(a.ctx, "", WakeSuppressed, DeliveryEvent{Reason: IdleWakeupDelivery}, nil)
+						a.emitDeliveryEvent(a.ctx, "", tracing.EventWakeSuppressed, deliveryEvent{Reason: IdleWakeupDelivery}, nil)
 					}
 					continue
 				}
@@ -157,11 +158,11 @@ func (a *Session) deliverBatch(ctx context.Context, taskID string, reason Delive
 		a.rejectPending(ErrAgentFailed)
 		a.mu.Unlock()
 	}
-	kind, disposition := DeliveryCommitted, DeliveryDelivered
+	kind, disposition := tracing.EventDeliveryCommitted, DeliveryDelivered
 	if errors.Is(err, errDeliveryDeferred) {
-		kind, disposition, err = DeliveryDeferred, DeliveryDeferredDisposition, nil
+		kind, disposition, err = tracing.EventDeliveryDeferred, DeliveryDeferredDisposition, nil
 	} else if errors.Is(err, errWakeSuppressed) {
-		kind, disposition, err = WakeSuppressed, DeliveryWakeSuppressed, nil
+		kind, disposition, err = tracing.EventWakeSuppressed, DeliveryWakeSuppressed, nil
 	} else if err != nil {
 		disposition = DeliveryFailed
 	}
@@ -174,8 +175,8 @@ func (a *Session) deliverBatch(ctx context.Context, taskID string, reason Delive
 		}
 	}
 	if count > 0 && (saved > 0 || err == nil) {
-		if len(callbacks.OnEvent) > 0 {
-			a.emitWorkEvent(ctx, definition, taskID, Event{Kind: kind, Delivery: &DeliveryEvent{Reason: reason, Count: count, Bytes: bytes}, Err: err})
+		if a.session.tracing != nil {
+			a.emitWorkEvent(ctx, taskID, diagnosticEvent{Kind: kind, Delivery: &deliveryEvent{Reason: reason, Count: count, Bytes: bytes}, Err: err})
 		}
 	}
 	return saved, err
@@ -186,10 +187,9 @@ func (a *Session) deliveryContext(ctx context.Context, definition *preparedDefin
 		Messages: slices.Clone(messages), Limits: a.session.delivery.Limits, Reason: reason}
 }
 
-func (a *Session) emitDeliveryEvent(ctx context.Context, taskID string, kind EventKind, delivery DeliveryEvent, err error) {
-	d := a.configuration()
-	if len(d.callbacks.OnEvent) > 0 {
-		a.emitWorkEvent(ctx, d, taskID, Event{Kind: kind, Delivery: &delivery, Err: err})
+func (a *Session) emitDeliveryEvent(ctx context.Context, taskID string, kind string, delivery deliveryEvent, err error) {
+	if a.session.tracing != nil {
+		a.emitWorkEvent(ctx, taskID, diagnosticEvent{Kind: kind, Delivery: &delivery, Err: err})
 	}
 }
 
@@ -225,7 +225,7 @@ type completion struct {
 	name   string
 	status work.Status
 	text   string
-	data   json.RawMessage
+	data   tool.Result
 	err    error
 }
 
@@ -241,7 +241,7 @@ func (c completion) message() string {
 	b.WriteString(string(c.status))
 	b.WriteString("</status><output>")
 	if c.kind == work.ToolKind {
-		result := model.ToolResultInput{CallID: c.id, Name: c.name, Data: c.data}
+		result := model.ToolResultInput{CallID: c.id, Name: c.name, Data: c.data.Data, Content: c.data.Content}
 		if c.err != nil {
 			result.Error = &model.ToolError{Message: c.err.Error()}
 		}
@@ -272,7 +272,23 @@ func (a *Session) drainCompletions(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return applied, err
 		}
-		if err := a.appendMessage(model.NewMessage(model.MessageInput{Role: model.User, Text: c.message()})); err != nil {
+		input := model.MessageInput{Role: model.User, Text: c.message()}
+		if c.kind == work.ToolKind {
+			result := model.ToolResultInput{CallID: c.id, Name: c.name, Data: c.data.Data, Content: c.data.Content}
+			if c.err != nil {
+				result.Error = &model.ToolError{Message: c.err.Error()}
+			}
+			input.BackgroundResults = []model.ToolResult{model.NewToolResult(result)}
+			for _, part := range result.Content {
+				if !part.Image.Empty() {
+					if input.Content == nil {
+						input.Content = []model.ContentPart{{Text: input.Text}}
+					}
+					input.Content = append(input.Content, part)
+				}
+			}
+		}
+		if err := a.appendMessage(model.NewMessage(input)); err != nil {
 			return applied, err
 		}
 		a.mu.Lock()

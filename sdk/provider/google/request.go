@@ -20,6 +20,10 @@ type functionTool struct {
 }
 
 func (m *Model) input(req model.Request) (map[string]any, error) {
+	if err := providerutil.ValidateImages(m, req); err != nil {
+		return nil, err
+	}
+
 	compatible := func(native model.Replay) bool {
 		return native.Provider() == "google" && native.Model() == m.name && native.Endpoint() == m.client.BaseURL
 	}
@@ -32,7 +36,11 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 	for _, msg := range messages {
 		switch msg.Role() {
 		case model.User:
-			history = append(history, map[string]any{"type": "user_input", "content": []any{map[string]any{"type": "text", "text": msg.PreparedText()}}})
+			content := []any{map[string]any{"type": "text", "text": msg.PreparedText()}}
+			if providerutil.HasImages(msg.Content()) {
+				content = providerutil.ImageParts(msg.Content(), "google")
+			}
+			history = append(history, map[string]any{"type": "user_input", "content": content})
 		case model.Assistant:
 			if native := msg.Replay(); compatible(native) {
 				for _, step := range native.Blocks().All() {
@@ -48,7 +56,11 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 			}
 		case model.Tool:
 			for _, result := range msg.ToolResults().All() {
-				history = append(history, map[string]any{"type": "function_result", "call_id": providerutil.ResultID(result), "name": result.Name(), "is_error": result.HasError(), "result": []any{map[string]any{"type": "text", "text": result.PreparedEnvelope()}}})
+				content := []any{map[string]any{"type": "text", "text": result.PreparedEnvelope()}}
+				if providerutil.HasImages(result.Content()) {
+					content = providerutil.ToolImageParts(result, "google")
+				}
+				history = append(history, map[string]any{"type": "function_result", "call_id": providerutil.ResultID(result), "name": result.Name(), "is_error": result.HasError(), "result": content})
 			}
 		default:
 			return nil, fmt.Errorf("google: unsupported history role %q", msg.Role())
@@ -63,4 +75,9 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 		fields["tools"] = tools
 	}
 	return fields, nil
+}
+
+// ImageInputFormats reports image formats supported by this adapter.
+func (m *Model) ImageInputFormats() []string {
+	return []string{"image/png", "image/jpeg", "image/webp"}
 }

@@ -18,7 +18,7 @@ func unsetEnv(t *testing.T, name string) {
 }
 
 func TestEnvironmentVariables(t *testing.T) {
-	for provider, want := range map[string][]string{"openai": {"OPENAI_API_KEY"}, "anthropic": {"ANTHROPIC_API_KEY"}, "google": {"GOOGLE_API_KEY", "GEMINI_API_KEY"}, "inception": {"INCEPTION_API_KEY"}, "unknown": nil} {
+	for provider, want := range map[string][]string{"openai": {"OPENAI_API_KEY"}, "anthropic": {"ANTHROPIC_API_KEY"}, "google": {"GOOGLE_API_KEY", "GEMINI_API_KEY"}, "inception": {"INCEPTION_API_KEY"}, "openrouter": {"OPENROUTER_API_KEY"}, "typesafe": {"TYPESAFE_API_KEY"}, "unknown": nil} {
 		got := EnvironmentVariables(provider)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s names=%v want %v", provider, got, want)

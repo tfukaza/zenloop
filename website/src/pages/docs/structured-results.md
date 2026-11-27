@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "planner",
 		Parameters: agentctx.AgentParameters{
 			Model: m,
@@ -86,7 +82,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
@@ -97,16 +92,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "planner",
 		Parameters: agentctx.AgentParameters{
 			Model: m,
@@ -214,7 +205,7 @@ does not establish the factual accuracy of generated values.
 
 ## Coding harness configuration
 
-Set `output_schema` in `.agent/config.yaml` for the root agent:
+Set `output_schema` in `.zenloop/config.yaml` for the root agent:
 
 ```yaml
 output_schema:

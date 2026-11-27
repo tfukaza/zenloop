@@ -14,7 +14,6 @@ func (c AgentCallbacks) clone() AgentCallbacks {
 	c.AfterTool = slices.Clone(c.AfterTool)
 	c.BeforeDelivery = slices.Clone(c.BeforeDelivery)
 	c.AfterDelivery = slices.Clone(c.AfterDelivery)
-	c.OnEvent = slices.Clone(c.OnEvent)
 	return c
 }
 
@@ -57,11 +56,6 @@ func (c AgentCallbacks) validate() error {
 	for i, hook := range c.AfterDelivery {
 		if hook == nil {
 			return fmt.Errorf("AfterDelivery hook %d is nil", i)
-		}
-	}
-	for i, hook := range c.OnEvent {
-		if hook == nil {
-			return fmt.Errorf("OnEvent hook %d is nil", i)
 		}
 	}
 	return nil

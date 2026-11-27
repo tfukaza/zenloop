@@ -58,6 +58,7 @@ func (s sessionDocument) settings() code.SessionSettings {
 }
 
 type rootConfig struct {
+	MCP      code.MCPConfig         `yaml:"mcp"`
 	Session  sessionDocument        `yaml:"session"`
 	Defaults code.AgentConfigUpdate `yaml:"defaults"`
 	Root     code.AgentConfigUpdate `yaml:"root"`
@@ -86,6 +87,18 @@ func variableValue(value *string) string {
 }
 
 func readRootConfig(ctx context.Context, files *workspace.FS) (rootConfig, error) {
+	for _, move := range [][2]string{
+		{".agent/config.yaml", rootConfigPath},
+		{".agent/subagent", subagentDirectory},
+		{".agent/docs", ".zenloop/docs"},
+		{".agent/skills", skillDirectory},
+	} {
+		if _, err := files.Stat(move[0]); err == nil {
+			return rootConfig{}, fmt.Errorf("legacy Zenloop configuration at %s: migrate to %s", move[0], move[1])
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return rootConfig{}, fmt.Errorf("check legacy configuration %s: %w", move[0], err)
+		}
+	}
 	text, err := files.ReadText(ctx, rootConfigPath, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return rootConfig{}, nil

@@ -23,7 +23,11 @@ type identifyingAgentTool struct{}
 func (identifyingAgentTool) Definition() tool.Definition {
 	return tool.Definition{Name: "identity", Parameters: map[string]any{"type": "object", "properties": map[string]any{"value": map[string]any{"type": "string"}}, "required": []string{"value"}, "additionalProperties": false}, OutputSchema: tool.TextSchema()}
 }
-func (identifyingAgentTool) Execute(tool.Context, json.RawMessage) (json.RawMessage, error) {
+func (t identifyingAgentTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (identifyingAgentTool) executeObject(tool.Context, json.RawMessage) (json.RawMessage, error) {
 	return nil, errors.New("unbound tool")
 }
 func (identifyingAgentTool) ExecutionOptions() tool.ExecutionOptions {
@@ -103,8 +107,8 @@ func TestCapabilityUpdatesKeepToolExecutionCostStable(t *testing.T) {
 		selected := session.Definition().Tools[0]
 		return testing.AllocsPerRun(10, func() {
 			data, err := selected.Execute(tool.Context{Context: t.Context()}, json.RawMessage(`{}`))
-			if err != nil || string(data) != string(payload) {
-				t.Fatalf("data=%s err=%v", data, err)
+			if err != nil || string(data.Data) != string(payload) {
+				t.Fatalf("data=%v err=%v", data, err)
 			}
 		})
 	}

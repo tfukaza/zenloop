@@ -13,7 +13,15 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
+
+type notificationProcessor struct {
+	tracing.ProcessorBase
+	notify func(tracing.Event)
+}
+
+func (p notificationProcessor) OnEvent(_ context.Context, e tracing.Event) { p.notify(e) }
 
 func awaitArrival(t *testing.T, ctx context.Context, arrivals <-chan struct{}) {
 	t.Helper()
@@ -109,20 +117,25 @@ func TestSDKRemoteDeferredPolicyStaysIdleAcrossSharedClientConsume(t *testing.T)
 	shared := g.client(t)
 	producer := registered(t, g.client(t), "producer")
 	siblingArrivals := make(chan struct{}, 2)
+	provider, err := tracing.NewProvider(tracing.Config{Processors: []tracing.Processor{notificationProcessor{notify: func(e tracing.Event) {
+		if e.Kind == tracing.EventWakeSuppressed {
+			select {
+			case siblingArrivals <- struct{}{}:
+			default:
+			}
+		}
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
 	sibling, err := sdk.NewSession(t.Context(),
 		&sdk.Agent{
 			Parameters: agentctx.AgentParameters{Model: sdkDeliveryModel(func(context.Context, model.Request) (model.Response, error) {
 				t.Error("sibling manual insertion invoked a model")
 				return model.Response{}, errors.New("unexpected sibling inference")
-			})}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-				if c.Event.Kind == sdk.WakeSuppressed {
-					select {
-					case siblingArrivals <- struct{}{}:
-					default:
-					}
-				}
-			}}},
-		}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: shared,
+			})},
+		}, sdk.SessionConfig{Tracing: provider, WorkingDir: t.TempDir(), Messaging: shared,
 			Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true},
 		})
 	if err != nil {

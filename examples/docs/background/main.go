@@ -11,7 +11,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/builtin"
@@ -24,16 +23,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model: m,
@@ -61,7 +56,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(output))
+	fmt.Println(string(output.Data))
 	err = session.Start("Suggest three steps for reviewing a small Go project.")
 	if err != nil {
 		return err

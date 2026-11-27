@@ -51,8 +51,8 @@ func localRunObserved(t *testing.T, ctx context.Context, e *Executor, source str
 	args, _ := json.Marshal(map[string]string{"code": source})
 	data, err := e.CodeTool().Execute(tool.Context{Context: ctx, CallID: "outer", Agent: &agentctx.Agent{ID: "agent", Session: &agentctx.Session{ID: "session"}}, Files: files}, args)
 	var output builtin.ShellOutput
-	if len(data) > 0 {
-		if decodeErr := json.Unmarshal(data, &output); decodeErr != nil {
+	if len(data.Data) > 0 {
+		if decodeErr := json.Unmarshal(data.Data, &output); decodeErr != nil {
 			return output, decodeErr
 		}
 	}
@@ -122,8 +122,8 @@ print("passed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(definitions[0].Description(), `"output_schema"`) {
-		t.Fatal("model cannot discover result schema")
+	if strings.Contains(definitions[0].Description(), `"output_schema"`) || strings.Contains(definitions[0].Description(), `"parameters"`) {
+		t.Fatal("bridge description leaks tool schemas")
 	}
 }
 

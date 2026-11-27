@@ -1,296 +1,290 @@
-# Tool workers: API and deployment draft
+# Container deployment and tool isolation
 
-Status: architecture agreed November 15, 2026; implementation API names remain
-illustrative. gRPC with Protobuf is the selected worker protocol. Managed runtime
-launch scope remains proposed below; this document is not a current support claim.
+Use a tool worker to keep the agent loop and model credentials outside the
+environment where tools execute. Think of a laboratory glove box: the agent acts
+through tools inside the box, whose filesystem, network, and resource grants
+limit what those actions can affect.
 
-## Final architecture
+The application can itself run in a container. Keep it separate from the worker:
+putting the application and shell tools together in one container does not isolate
+those tools from the application's environment or credentials.
 
-The mental model is a laboratory glove box: the trusted application operates
-through tools into a contained execution environment. Containment limits damage
-to granted capabilities; it is not an unconditional guarantee against escapes or
-misconfigured grants.
+## Choose an isolation tier
 
-- Three placements: direct application execution, container workers, and workers
-  on VMs or dedicated machines. The agent loop and LLM credentials remain outside
-  isolated tool environments.
-- Two separate binaries, importing shared tool packages: application and worker.
-- One gRPC/Protobuf service contract across isolated placements, with generated
-  client/server plumbing and existing libraries for authentication, connection
-  management, health checks, observability, streaming, deadlines, and cancellation.
-- Restricted private networking and service discovery where available; TLS/mTLS
-  establishes service identity. Private network membership alone is not trust.
-- Generated per-tool contracts plus startup compatibility and runtime validation.
-- Worker-created tool contexts, workspace access, and subprocess environments;
-  host clients and credentials never cross the protocol boundary.
-- Fresh per-invocation execution or persistent session execution. Explicit
-  session-to-worker routing preserves state; arbitrary load balancing must not
-  move calls to another worker without an explicit recovery mechanism.
-- Infrastructure lifecycle remains separate from tool invocation. Automatic
-  transport reconnection never implies automatic replay of mutating operations.
-
-
-## Agreed direction
-
-Keep the agent loop, model clients, and LLM credentials in the trusted application.
-Tools can execute directly or in a separate worker. Use separate application and
-worker entry points and binaries; do not support an application/worker mode switch
-as the documented packaging pattern. Both binaries can import shared tool packages.
-Go closures, pointers, and live dependencies do not transfer between processes.
-
-| Placement | Tool execution | Context owner |
+| Tier | Placement | Boundary and current support |
 | --- | --- | --- |
-| Direct | Application process | Application runtime |
-| Container | Worker binary in a hardened container | Container worker |
-| Isolated worker | Worker binary in a VM or on a dedicated physical machine | Remote worker |
+| Direct | Agent and tools run in the application process | No separation from application permissions or credentials; supported without a worker |
+| Container | Agent runs in the application; tools run in a sibling worker container | Separate filesystem, environment, and resource grants with a shared kernel; demonstrated by the Compose example |
+| VM or dedicated machine | Agent runs in the application; tools run on a separate VM or physical worker | Stronger separation from application memory and storage; the protocol can reach an externally deployed worker, but Zenloop does not provision it |
 
-VMs and dedicated machines provide stronger separation, not an unconditional
-promise of complete isolation. Shared mounts, network services, management APIs,
-and exported artifacts remain part of the security boundary.
-
-Workers support two execution lifetimes: fresh per invocation and persistent per
-session. Persistent containers do not inherently provide persistent Python
-interpreters. Interpreter state must be an explicit capability. Workspace
-persistence is a separate policy; fresh workers can still share writable files.
-Worker sharing between root and child sessions must be explicit, not accidental.
-
-## Packaging and deployment
+In the latter two tiers, tool execution receives a worker-owned `tool.Context`.
+The agent's context, provider clients, and LLM credentials are not serialized into
+it. Actual protection depends on runtime configuration, mounts, network access,
+and exposed services; none of these tiers promises complete isolation.
 
 ```text
-myapp/
-  tools/                  shared tool implementations and generated contract
-  cmd/agent/main.go       application entry point
-  cmd/tool-worker/main.go worker entry point
+Application (host process or application container)
+  Agent loop / sessions / model clients / LLM credentials
+                         |
+                 Authenticated tool RPC
+                         |
+Container, VM, or dedicated machine
+  Tool worker / worker-owned context / workspace / shell
 ```
 
-Build each entry point separately. For example, for an ARM Linux worker with
-CGO-independent dependencies:
+## Run the two-container example
+
+The [Compose example](../examples/toolworker/README.md) builds two separate Go
+binaries and container images: an SDK application and a persistent tool worker.
+Both import the shared tool implementations. Compose supervises sibling containers;
+neither runs Docker inside itself or receives the Docker socket.
+
+From the repository root, with Docker Engine/Desktop and Compose running:
 
 ```sh
-go build -o bin/agent ./cmd/agent
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
-  go build -o bin/tool-worker ./cmd/tool-worker
+python3 scripts/toolworker_demo.py
 ```
 
-Choose GOARCH for the worker's deployment target. A macOS executable cannot run
-in a Linux container. Install runtime dependencies such as Python in the image.
-Only the worker executable and its required dependencies belong in that image;
-never embed credentials in either binary or image.
+This acceptance script generates temporary development certificates, builds and
+runs both services, verifies remote file and shell operations, checks deployed
+resource grants and credential separation, and cleans up its containers, networks,
+and workspace volume. No provider account or paid model is needed: the application
+uses a deterministic model that checks every tool result. Success prints JSON
+with `status: "ok"`, `services: 2`, and a successful application report.
 
-For direct execution, deploy only the application. For containers, build both
-artifacts and a worker image, then run the application. The application uses a
-trusted launcher to start and clean up worker containers automatically; developers
-need not manually start a second service. The worker receives neither the Docker
-socket nor arbitrary control over launch flags or host mounts.
+For manual operation, run:
 
-For a VM or physical machine, deploy and supervise the worker service separately,
-then configure the application with its authenticated endpoint. The application
-creates and closes logical worker sessions. Closing a session does not destroy
-externally managed infrastructure. VM provisioning is outside the tool-call API.
-
-## Worker-owned execution context
-
-In both isolated placements, the worker constructs tool.Context locally. It does
-not deserialize the host context. Its filesystem points to the worker workspace;
-its subprocess environment is explicitly configured locally. Only permitted
-metadata, call identifiers, deadlines, cancellation, and arguments cross the wire.
-Model clients, credential resolvers, host filesystem handles, and arbitrary agent
-objects do not cross it. The current broad tool.Context requires an API review to
-make this separation enforceable and clear.
-
-Every file read, search, edit, shell, and Python operation must use this boundary.
-Host callbacks are separately granted host capabilities, not isolated tools.
-Python tools.call should dispatch to the worker-local registry by default.
-Credentialed host bridges require explicit grants and independent authorization.
-
-## Backend research: communication and contracts
-
-Container boundaries do not prescribe a new application protocol. Docker exposes
-network interfaces; services can use normal service APIs. Local processes can
-instead communicate through private streams or Unix sockets. These choices are
-independent of the schema and generated-client strategy.
-
-| Approach | Contract | Transport | Assessment |
-| --- | --- | --- | --- |
-| gRPC + Protobuf | IDL generates client/server types; numbered fields support defined evolution rules | HTTP/2, normally TLS remotely | Strong service tooling, streaming, deadlines; tool JSON still needs its own schema checks |
-| HTTP + OpenAPI | API description can drive client/server generation and validation tooling | HTTP; HTTPS remotely; local Unix-socket HTTP is possible | Familiar deployment and diagnostics; generation alone does not enforce validation |
-| Existing Zenloop worker protocol | Generated tool schemas and bounded framed JSON | Attached stdin/stdout | Reuses current network-disabled container design; session multiplexing/versioning must be added |
-
-Protobuf decoding does not enforce business constraints such as a nonempty path.
-Likewise, a generic gRPC Call(name, json_arguments) request only types its envelope;
-it cannot compile-time-check each tool's arbitrary JSON payload. Keep existing
-Go tool generation and JSON Schema validation regardless of the envelope protocol.
-OpenAPI describes contracts; enforcement requires actual validators. No transport
-or schema fingerprint authenticates the worker or proves implementation behavior.
-
-### Selected transport: gRPC with Protobuf
-
-Treat application and worker as separate services, using gRPC for both local
-containers and remote machines. Use generated service clients/servers, TLS/mTLS,
-and existing authentication, health, observability, deadline, cancellation, and
-connection-management facilities. Retire attached streams as the proposed new
-worker transport; the existing command sandbox continues using them until cutover.
-
-Protobuf describes the worker session/call/event envelope. Existing generated tool
-schemas describe individual tools; developers do not author a proto per tool.
-Connection reconnection does not resume execution or make retries safe. Specify
-execution IDs, status lookup, duplicate-call handling, and retry rules explicitly;
-never automatically repeat a potentially mutating tool after an ambiguous failure.
-Cancellation signals also require cooperative handlers and process termination.
-
-Local launchers must provide a reachable, restricted control endpoint without
-granting arbitrary outbound networking. The current network=none implementation
-cannot simply be retained with TCP gRPC; endpoint routing, egress denial, and
-bootstrap identities require an explicit design and validation. Remote workers
-use authenticated TLS endpoints. Worker identities are distinct from LLM keys and
-must not be inherited by generated subprocesses. Compromise of an entire worker
-machine must not grant application authority.
-
-Illustrative service shape, not final execution semantics:
-
-```protobuf
-service ToolWorker {
-  rpc OpenSession(OpenSessionRequest) returns (OpenSessionResponse);
-  rpc DescribeTools(DescribeToolsRequest) returns (DescribeToolsResponse);
-  rpc Execute(ExecuteRequest) returns (stream ExecuteEvent);
-  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
-}
+```sh
+go run ./examples/toolworker/cmd/devcert -out examples/toolworker/.local/certs
+docker compose -f examples/toolworker/compose.yaml up --build \
+  --abort-on-container-exit --exit-code-from zenloop
+docker compose -f examples/toolworker/compose.yaml down --volumes --remove-orphans
 ```
 
-### Proposed day-one runtime scope
+The certificate generator refuses to overwrite existing files. Certificates expire
+after 24 hours; remove only this example's generated certificate directory before
+regenerating. Manual teardown deletes the workspace volume; omit `--volumes` if
+you intend to preserve it. Development certificates are not a production issuance
+or rotation system.
 
-Keep execution placement, infrastructure launchers, and image construction distinct.
-This matrix is a recommendation pending agreement, not current support.
+The services receive these resources:
 
-| Component | Proposed role |
-| --- | --- |
-| Direct | Existing in-process tools, no worker required |
-| Docker | First-class managed container launcher |
-| Podman | First-class managed container launcher with independent isolation tests |
-| Nix | Optional reproducible worker/image build tooling, not an isolation backend |
-| VM or dedicated machine | Connect to an externally provisioned worker over gRPC |
-| Firecracker on KVM | Candidate managed microVM launcher; requires a separate Linux-specific implementation and validation |
+| Resource | Application | Tool worker |
+| --- | --- | --- |
+| TLS material | Public CA and application leaf certificate/key | Public CA and worker leaf certificate/key |
+| Networks | Internal tool network and model-egress network | Internal tool network only |
+| Writable workspace | None | Dedicated workspace volume |
+| Provider credentials | Configure here when replacing the scripted model | None |
 
-Firecracker uses KVM; these are not two competing runtime adapters. Generic KVM
-management would require a VMM such as QEMU plus a provisioning/lifecycle layer.
-Do not claim managed VM support merely because the worker can connect to a VM.
-Firecracker requires Linux and usable KVM access; it is not a native macOS launcher.
-Podman on macOS likewise requires a managed Linux VM. Docker/Podman compatibility
-must cover mounts, user mapping, cgroups/resource limits, endpoint reachability,
-egress denial, cancellation, and orphan recovery; CLI similarity is insufficient.
-Nix build sandboxing does not define the long-lived untrusted worker boundary.
+Both services run as nonroot with read-only root filesystems, dropped capabilities,
+no-new-privileges, and CPU, memory, and process limits. No host ports or application
+directory mounts are exposed. The CA signing key stays on the host. The worker can
+read its own environment and server identity; grant it no application client keys
+or broader credentials.
 
-## Contract and validation
+For a real model, configure normal provider clients and typed model selection in
+the application binary. Pass provider credentials only to that service. Keep every
+agent-visible filesystem and shell capability on the worker when it must operate
+inside this boundary; a directly registered host tool retains host permissions.
 
-Extend the existing tool generator to produce worker registration, a contract
-manifest, and typed remote handles from the same tool definitions. Each tool
-contract contains name, parameter schema, output schema, and execution-relevant
-metadata. Dynamic descriptions are separate from the structural fingerprint.
+## Define once, select placement when registering
 
-On binding, check protocol compatibility and exact structural agreement for each
-bound tool. Extra unbound tools do not automatically become agent capabilities.
-Initially reject structural differences rather than infer schema compatibility.
-Define canonicalization so the fingerprint is deterministic; never hash incidental
-map ordering. Compatible schema evolution can be considered later.
-
-Validate arguments at the worker and results at the application. Worker-side
-output validation provides earlier diagnostics but is not a substitute for host
-validation. Bound output sizes and concurrency independently of schema validity.
-Validate deadlines and metadata as untrusted inputs. Typed generated clients help
-application callers; model-generated arguments still require runtime validation.
-
-## Illustrative API
-
-Shared tools include ReadFile, Search, and RunPython. The worker executable
-registers their implementations:
+Tools use ordinary typed Go `Run` methods and the existing generator. Name and
+description metadata use Go constants. Input/output schemas derive from Go types;
+`ConfigureDefinition` supplies explicit Go schema overrides. There are no custom
+Zenloop comment directives or remote eligibility annotations.
 
 ```go
-func main() {
-    toolworker.Main(toolworker.Config{
-        Tools: []tool.Tool{
-            tools.ReadFile{},
-            tools.Search{},
-            tools.RunPython{},
-        },
-    })
-}
-```
+tools := []tool.Tool{builtin.ReadFile{}, builtin.WriteFile{}, builtin.Shell{}}
+direct := &sdk.Agent{Tools: tools}
 
-Direct application registration uses those implementations unchanged:
-
-```go
-agent := sdk.Agent{
-    Clients: clients,
-    Model: selectedModel,
-    Tools: []tool.Tool{tools.ReadFile{}, tools.Search{}, tools.RunPython{}},
-}
-```
-
-Container execution binds generated remote handles:
-
-```go
-worker, err := toolworker.Open(ctx, toolworker.Config{
-    Backend: dockerBackend,
-    Lifetime: toolworker.PerSession, // Or PerInvocation.
-    Workspace: workspace,
+worker, err := toolworker.Dial(ctx, toolworker.ClientConfig{
+    Endpoint: "tool-worker:8443",
+    TLS: clientTLS,
+    Tools: tools,
 })
 if err != nil { return err }
-defer worker.Close(cleanupCtx)
-
-remote, err := tools.Connect(ctx, worker) // Checks generated contracts.
-if err != nil { return err }
-agent := sdk.Agent{
-    Clients: clients,
-    Model: selectedModel,
-    Tools: []tool.Tool{remote.ReadFile(), remote.Search(), remote.RunPython()},
-}
+defer func() {
+    cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    defer cancel()
+    // Handle or report a cleanup error in your application.
+    _ = worker.Close(cleanup)
+}()
+isolated := &sdk.Agent{Tools: worker.Tools()}
 ```
 
-For per-invocation execution, startup binding must obtain a trusted contract
-without retaining an execution worker; every subsequently launched worker must
-match it. The mechanism (manifest packaged with the image or a discovery worker)
-remains to be selected. Open returns a logical handle, not necessarily one live
-container. Remote service connection uses a separate Dial configuration with an
-endpoint and identity; the same generated Connect binding then applies.
+`Dial` verifies readiness, authenticates, compares contracts, and opens one logical
+session. Its context bounds startup; the client owns the subsequent lifetime.
+`Tools()` returns an owned slice of remote `tool.Tool` proxies. The supplied local
+implementations are never executed by those proxies. Application-side dynamic
+descriptions and scheduling remain application-side.
 
-## Remaining design work
+The worker executable registers separate instances of the same tool implementations:
 
-- Finalize lifecycle interfaces and the gRPC service, including the distinction between
-  a host workspace path and a provisioned remote workspace identifier.
-- Define the worker-local tool context and dependency construction contract.
-- Define protocol negotiation, canonical contract manifests, errors, cancellation,
-  bounded streaming, concurrency, and partial results.
-- Define root/subagent worker ownership, explicit sharing, idle expiry, and cleanup.
-- Report state loss on worker failure; do not silently recreate persistent state.
-- Protect the control channel from generated children and enforce session/tool
-  authorization independently of what the model requests.
-- Keep agent-management operations in the trusted runtime; do not blindly move
-  orchestration tools or host authorization into an execution worker.
+```go
+server, err := toolworker.NewServer(toolworker.ServerConfig{
+    TLS: serverTLS,
+    AllowedClients: []string{"spiffe://zenloop.local/app"},
+    Workspace: "/workspace",
+    Tools: []tool.Tool{builtin.ReadFile{}, builtin.WriteFile{}, builtin.Shell{}},
+})
+if err != nil { return err }
+return server.Serve(ctx, listener)
+```
 
-## Research sources
+Build separate application and worker binaries. Each constructs its own dependencies;
+closures, configuration values, and Go object references are not transported. The
+worker creates `tool.Context` with its filesystem, cancellation, and local IDs.
+It receives no host agent object, work controller, model clients, or credentials.
+Code that needs dependencies must obtain them from its deployment environment.
+Agent orchestration and explicitly credentialed host capabilities stay trusted.
 
-Reviewed November 15, 2026:
+## Discovery, identity, and authorization
 
-- [Docker networking](https://docs.docker.com/engine/network/): ordinary network
-  connectivity across container boundaries; network access is enabled by default.
-- [gRPC core concepts](https://grpc.io/docs/what-is-grpc/core-concepts/): service
-  definitions, generated stubs, RPC lifecycle, streaming, deadlines, cancellation.
-- [Protobuf language guide](https://protobuf.dev/programming-guides/proto3/):
-  generated types and wire-compatible/unsafe schema evolution.
-- [OpenAPI specification](https://spec.openapis.org/oas/latest.html):
-  language-independent HTTP API descriptions and schema contracts.
-- [MCP transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports):
-  JSON-RPC over stdio and Streamable HTTP as another established tool-service pattern.
+Compose DNS locates `tool-worker:8443`. Mutual TLS proves service identities; the
+application verifies the worker hostname and the worker verifies an allowed client
+certificate URI. Session ownership and tool grants authorize individual operations.
+A private network alone is not authentication.
 
-See [isolation architecture](isolation-architecture.md) and the
-[current command isolation contract](sandbox-execution.md).
+The example generates development certificates on the host. It mounts separate
+leaf keys per service and only the public CA certificate into both. The CA signing
+key stays outside both containers. Client and server leaf certificates have distinct
+extended key usages. Worker credentials do not authorize application-client RPCs.
+Production certificate issuance and rotation belong to deployment infrastructure.
 
-Additional runtime references reviewed November 15, 2026:
+Both containers join an internal control network; only the application also joins
+the model-egress network. No worker host port, Docker socket, provider credentials,
+or application-directory mount is exposed. The worker still has access to its own
+container resources and server identity. Containment limits damage to granted
+resources; it does not prove safety against escapes or misconfigured grants.
 
-- [Podman documentation](https://podman.io/docs).
-- [Nix sandbox configuration](https://nix.dev/manual/nix/stable/command-ref/conf-file.html#conf-sandbox).
-- [Firecracker architecture](https://firecracker-microvm.github.io/).
-- [Firecracker prerequisites](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md).
+## VM and dedicated-machine workers
 
-- [Docker Compose networking](https://docs.docker.com/compose/how-tos/networking/): private service-name discovery.
-- [Kubernetes Services](https://kubernetes.io/docs/concepts/services-networking/service/): stable service endpoints; stateful worker routing remains an application concern.
+Deploy the worker binary and its dependencies on the chosen machine, provision
+its workspace and TLS identity there, and configure the application with its
+reachable endpoint. The `toolworker.Dial` and `worker.Tools()` APIs stay the same.
+The client must trust the issuing CA and verify the worker's certificate name;
+the server must authorize the application's client identity. Open only the
+required authenticated service path and keep application storage and credentials
+outside worker access. VM creation, physical-machine deployment, certificate
+rotation, and infrastructure teardown belong to your deployment system.
+
+## Optional OpenShell deployment
+
+OpenShell can supply the runtime management and policy layer around a tool worker.
+Its gateway provisions workloads; a trusted supervisor outside the workload
+boundary mediates network access and applies policy. Our proposed worker-only
+placement keeps the Zenloop application outside the OpenShell sandbox and runs
+only the tool worker inside it. See NVIDIA's versioned
+[architecture](https://docs.nvidia.com/openshell/v0.1.8/about/architecture).
+
+OpenShell's Docker and Podman drivers fit the container tier. Its MicroVM driver
+fits VM placement and uses Apple Hypervisor on macOS or KVM on Linux. This is not
+a claim of Firecracker integration. Host-directory sharing can weaken the VM
+boundary; review the documented mount limitations before granting it. See
+[runtimes](https://docs.nvidia.com/openshell/v0.1.8/how-it-works/sandboxes/runtimes).
+
+```text
+Trusted application -- tool RPC through tunnel --> OpenShell sandbox
+                                                    Tool worker
+OpenShell gateway + trusted supervisor
+  Provisioning / policy / network mediation / optional credential injection
+```
+
+This differs from Compose networking: OpenShell's Docker workload has ordinary
+networking disabled. Its supported port forwarding is a candidate path to the
+worker's loopback service. Keep end-to-end mutual TLS, verifying the worker's
+certificate name even when dialing a local tunnel endpoint. See
+[port forwarding](https://docs.nvidia.com/openshell/v0.1.8/how-it-works/sandboxes/overview#port-forwarding).
+The application API would remain:
+
+```go
+// Proposed deployment excerpt: provision the worker and tunnel separately.
+// clientTLS verifies the worker identity, not the tunnel's loopback address.
+worker, err := toolworker.Dial(ctx, toolworker.ClientConfig{
+    Endpoint: "127.0.0.1:8443",
+    TLS: clientTLS,
+    Tools: tools,
+})
+if err != nil { return err }
+// Register worker.Tools() and close the client as in the example above.
+```
+
+For worker tools that need an external API, OpenShell can expose credential
+placeholders and insert real credentials into approved requests. LLM credentials
+can remain solely in the application. A placeholder still grants access to the
+permitted operations; it does not prevent misuse of that authority. See
+[providers](https://docs.nvidia.com/openshell/v0.1.8/how-it-works/providers/overview).
+
+The worker-only OpenShell topology is **not yet qualified**. Before publishing a
+runnable recipe, verify image/runtime compatibility, workspace and identity
+provisioning, gRPC through the tunnel, mutual TLS, cancellation, tunnel failures,
+restart semantics, and owned-resource cleanup. OpenShell adds gateway/supervisor
+infrastructure beyond the two Compose services.
+
+The existing [OpenShell recipe](deployment-openshell.md) is a separate, version-pinned
+v0.1.6 deployment that runs the whole application inside OpenShell with credential
+substitution. Its recorded test results do not qualify this new topology or
+v0.1.8. Keep that recipe's pinned versions until a separately tested upgrade.
+
+## Contracts and wire behavior
+
+Protobuf defines the envelope, not each tool. Generated gRPC client/server plumbing
+provides four unary RPCs: `OpenSession`, `Execute`, `GetExecution`, `CloseSession`.
+Standard authenticated gRPC health checks establish readiness. No proto is authored
+per application tool.
+
+On open, compare protocol version and deterministic SHA-256 fingerprints of names,
+input/output schemas, and foreground requirements. Map key order is canonicalized
+by JSON encoding; schemas match exactly rather than inferring compatibility. Tool
+prose and dynamic callbacks are excluded. Only requested tools are granted.
+Fingerprints detect contract mismatches; they do not authenticate implementations.
+
+Worker registration validates schemas. The worker validates incoming arguments;
+the application independently validates returned JSON against its expected schema.
+Valid partial results survive tool errors, including errors with an empty message.
+A `*toolworker.ToolError` identifies an implementation error. Transport failures
+return `*toolworker.InvocationError` with execution ID and outcome uncertainty.
+
+Defaults are four concurrent executions, 4096 accepted execution IDs per session,
+1 MiB each for arguments/results, and two minutes per execution. `Limits` allows
+changing concurrency, accepted-call count, and timeout. Rejected calls do not consume
+accepted execution slots. Limits are separate from JSON Schema validation.
+
+## Ownership, cancellation, and failure
+
+One active logical session is supported per worker. Share its handles explicitly
+when root and child agents should use the same workspace. A container is one
+security boundary; logical sessions do not isolate hostile tenants.
+
+Each accepted execution ID is recorded until session closure. Reusing it never
+runs the tool again. Transport reconnection does not replay operations or reopen
+sessions. `worker.Execution(ctx, id)` inspects retained status; it does not recover
+result data. Unknown status after restart cannot prove an operation did not happen.
+An oversized result may also follow a completed mutation; reconcile uncertain
+outcomes instead of automatically retrying with a new ID.
+
+Cancellation reaches cooperative handlers and owned shell process groups.
+`Close(ctx)` starts cancellation once and bounds the caller's wait; cleanup remains
+owned after a wait timeout. A new session is not admitted while old handlers remain
+active. Arbitrary Go handlers cannot be forcibly terminated in-process, and detached
+shell daemons can escape process-group cleanup. Container teardown supplies the
+outer cleanup boundary.
+
+Closing a logical session does not destroy externally supervised infrastructure
+or erase workspace files. An application crash or uncertain session allocation
+during `Dial` may leave a session allocated; restart the worker to reclaim it.
+No automatic lease, orphan reclamation, durable journal, or state recovery is provided.
+
+## Later milestones
+
+The same remote protocol can reach externally deployed VM or physical-machine
+workers; this does not provision those machines. Direct execution needs no worker.
+Managed Docker/Podman launchers, fresh workers per invocation, persistent Python
+interpreters and worker-local `tools.call`, streamed output, and managed microVMs
+are deferred. Nix concerns image/build reproducibility; Firecracker uses KVM.
+The existing attached-stream command sandbox remains supported separately.
+
+See the [test design](tool-worker-test-design.md),
+[isolation architecture](isolation-architecture.md), and
+[current command sandbox](sandbox-execution.md).

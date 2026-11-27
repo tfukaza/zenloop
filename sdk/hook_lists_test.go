@@ -17,8 +17,6 @@ import (
 
 func TestHookListsOrderAndObserverIsolation(t *testing.T) {
 	var order []string
-	var eventOrder []int
-	metadataEvents := 0
 	callbacks := sdk.AgentCallbacks{
 		BeforeTask: []sdk.BeforeTaskCallback{
 			func(c sdk.TaskContext) error {
@@ -61,37 +59,6 @@ func TestHookListsOrderAndObserverIsolation(t *testing.T) {
 				}
 			},
 		},
-		OnEvent: []sdk.EventCallback{
-			func(c sdk.EventContext) {
-				if c.Event.Kind == sdk.TaskStart {
-					eventOrder = append(eventOrder, 1)
-				}
-				c.Agent.Name = "mutated"
-				if len(c.Event.Metadata.PromptCacheDiagnostics) > 0 {
-					c.Event.Metadata.PromptCacheDiagnostics[0] = '!'
-				}
-				if c.Event.Usage.ReasoningTokens != nil {
-					*c.Event.Usage.ReasoningTokens = 77
-				}
-			},
-			func(c sdk.EventContext) {
-				if c.Event.Kind == sdk.TaskStart {
-					eventOrder = append(eventOrder, 2)
-				}
-				if len(c.Event.Metadata.PromptCacheDiagnostics) > 0 {
-					metadataEvents++
-				}
-				if c.Agent.Name != "original" {
-					t.Error("event observers shared agent")
-				}
-				if len(c.Event.Metadata.PromptCacheDiagnostics) > 0 && string(c.Event.Metadata.PromptCacheDiagnostics) != `{}` {
-					t.Error("event observers shared metadata")
-				}
-				if c.Event.Usage.ReasoningTokens != nil && *c.Event.Usage.ReasoningTokens != 7 {
-					t.Error("event observers shared usage")
-				}
-			},
-		},
 	}
 	s := mustSession(t, sdk.Agent{Name: "original", Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
 		order = append(order, "model")
@@ -111,9 +78,7 @@ func TestHookListsOrderAndObserverIsolation(t *testing.T) {
 	if result.Text != "done" || *result.Usage.ReasoningTokens != 7 {
 		t.Fatalf("result mutated: %+v", result)
 	}
-	if !reflect.DeepEqual(eventOrder, []int{1, 2}) || metadataEvents == 0 {
-		t.Fatalf("event observers: order=%v metadata=%d", eventOrder, metadataEvents)
-	}
+
 	want := []string{"task-before-1", "task-before-2", "model", "model-after-1", "model-after-2", "task-after-1", "task-after-2"}
 	if !reflect.DeepEqual(order, want) {
 		t.Fatalf("order=%v, want %v", order, want)
@@ -156,8 +121,8 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 					func(c sdk.ToolResultContext) {
 						order = append(order, "after-1")
 						c.Arguments[0] = '!'
-						if len(c.Result) > 0 {
-							c.Result[0] = '!'
+						if len(c.Result.Data) > 0 {
+							c.Result.Data[0] = '!'
 						}
 						c.Agent.Name = "mutated"
 					},
@@ -166,7 +131,7 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 						if string(c.Arguments) != `{}` || c.Agent.Name != "original" || c.Invoked == reject || errors.Is(c.Err, denied) != reject {
 							t.Errorf("incorrect outcome: %+v", c)
 						}
-						if !reject && string(c.Result) != string(tool.Text("original")) {
+						if !reject && string(c.Result.Data) != string(tool.Text("original")) {
 							t.Error("after hooks shared result")
 						}
 					},
@@ -259,7 +224,6 @@ func TestHookListsRejectNilEntries(t *testing.T) {
 		{name: "after-tool", callbacks: sdk.AgentCallbacks{AfterTool: []sdk.AfterToolCallback{nil}}},
 		{name: "before-delivery", callbacks: sdk.AgentCallbacks{BeforeDelivery: []sdk.BeforeDeliveryCallback{nil}}},
 		{name: "after-delivery", callbacks: sdk.AgentCallbacks{AfterDelivery: []sdk.AfterDeliveryCallback{nil}}},
-		{name: "event", callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{nil}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,8 +260,6 @@ func TestHookListsRejectNilEntries(t *testing.T) {
 				p.BeforeDelivery = &c.BeforeDelivery
 			case "after-delivery":
 				p.AfterDelivery = &c.AfterDelivery
-			case "event":
-				p.OnEvent = &c.OnEvent
 			}
 			op, err := s.Update(t.Context(), sdk.AgentUpdate{Callbacks: p})
 			if err == nil {

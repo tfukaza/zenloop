@@ -74,7 +74,7 @@ ZENLOOP_LIVE_TESTS=1 python3 scripts/garden_demo.py \
 
 Agentgateway receives the Anthropic key; workloads receive a short-lived gateway
 JWT. This recipe permits only native Anthropic Messages and counting routes,
-without a GitHub credential. Each agent has its own copied `.agent/config.yaml`.
+without a GitHub credential. Each agent has its own copied `.zenloop/config.yaml`.
 The launcher configures the existing native Anthropic adapter through the proxy;
 Garden never sees those requests or credentials. Live model compliance and output
 are not guaranteed by scripted success. No live-provider qualification is implied.

@@ -188,7 +188,7 @@ func BenchmarkSearchBackends(b *testing.B) {
 						data, err := (Search{}).Execute(ctx, input)
 						var out SearchOutput
 						if err == nil {
-							err = json.Unmarshal(data, &out)
+							err = json.Unmarshal(data.Data, &out)
 						}
 						return out, 0, err
 					}

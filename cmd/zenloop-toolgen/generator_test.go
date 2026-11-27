@@ -182,7 +182,7 @@ func TestCheckAndBootstrapStaleOutput(t *testing.T) {
 	if len(goFiles(t, dir)) < 2 {
 		t.Fatalf("no generated methods produced; original files: %v", mapKeys(original))
 	}
-	// Removing the last annotated tool must remove its owned output, but not user files.
+	// Removing the last tool must remove its owned output, but not user files.
 	writeFixture(t, dir, "tools.go", "package fixture\n")
 	writeFixture(t, dir, "keep.go", "package fixture\nconst Keep = 1\n")
 	requireGenerate(t, dir, "./...")
@@ -222,31 +222,6 @@ func TestGenerationRejectsInvalidContracts(t *testing.T) {
 			before := goFiles(t, dir)
 			if output, err := runToolgen(t, dir, "./..."); err == nil {
 				t.Fatalf("invalid contract accepted: %s", output)
-			}
-			assertFilesEqual(t, before, goFiles(t, dir))
-		})
-	}
-}
-
-func TestExplicitSchemasAndRawRoots(t *testing.T) {
-	object := `{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}`
-	source := strings.Replace(rawToolFixture, "type Raw struct", "// zenloop:input-schema schemas/input.json\n// zenloop:output-schema schemas/output.json\ntype Raw struct", 1)
-	dir := fixture(t, map[string]string{"tool.go": source, "schemas/input.json": object, "schemas/output.json": object, "tool_test.go": rawRuntimeFixture})
-	requireGenerate(t, dir, "./...")
-	testFixture(t, dir)
-	before := goFiles(t, dir)
-	writeFixture(t, dir, "schemas/input.json", `{"type":"object","properties":{"text":{"type":"string","minLength":2}},"required":["text"]}`)
-	if output, err := runToolgen(t, dir, "-check", "./..."); err == nil {
-		t.Fatalf("schema change did not stale output: %s", output)
-	}
-	assertFilesEqual(t, before, goFiles(t, dir))
-	requireGenerate(t, dir, "./...")
-	for name, schema := range map[string]string{"malformed": "{", "wrong root": `{"type":"string"}`, "remote ref": `{"type":"object","$ref":"https://example.invalid/schema.json"}`} {
-		t.Run(name, func(t *testing.T) {
-			writeFixture(t, dir, "schemas/input.json", schema)
-			before := goFiles(t, dir)
-			if output, err := runToolgen(t, dir, "./..."); err == nil {
-				t.Fatalf("invalid sidecar accepted: %s", output)
 			}
 			assertFilesEqual(t, before, goFiles(t, dir))
 		})
@@ -317,11 +292,11 @@ var _ tool.Tool = (*Reverse)(nil)
 	testFixture(t, dir)
 }
 
-func TestAnnotatedToolsRejectBuildConstraints(t *testing.T) {
+func TestToolDeclarationsRejectBuildConstraints(t *testing.T) {
 	dir := fixture(t, map[string]string{"base.go": "package fixture\n", "tool.go": "//go:build windows\n\n" + secondToolFixture})
 	before := goFiles(t, dir)
 	if output, err := runToolgen(t, dir, "./..."); err == nil {
-		t.Fatalf("build-constrained annotated tool accepted: %s", output)
+		t.Fatalf("build-constrained tool accepted: %s", output)
 	}
 	assertFilesEqual(t, before, goFiles(t, dir))
 }
@@ -341,4 +316,54 @@ func TestCheckDetectsDescriptionAndWireFieldChanges(t *testing.T) {
 		requireGenerate(t, dir, "-check", "./...")
 	}
 	testFixture(t, dir)
+}
+
+func TestDefinitionHookSupportsTypedCustomJSONContracts(t *testing.T) {
+	dir := fixture(t, map[string]string{
+		"tool.go": `package fixture
+import (
+ "encoding/json"
+ "github.com/tfukaza/zenloop/sdk/tool"
+)
+const ExplicitName = "explicit"
+const ExplicitDescription = "Echo the explicit object wire representation."
+type WireValue struct { Value string }
+func (v WireValue) MarshalJSON() ([]byte,error) {
+ return json.Marshal(map[string]string{"text":v.Value})
+}
+func (v *WireValue) UnmarshalJSON(raw []byte) error {
+ var wire struct { Text string ` + "`json:\"text\"`" + ` }
+ if err:=json.Unmarshal(raw,&wire);err!=nil{return err}
+ v.Value=wire.Text
+ return nil
+}
+type Explicit struct{}
+func (Explicit) Run(ctx tool.Context,input WireValue)(WireValue,error){return input,ctx.Err()}
+func (Explicit) ConfigureDefinition(d *tool.Definition) {
+ d.Parameters=map[string]any{"type":"object","properties":map[string]any{"text":map[string]any{"type":"string"}},"required":[]any{"text"},"additionalProperties":false}
+ d.OutputSchema=map[string]any{"type":"object","properties":map[string]any{"text":map[string]any{"type":"string"}},"required":[]any{"text"},"additionalProperties":false}
+}
+`,
+		"tool_test.go": `package fixture
+import (
+ "encoding/json"
+ "testing"
+ "github.com/tfukaza/zenloop/sdk/model"
+ "github.com/tfukaza/zenloop/sdk/tool"
+)
+func TestExplicitTypedWireContract(t *testing.T) {
+ registry,err:=tool.NewRegistry([]tool.Tool{Explicit{}})
+ if err!=nil{t.Fatal(err)}
+ invoke:=func(raw string)(json.RawMessage,error){value,err:=registry.Invoke(tool.Context{Context:t.Context()},model.NewToolCall(model.ToolCallInput{Name:"explicit",Arguments:json.RawMessage(raw)}));return value.Data,err}
+ data,err:=invoke("{\"text\":\"hello\"}")
+ if err!=nil||string(data)!="{\"text\":\"hello\"}"{t.Fatalf("typed custom object lost: %v %v",data,err)}
+ for _,raw:=range []string{"{}","{\"text\":1}","{\"text\":\"hello\",\"extra\":true}"}{
+  if _,err:=invoke(raw);err==nil{t.Fatalf("explicit input schema bypassed: %s",raw)}
+ }
+}
+`,
+	})
+	requireGenerate(t, dir, "./...")
+	testFixture(t, dir)
+	requireGenerate(t, dir, "-check", "./...")
 }

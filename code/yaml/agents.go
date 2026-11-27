@@ -12,6 +12,24 @@ type fileAgent struct {
 	settings code.AgentConfig
 }
 
+func parseYAMLAgent(text string) (code.AgentConfigUpdate, error) {
+	var document struct {
+		Version                int    `yaml:"version"`
+		Kind                   string `yaml:"kind"`
+		code.AgentConfigUpdate `yaml:",inline"`
+	}
+	if err := parseConfig(text, &document); err != nil {
+		return code.AgentConfigUpdate{}, err
+	}
+	if document.Version != 1 || document.Kind != "Agent" {
+		return code.AgentConfigUpdate{}, fmt.Errorf("agent definition requires version: 1 and kind: Agent")
+	}
+	if document.Name == nil || strings.TrimSpace(*document.Name) == "" {
+		return code.AgentConfigUpdate{}, fmt.Errorf("agent definition requires a name")
+	}
+	return document.AgentConfigUpdate, nil
+}
+
 // parseAgentFile accepts YAML frontmatter and a Markdown prompt body. An absent
 // or whitespace-only body leaves SystemPrompt omitted for baseline inheritance.
 func parseAgentFile(text string) (code.AgentConfigUpdate, error) {

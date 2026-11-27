@@ -9,7 +9,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
-// LoadCompaction reads .agent/config.yaml alongside ordinary harness settings,
+// LoadCompaction reads .zenloop/config.yaml alongside ordinary harness settings,
 // applies RootOverrides, and binds the coder's default policy without inference.
 // Disabled configuration returns nil. Automatic budgets resolve the effective
 // model's input-window metadata at each callback invocation. It does not discover

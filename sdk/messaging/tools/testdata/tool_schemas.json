@@ -1,0 +1,266 @@
+{
+  "delete_queue": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "discard": {
+          "type": "boolean"
+        },
+        "queue": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "type": "object"
+    }
+  },
+  "list_queues": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "queues": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "closing": {
+                "type": "boolean"
+              },
+              "echo": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owner_id": {
+                "type": "string"
+              },
+              "subscribers": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "urgency": {
+                "enum": [
+                  "urgent",
+                  "normal"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "owner_id",
+              "urgency",
+              "echo",
+              "subscribers",
+              "closing"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "queues"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "peek_messages": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "messages": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "queue": {
+                "type": "string"
+              },
+              "urgency": {
+                "enum": [
+                  "urgent",
+                  "normal"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "from",
+              "queue",
+              "body",
+              "urgency"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "messages"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "max_bytes": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_messages": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "urgent_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max_messages",
+        "max_bytes"
+      ],
+      "type": "object"
+    }
+  },
+  "publish": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "queue": {
+          "type": "string"
+        },
+        "recipients": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message_id",
+        "queue",
+        "recipients"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "queue": {
+          "type": "string"
+        },
+        "urgency": {
+          "enum": [
+            "urgent",
+            "normal"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "subscribe": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "queue": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "echo": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "urgency": {
+          "enum": [
+            "urgent",
+            "normal"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "unsubscribe": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "queue": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "type": "object"
+    }
+  }
+}

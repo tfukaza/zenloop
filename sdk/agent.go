@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
+	"io/fs"
 	"sync"
 	"time"
 
@@ -23,9 +25,10 @@ import (
 // Before hooks stop at the first error; After hooks observe and cannot alter outcomes.
 // Definitions and updates snapshot lists; captured application state stays shared.
 // Callbacks run outside state locks and must honor cancellation and not panic.
-// Tool hooks may overlap. OnEvent alone is serialized per agent. Shared captures
+// Tool hooks may overlap. Shared captures
 // require synchronization; never wait for work that depends on this hook returning.
 type AgentCallbacks struct {
+	ReloadConfig     ReloadConfigCallback
 	Configure        ConfigureCallback
 	PrepareContext   PrepareContextCallback
 	ManageContext    ManageContextCallback
@@ -43,7 +46,6 @@ type AgentCallbacks struct {
 	ReviewTaskResult ReviewTaskResultCallback
 	SystemPrompt     SystemPromptCallback
 	SystemMetadata   SystemMetadataCallback
-	OnEvent          []EventCallback
 }
 
 // Agent is a reusable recipe. Assemble it before session construction.
@@ -53,6 +55,8 @@ type AgentCallbacks struct {
 // Model and tool implementations and callback captures remain application-owned
 // and shared.
 type Agent struct {
+	promptSkills   map[string]bool
+	discoveryAgent *Session
 	// Clients is an immutable registry; nil children inherit their parent registry.
 	Clients *model.ClientSet `json:"-"`
 
@@ -68,14 +72,19 @@ type Agent struct {
 	OutputSchema map[string]any
 	Parameters   agentctx.AgentParameters
 	Tools        []tool.Tool
-	Skills       []skill.Definition
-	Callbacks    AgentCallbacks
-	Subagents    []*Agent
+	// DeferredTools registers permitted tools whose schemas require load_tools.
+	DeferredTools []tool.Tool
+	// Docs supplies immutable documentation files merged with .zenloop/docs.
+	Docs      fs.FS
+	Skills    []skill.Definition
+	Callbacks AgentCallbacks
+	Subagents []*Agent
 }
 
 // Session owns one conversation and belongs to exactly one session. Do not copy it.
 type Session struct {
 	// Identity and lifetime are established before the agent is published.
+	span               *tracing.Span
 	session            *sessionRuntime
 	started            bool
 	initialInstruction string
@@ -92,7 +101,6 @@ type Session struct {
 	cancel             context.CancelFunc
 	workers            sync.WaitGroup
 
-	eventMu sync.Mutex    // Serializes application event callbacks.
 	invoked []work.Handle // Guarded by session.mu.
 
 	// mu protects runtime state. Graph/admission changes acquire session.mu first.
@@ -100,6 +108,8 @@ type Session struct {
 	*preparedDefinition
 	turnBase       *preparedDefinition
 	turnPrepared   *preparedDefinition
+	loadedTools    map[string]bool
+	pendingLoads   map[string]bool
 	inbox          messaging.Agent
 	inboxVersion   uint64
 	inboxChecked   uint64
@@ -127,7 +137,13 @@ type Session struct {
 }
 
 func newAgent(s *sessionRuntime, setup *Agent) (*Session, error) {
-	definition, err := prepareDefinitionsWithPolicy(s.ctx, setup, s.policy)
+	temporary := &Session{session: s}
+	recipe, err := temporary.discoveredRecipe(s.ctx, setup)
+	if err != nil {
+		return nil, &ConfigError{Err: err}
+	}
+
+	definition, err := prepareDefinitionsWithPolicy(s.ctx, recipe, s.policy)
 	if err != nil {
 		return nil, &ConfigError{err}
 	}
@@ -136,6 +152,12 @@ func newAgent(s *sessionRuntime, setup *Agent) (*Session, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
+	resources, err := temporary.resourceCatalog(s.ctx, definition)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	definition.resources = resources
 	a := &Session{preparedDefinition: definition, session: s, id: id, ctx: ctx, cancel: cancel}
 	return a, nil
 }
@@ -197,36 +219,17 @@ func (a *Session) Tasks() []*Task {
 	return tasks
 }
 
-type EventKind string
+// diagnosticEvent carries body-free runtime diagnostics for native processors.
+type diagnosticEvent struct {
+	Stage    string
+	Delivery *deliveryEvent
+	WorkID   string
 
-const (
-	TaskStart EventKind = "task_start"
-	TaskEnd   EventKind = "task_end"
-	// TurnEnd follows a started model call and its foreground tool results.
-	TurnEnd           EventKind = "turn_end"
-	ModelStart        EventKind = "model_start"
-	ModelEnd          EventKind = "model_end"
-	ToolStart         EventKind = "tool_start"
-	ToolEnd           EventKind = "tool_end"
-	SchedulingFailed  EventKind = "scheduling_failed"
-	DeliveryCommitted EventKind = "delivery_committed"
-	DeliveryDeferred  EventKind = "delivery_deferred"
-	WakeSuppressed    EventKind = "wake_suppressed"
-	WorkStart         EventKind = "work_start"
-	WorkEnd           EventKind = "work_end"
-)
+	Kind      string
+	ModelCall int
+	CallID    string
+	ToolName  string
 
-// Event contains diagnostic activity data. Identity belongs to EventContext.
-type Event struct {
-	Delivery        *DeliveryEvent
-	WorkID          string
-	Reasoning       model.List[string]
-	Metadata        model.Metadata
-	Kind            EventKind
-	ModelCall       int
-	CallID          string
-	ToolName        string
-	Text            string
 	Duration        time.Duration
 	InputTokenCount model.TokenCount
 	Usage           model.Usage
@@ -248,10 +251,9 @@ type TaskResult struct {
 func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, taskErr error) {
 	definition := a.configuration()
 
-	emit := func(e Event) { a.emitWorkEvent(ctx, definition, task.id, e) }
+	emit := func(e diagnosticEvent) { a.emitWorkEvent(ctx, task.id, e) }
 	var turnPending bool
-	var turnEvent Event
-	var turnDefinition *preparedDefinition
+	var turnEvent diagnosticEvent
 	var turnStarted time.Time
 	endTurn := func(err error) {
 		if !turnPending {
@@ -263,7 +265,7 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 		if turnEvent.Err == nil {
 			turnEvent.Err = ctx.Err()
 		}
-		a.emitWorkEvent(ctx, turnDefinition, task.id, turnEvent)
+		a.emitWorkEvent(ctx, task.id, turnEvent)
 	}
 	defer func() { endTurn(taskErr) }()
 	a.mu.Lock()
@@ -325,16 +327,27 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 			notices = append(notices, model.NewMessage(model.MessageInput{Role: model.User, Text: "[System notice]\n" + notice}))
 		}
 		// Message order is frozen, payloads are immutable, and schemas are normalized.
-		prepared := &PreparedRequest{model: cfg.Model, request: model.NewRequest(model.RequestInput{SystemPrompt: systemPrompt, Messages: history, Tools: tools, RequestOnlyMessages: notices})}
+		imageRequest, err := model.PrepareImageInput(cfg.Model, model.NewRequest(model.RequestInput{SystemPrompt: systemPrompt, Messages: history, Tools: tools, RequestOnlyMessages: notices}), cfg.Images)
+		if err != nil {
+			return result, err
+		}
+		prepared := &PreparedRequest{model: cfg.Model, request: imageRequest}
 		prepared, err = a.manageContext(ctx, task, result.ModelCalls+1, definition, prepared, &result.Usage)
 		if err != nil {
 			return result, err
+		}
+		projected, err := model.PrepareImageInput(cfg.Model, prepared.request, cfg.Images)
+		if err != nil {
+			return result, err
+		}
+		if !sameImageMessages(prepared.request, projected) {
+			prepared = &PreparedRequest{model: cfg.Model, request: projected}
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, cfg.ModelTimeout)
 		callStarted := time.Now()
 		response, err, invoked := a.generate(requestCtx, definition, task.id, result.ModelCalls+1, prepared, func() {
 			result.ModelCalls++
-			emit(Event{Kind: ModelStart, ModelCall: result.ModelCalls})
+			emit(diagnosticEvent{Kind: tracing.EventModelStart, ModelCall: result.ModelCalls})
 			a.consumeUpdateNotices(updateNoticeCount)
 		})
 		prepared.recordTokenCount(response.InputTokenCount)
@@ -342,16 +355,15 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 		if !invoked {
 			return result, err
 		}
-		if len(definition.callbacks.OnEvent) > 0 {
+		if a.session.tracing != nil {
 			turnPending = true
-			turnDefinition = definition
 			turnStarted = callStarted
-			turnEvent = Event{Kind: TurnEnd, ModelCall: result.ModelCalls, Usage: response.Usage, Text: response.Message.Text()}
+			turnEvent = diagnosticEvent{Kind: tracing.EventTurnEnd, ModelCall: result.ModelCalls, Usage: response.Usage}
 		}
 		result.Usage.Add(response.Usage)
 		result.StopReason = response.StopReason
-		emit(Event{Kind: ModelEnd, InputTokenCount: prepared.CachedTokenCount(), ModelCall: result.ModelCalls, Text: response.Message.Text(),
-			Reasoning: response.Message.Reasoning(), Metadata: response.Metadata, Duration: time.Since(callStarted), Usage: response.Usage, Err: err})
+		emit(diagnosticEvent{Kind: tracing.EventModelEnd, InputTokenCount: prepared.CachedTokenCount(), ModelCall: result.ModelCalls,
+			Duration: time.Since(callStarted), Usage: response.Usage, Err: err})
 		if logErr := a.logTokenCount(result.ModelCalls, prepared.CachedTokenCount()); logErr != nil {
 			return result, logErr
 		}

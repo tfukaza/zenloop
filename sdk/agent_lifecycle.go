@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"errors"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"os"
 	"slices"
 
@@ -129,6 +130,7 @@ func (a *Session) finishDeletion() {
 		}
 	}
 	a.mu.Unlock()
+	a.span.End(tracing.Result{Outcome: traceOutcome(errors.Join(cleanupErr, childErrors))})
 	registry, _ := tool.NewRegistry(nil)
 	s.mu.Lock()
 	a.mu.Lock()

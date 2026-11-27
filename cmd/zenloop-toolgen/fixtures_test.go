@@ -124,10 +124,10 @@ func TestSchemaAndExecution(t *testing.T){
  if err!=nil{t.Fatal(err)}
  const valid = ` + "`" + `{"value":18446744073709551615,"signed":-9223372036854775808,"label":null,"flags":null,"counts":null,"pair":["a","b"]}` + "`" + `
  invoke:=func(args string)(json.RawMessage,error){
-  return registry.Invoke(tool.Context{Context:t.Context()},model.NewToolCall(model.ToolCallInput{Name:"matrix",Arguments:json.RawMessage(args)}))
+  value,err:=registry.Invoke(tool.Context{Context:t.Context()},model.NewToolCall(model.ToolCallInput{Name:"matrix",Arguments:json.RawMessage(args)}));return value.Data,err
  }
  data,err:=invoke(valid)
- if err!=nil||string(data)!=` + "`" + `{"value":18446744073709551615}` + "`" + `{t.Fatalf("exact integer output %s %v",data,err)}
+ if err!=nil||string(data)!=` + "`" + `{"value":18446744073709551615}` + "`" + `{t.Fatalf("exact integer output %v %v",data,err)}
  for _,invalid:=range []string{
   strings.Replace(valid,"18446744073709551615","18446744073709551616",1),
   strings.Replace(valid,"-9223372036854775808","-9223372036854775809",1),
@@ -136,13 +136,13 @@ func TestSchemaAndExecution(t *testing.T){
   strings.TrimSuffix(valid,"}")+",\"non_null\":null}",
   valid+" {}",
  }{
-  if data,err:=invoke(invalid);err==nil{t.Fatalf("invalid input accepted: %s => %s",invalid,data)}
+  if data,err:=invoke(invalid);err==nil{t.Fatalf("invalid input accepted: %v => %v",invalid,data)}
  }
  partial:=strings.TrimSuffix(valid,"}")+",\"fail\":true}"
  data,err=invoke(partial)
- if !errors.Is(err,ErrPartial)||string(data)!=` + "`" + `{"value":18446744073709551615}` + "`" + `{t.Fatalf("partial data lost %s %v",data,err)}
+ if !errors.Is(err,ErrPartial)||string(data)!=` + "`" + `{"value":18446744073709551615}` + "`" + `{t.Fatalf("partial data lost %v %v",data,err)}
  panicking:=strings.TrimSuffix(valid,"}")+",\"panic\":true}"
- if data,err:=invoke(panicking);err==nil||len(data)!=0{t.Fatalf("panic escaped or data retained: %s %v",data,err)}
+ if data,err:=invoke(panicking);err==nil||len(data)!=0{t.Fatalf("panic escaped or data retained: %v %v",data,err)}
  ctx,cancel:=context.WithCancel(t.Context());cancel()
  _,err=registry.Invoke(tool.Context{Context:ctx},model.NewToolCall(model.ToolCallInput{Name:"matrix",Arguments:json.RawMessage(valid)}))
  if !errors.Is(err,context.Canceled){t.Fatalf("cancellation lost: %v",err)}
@@ -153,9 +153,9 @@ func TestSchemaAndExecution(t *testing.T){
  props:=schema["properties"].(map[string]any)
  if props["value"].(map[string]any)["maximum"]!=json.Number("18446744073709551615")||props["signed"].(map[string]any)["minimum"]!=json.Number("-9223372036854775808"){t.Fatalf("integer schema rounded: %s",raw)}
  definition.Parameters["properties"].(map[string]any)["value"].(map[string]any)["maximum"]=0
- if data,err:=invoke(valid);err!=nil||len(data)==0{t.Fatalf("mutable definition corrupted registry: %s %v",data,err)}
+ if data,err:=invoke(valid);err!=nil||len(data)==0{t.Fatalf("mutable definition corrupted registry: %v %v",data,err)}
  data[0]='['
- if data,err:=invoke(valid);err!=nil||data[0]!='{'{t.Fatalf("output alias retained: %s %v",data,err)}
+ if data,err:=invoke(valid);err!=nil||data[0]!='{'{t.Fatalf("output alias retained: %v %v",data,err)}
 }
 func TestHookOwnershipAndDescription(t *testing.T){
  configured,described:=0,0
@@ -196,11 +196,11 @@ import (
  "github.com/tfukaza/zenloop/sdk/model"
  "github.com/tfukaza/zenloop/sdk/tool"
 )
-func TestRawSidecar(t *testing.T){
+func TestRawDefinitionSchema(t *testing.T){
  registry,err:=tool.NewRegistry([]tool.Tool{Raw{}});if err!=nil{t.Fatal(err)}
  for _,text:=range []string{` + "`" + `{"text":"ok"}` + "`" + `,` + "`" + `{"text":1}` + "`" + `}{
   data,err:=registry.Invoke(tool.Context{Context:t.Context()},model.NewToolCall(model.ToolCallInput{Name:"raw",Arguments:json.RawMessage(text)}))
-  if text==` + "`" + `{"text":"ok"}` + "`" + ` {if err!=nil||string(data)!=text{t.Fatalf("raw lost: %s %v",data,err)}} else if err==nil{t.Fatal("sidecar validation bypassed")}
+  if text==` + "`" + `{"text":"ok"}` + "`" + ` {if err!=nil||string(data.Data)!=text{t.Fatalf("raw lost: %v %v",data,err)}} else if err==nil{t.Fatal("definition schema validation bypassed")}
  }
 }
 `

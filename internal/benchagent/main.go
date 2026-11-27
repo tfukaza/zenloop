@@ -175,7 +175,7 @@ func newSession(ctx context.Context, base string) (*sdk.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(openai.ModelConfig{Model: "fake"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "fake"})
 	if err != nil {
 		return nil, err
 	}

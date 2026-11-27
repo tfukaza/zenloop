@@ -69,8 +69,8 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 				case <-releaseAfter:
 				case <-c.Done():
 				}
-				if len(c.Result) > 0 {
-					c.Result[0] = '!'
+				if len(c.Result.Data) > 0 {
+					c.Result.Data[0] = '!'
 				}
 			}}}
 			if source == "model" {
@@ -137,7 +137,7 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			if !outcome.Invoked || outcome.Err != nil || outcome.WorkID != handle.ID() || outcome.TaskID != taskID || outcome.CallID == "" || outcome.ToolName != "hold" || string(outcome.Result) != string(tool.Text("original")) {
+			if !outcome.Invoked || outcome.Err != nil || outcome.WorkID != handle.ID() || outcome.TaskID != taskID || outcome.CallID == "" || outcome.ToolName != "hold" || string(outcome.Result.Data) != string(tool.Text("original")) {
 				t.Fatalf("outcome = %+v", outcome)
 			}
 			if outcome.CallID != handle.ID() {
@@ -150,8 +150,8 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 			}
 			close(releaseAfter)
 			value, err := handle.(*sdk.ToolRun).Wait(ctx)
-			if err != nil || string(value) != string(tool.Text("original")) {
-				t.Fatalf("retained result = %s, error = %v", value, err)
+			if err != nil || string(value.Data) != string(tool.Text("original")) {
+				t.Fatalf("retained result = %v, error = %v", value, err)
 			}
 			if err := s.WaitIdle(ctx); err != nil {
 				t.Fatal(err)

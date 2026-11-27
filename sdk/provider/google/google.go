@@ -33,8 +33,8 @@ type Model struct {
 }
 
 // New snapshots configuration. An omitted source checks environment variables, then the keychain.
-// BindModel validates and snapshots typed model settings without I/O.
-func (c *Client) BindModel(config model.Config) (model.Model, error) {
+// SelectModel validates and snapshots typed model settings without I/O.
+func (c *Client) SelectModel(config model.Config) (model.Model, error) {
 	cfg, ok := config.(ModelConfig)
 	if !ok {
 		return nil, fmt.Errorf("google: invalid model configuration %T", config)
@@ -152,3 +152,6 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 // ConnectionConfig returns an owned connection snapshot without retrieving credentials.
 func (c *Client) ConnectionConfig() provider.ConnectionConfig { return c.config.Connection.Clone() }
+
+// ProviderID identifies the model adapter without reading credentials.
+func (m *Model) ProviderID() string { return "google" }

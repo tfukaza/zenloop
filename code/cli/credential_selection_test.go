@@ -31,10 +31,10 @@ func TestStatusProjectCredentialSelection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(testfixture.RootYAML("clients: {openai: {provider: openai, connection: {credential: {"+tc.config+"}}}}\n")), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(testfixture.RootYAML("clients: {openai: {provider: openai, connection: {credential: {"+tc.config+"}}}}\n")), 0600); err != nil {
 				t.Fatal(err)
 			}
 			inspected := false

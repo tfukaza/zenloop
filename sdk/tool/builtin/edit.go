@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/tfukaza/zenloop/sdk/resource"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
@@ -14,8 +15,6 @@ const (
 	EditFileDescription = "Edit one existing UTF-8 file using a session-relative or absolute path. Supply either old_string and new_string (optionally replace_all), or patch; never mix them. Read the file first and omit read-output line-number prefixes.\nSearch/replace requires nonempty old_string. An exact match wins; otherwise matching tolerates typographic quote/dash/space variants, then trailing whitespace on lines. Multiple matches fail unless replace_all is true. Add surrounding context or reread the file after a miss.\npatch accepts exactly one *** Update File: <path> section inside *** Begin Patch and *** End Patch. The header must match path. Use @@ hunks with space-prefixed context, - removals, + additions, optional @@ context anchors and *** End of File. Hunks match forward, trying exact lines, trailing whitespace, indentation, then typographic normalization; ambiguous hunks fail. Pure additions need context or an EOF marker. Add/Delete/Move operations, other files, and standard unified-diff headers are unsupported.\nThe entire edit is validated before writing. Existing permissions, BOM, unchanged text, line endings, and final-newline state are preserved. I/O errors can have partial effects; external writers are not coordinated.\nExample patch: *** Begin Patch\n*** Update File: main.go\n@@\n-return oldValue\n+return newValue\n*** End Patch"
 )
 
-// zenloop:input-schema schemas/edit.input.json
-// zenloop:output-schema schemas/edit.output.json
 type EditFile struct{ MaxBytes int64 }
 
 type editArguments struct {
@@ -38,6 +37,9 @@ func (e EditFile) Run(c tool.Context, raw json.RawMessage) (json.RawMessage, err
 	var args editArguments
 	if err := tool.DecodeArguments(raw, &args); err != nil {
 		return nil, err
+	}
+	if resource.IsURI(args.Path) {
+		return nil, fmt.Errorf("resource namespaces are read-only")
 	}
 	if args.Patch != nil && (args.Old != nil || args.New != nil || args.All != nil) {
 		return nil, fmt.Errorf("supply either old_string/new_string or patch")

@@ -133,8 +133,8 @@ func DefaultFormatDelivery(ctx DeliveryContext) (string, error) {
 	return formatDelivery(ctx.Messages, ctx.Limits.MaxRenderedBytes)
 }
 
-// DeliveryEvent describes a body-free batch outcome. Bytes counts original bodies.
-type DeliveryEvent struct {
+// deliveryEvent describes a body-free batch outcome. Bytes counts original bodies.
+type deliveryEvent struct {
 	Reason DeliveryReason
 	Count  int
 	Bytes  int

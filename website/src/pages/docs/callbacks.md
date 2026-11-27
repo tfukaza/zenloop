@@ -16,31 +16,26 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name:  "reviewer",
 		Tools: []tool.Tool{builtin.ReadFile{}},
-		Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-			switch c.Event.Kind {
-			case sdk.ModelStart, sdk.ModelEnd, sdk.ToolStart, sdk.ToolEnd, sdk.WorkStart, sdk.WorkEnd, sdk.TurnEnd, sdk.TaskEnd:
-				fmt.Printf("%s agent=%s task=%s model_call=%d tool=%s error=%v\n", c.Event.Kind, c.Agent.ID, c.TaskID, c.Event.ModelCall, c.Event.ToolName, c.Event.Err)
-			}
-		}}},
+
 		Parameters: agentctx.AgentParameters{
 			Model:           m,
 			DeleteOnTaskEnd: false,
 			SystemPrompt:    "Help the user with clear, practical answers.",
 		},
 	}
-	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{})
+	provider, err := tracing.NewProvider(tracing.Config{Processors: []tracing.Processor{progressProcessor{}}})
+	if err != nil {
+		return err
+	}
+	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{Tracing: provider})
 	if err != nil {
 		return err
 	}
@@ -83,11 +78,20 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
+
+type progressProcessor struct{ tracing.ProcessorBase }
+
+func (progressProcessor) OnEvent(_ context.Context, e tracing.Event) {
+	switch e.Kind {
+	case tracing.EventModelStart, tracing.EventModelEnd, tracing.EventToolStart, tracing.EventToolEnd, tracing.EventWorkStart, tracing.EventWorkEnd, tracing.EventTurnEnd, tracing.EventTaskEnd:
+		fmt.Printf("%s agent=%s task=%s model_call=%.0f tool=%s outcome=%s\n", e.Kind, e.Attributes["agent_id"], e.Attributes["task_id"], e.Measurements["model_call"], e.Attributes["tool"], e.Attributes["outcome"])
+	}
+}
 
 func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -96,31 +100,31 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name:  "reviewer",
 		Tools: []tool.Tool{builtin.ReadFile{}},
-		Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-			switch c.Event.Kind {
-			case sdk.ModelStart, sdk.ModelEnd, sdk.ToolStart, sdk.ToolEnd, sdk.WorkStart, sdk.WorkEnd, sdk.TurnEnd, sdk.TaskEnd:
-				fmt.Printf("%s agent=%s task=%s model_call=%d tool=%s error=%v\n", c.Event.Kind, c.Agent.ID, c.TaskID, c.Event.ModelCall, c.Event.ToolName, c.Event.Err)
-			}
-		}}},
+
 		Parameters: agentctx.AgentParameters{
 			Model:           m,
 			DeleteOnTaskEnd: false,
 			SystemPrompt:    "Help the user with clear, practical answers.",
 		},
 	}
-	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{})
+	provider, err := tracing.NewProvider(tracing.Config{Processors: []tracing.Processor{progressProcessor{}}})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		_ = provider.Shutdown(cleanup)
+	}()
+	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{Tracing: provider})
 	if err != nil {
 		return err
 	}
@@ -169,16 +173,15 @@ configuration. Each type is named `…Callback`; default implementations are nam
 | `ShouldDeliver`, `ShouldWake` | `(bool, error)` | False defers/suppresses without an SDK failure. |
 | `ReviewTaskResult` | `(TaskEndDecision, error)` | Zero permits completion; `Continue: true` asks for another turn. |
 | `ManageContext`, `ContextEditCallback` | `error` | Edit through their scoped editor; nil means success. |
-| `OnEvent` | Nothing | Observe diagnostics, not committed-state subscriptions. |
 
 A nil prompt callback uses the static prompt. Nil metadata selects
 `DefaultSystemMetadata`; nil delivery policy permits delivery/wakeup and nil
 formatting selects `DefaultFormatDelivery`. Empty prompt/description output
 suppresses that text, while delivery formatting must be nonempty. Nil before,
-after, and event hook lists do nothing. Nil task review permits completion.
+and after hook lists do nothing. Nil task review permits completion.
 
 Agent `BeforeTask`, `BeforeModel`, `BeforeTool`, `BeforeDelivery`, their
-corresponding `After…` hooks, and `OnEvent` are typed callback slices. Each list
+corresponding `After…` hooks are typed callback slices. Each list
 runs synchronously in declaration order; the first before-hook error rejects the
 operation and skips remaining before hooks. All after hooks observe the final
 outcome. Nil entries are invalid. Each hook receives independent mutable payload
@@ -202,9 +205,7 @@ implementations and callback captures remain shared and application-owned.
 Editors expire when their callback returns.
 Callbacks run outside state locks, must honor cancellation, and must not panic.
 Shared state needs application synchronization. Tool hooks may run concurrently.
-Only the general agent `OnEvent` observer is serialized per agent. Task-level
-diagnostics use the admitted task configuration; model diagnostics use the
-effective turn, and background diagnostics use the admitted invocation.
+Tracing processors observe diagnostics independently of behavior callbacks; their notifications may overlap across operations.
 
 Do not synchronously wait for your own task, work, delivery reservation, or
 owning session shutdown from its callback. Before/after hooks are synchronous;
@@ -243,53 +244,27 @@ implementation calls do not automatically create additional SDK lifecycle hooks.
 
 ## Progress for persistent hosts
 
-`OnEvent` is the diagnostic progress hook list. It is empty by default in
-SDK agents and the ordinary coding harness. No SDK heartbeat timer is installed.
-A web adapter can opt in and forward events to its frontend, while owning its
-connection heartbeat and buffering policy. Slow synchronous callbacks delay the
-agent; enqueue transport work instead of waiting for a slow client.
-
-| Events | Boundary |
-| --- | --- |
-| `TaskStart`, `TaskEnd` | The complete request to an agent |
-| `ModelStart`, `ModelEnd` | A primary provider call |
-| `ToolStart`, `ToolEnd` | A model-requested tool invocation |
-| `WorkStart`, `WorkEnd` | Actual background execution |
-| `TurnEnd` | A started model call plus its foreground tool results |
-
-`TurnEnd` uses the effective turn's observer, agent/task identity, one-based
-`ModelCall`, duration, per-call usage, response text, and error. Every started
-primary model call has exactly one turn-end event, including failure and
-cancellation. Preparation and gate failures before `ModelStart` do not create a
-turn-end event. Auxiliary calls made by application code do not create turns.
-
-For foreground calls, all `ToolEnd` events and the committed tool results precede
-`TurnEnd`. Recoverable tool errors remain tool feedback; they do not turn a
-successful cycle into a failed turn. `TurnEnd` precedes task-completion review
-and the next model call. A text-only turn still emits it.
-
-A background tool's launch receipt can finish its model-requested invocation
-before actual execution finishes. Thus `ToolEnd` and `TurnEnd` can precede
-`WorkEnd`. Use `WorkID` to track background execution. `AfterTool` remains the
-optional detailed actual-execution callback; there is no separate `AfterTurn`
-callback to register.
+Supply a native tracing provider through `SessionConfig.Tracing`. It is inherited
+by child sessions and remains application-owned. The authoritative event catalog
+is exported by `sdk/tracing`; processors observe trace/span start/end and native
+diagnostic events. See [tracing and telemetry](/docs/advanced/tracing/) for JSON recording,
+OpenTelemetry export, content controls, and custom processors.
 
 ```go
-root.Callbacks.OnEvent = []sdk.EventCallback{func(c sdk.EventContext) {
-    switch c.Event.Kind {
-    case sdk.ToolStart, sdk.ToolEnd, sdk.WorkStart, sdk.WorkEnd,
-         sdk.TurnEnd, sdk.TaskEnd:
-        log.Printf("agent=%s task=%s event=%s tool=%s error=%v",
-            c.Agent.ID, c.TaskID, c.Event.Kind, c.Event.ToolName, c.Event.Err)
-    }
-}}
+traces, err := tracing.NewProvider(tracing.Config{
+    Processors: []tracing.Processor{jsontrace.NewProcessor(os.Stderr)},
+})
+if err != nil { return err }
+session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{Tracing: traces})
 ```
 
-Register the hooks before constructing the session, or use the existing
-`AgentCallbacksUpdate.OnEvent` pointer convention to replace/remove it at runtime.
-`AfterTask` remains useful for a detailed final result, including tasks started
-by idle wakeups. `Session.Subscribe` instead coalesces committed-state changes for
-snapshot refresh; it is not a lossless progress event log.
+Register processors before creating sessions. Close borrowing sessions before
+flushing and shutting down the provider. Processors do not change runtime behavior
+and their failures cannot veto work. A background launch receipt can precede actual
+execution completion; the tool implementation span stays open until execution ends.
+
+`AfterTask` remains useful for a detailed task result. `Session.Subscribe` instead
+coalesces committed-state changes for snapshot refresh; it is not a progress log.
 
 ## Configuration and broker boundaries
 

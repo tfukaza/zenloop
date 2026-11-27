@@ -18,26 +18,31 @@ const MaxOutput = 64 << 10
 
 // Frame is an invocation-scoped message. IDs correlate calls, never authority.
 type Frame struct {
-	Type      string                 `json:"type"`
-	ID        uint64                 `json:"id,omitempty"`
-	Name      string                 `json:"name,omitempty"`
-	Arguments json.RawMessage        `json:"arguments,omitempty"`
-	Data      json.RawMessage        `json:"data,omitempty"`
-	Error     *model.ToolError       `json:"error,omitempty"`
-	Mode      string                 `json:"mode,omitempty"`
-	Source    string                 `json:"source,omitempty"`
-	Catalog   []model.ToolDefinition `json:"catalog,omitempty"`
-	Output    *builtin.ShellOutput   `json:"output,omitempty"`
+	Protocol        int                    `json:"protocol,omitempty"`
+	MaxPayloadBytes int                    `json:"max_payload_bytes,omitempty"`
+	Type            string                 `json:"type"`
+	ID              uint64                 `json:"id,omitempty"`
+	Name            string                 `json:"name,omitempty"`
+	Arguments       json.RawMessage        `json:"arguments,omitempty"`
+	Content         []model.ContentPart    `json:"content"`
+	Data            json.RawMessage        `json:"data,omitempty"`
+	Error           *model.ToolError       `json:"error,omitempty"`
+	Mode            string                 `json:"mode,omitempty"`
+	Source          string                 `json:"source,omitempty"`
+	Catalog         []model.ToolDefinition `json:"catalog,omitempty"`
+	Output          *builtin.ShellOutput   `json:"output,omitempty"`
 }
 
 // Read rejects oversized frames before allocating their payload.
-func Read(r io.Reader) (Frame, error) {
+func Read(r io.Reader) (Frame, error) { return ReadLimit(r, MaxFrame) }
+
+func ReadLimit(r io.Reader, limit int) (Frame, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return Frame{}, err
 	}
 	size := binary.BigEndian.Uint32(header[:])
-	if size == 0 || size > MaxFrame {
+	if size == 0 || uint64(size) > uint64(limit) {
 		return Frame{}, fmt.Errorf("invalid sandbox frame size")
 	}
 	b := make([]byte, int(size))
@@ -53,13 +58,18 @@ func Read(r io.Reader) (Frame, error) {
 
 // Writer serializes concurrent frames to one transport.
 type Writer struct {
-	mu sync.Mutex
-	W  io.Writer
+	mu    sync.Mutex
+	W     io.Writer
+	Limit int
 }
 
 func (w *Writer) Write(f Frame) error {
 	b, err := json.Marshal(f)
-	if err != nil || len(b) > MaxFrame {
+	limit := w.Limit
+	if limit == 0 {
+		limit = MaxFrame
+	}
+	if err != nil || len(b) > limit {
 		return fmt.Errorf("invalid sandbox frame")
 	}
 	var header [4]byte
@@ -72,3 +82,5 @@ func (w *Writer) Write(f Frame) error {
 	_, err = w.W.Write(b)
 	return err
 }
+
+func FrameLimit(payload int) int { return max(MaxFrame, payload+(64<<10)) }

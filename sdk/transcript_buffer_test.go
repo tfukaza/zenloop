@@ -141,12 +141,11 @@ func TestTranscriptTerminalCallbacksObserveFlushedRecords(t *testing.T) {
 	var err error
 	session, err = NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Callbacks: AgentCallbacks{
 		AfterTask: []AfterTaskCallback{func(TaskResultContext) { check() }},
-		OnEvent: []EventCallback{func(c EventContext) {
-			if c.Event.Kind == TaskEnd {
-				check()
-			}
-		}},
-	}}, SessionConfig{TranscriptDir: t.TempDir()})
+	}}, withTraceConfig(SessionConfig{TranscriptDir: t.TempDir()}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "task_end" {
+			check()
+		}
+	}})))
 	if err != nil {
 		t.Fatal(err)
 	}

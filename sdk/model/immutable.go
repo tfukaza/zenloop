@@ -111,28 +111,37 @@ func (r Replay) Equal(other Replay) bool {
 
 // MessageInput constructs a message from editable fields and immutable children.
 type MessageInput struct {
-	Role        Role         `json:"role"`
-	Reasoning   []string     `json:"reasoning,omitempty"`
-	Text        string       `json:"text,omitempty"`
-	ToolCalls   []ToolCall   `json:"tool_calls,omitempty"`
-	ToolResults []ToolResult `json:"tool_results,omitempty"`
-	Replay      Replay       `json:"-"`
+	Role        Role          `json:"role"`
+	Reasoning   []string      `json:"reasoning,omitempty"`
+	Text        string        `json:"text,omitempty"`
+	Content     []ContentPart `json:"content,omitempty"`
+	ToolCalls   []ToolCall    `json:"tool_calls,omitempty"`
+	ToolResults []ToolResult  `json:"tool_results,omitempty"`
+	Replay      Replay        `json:"-"`
+	// BackgroundResults retain completed outcomes without declaring native tool responses.
+	BackgroundResults []ToolResult `json:"background_results,omitempty"`
 }
 
 // Message is an immutable conversation payload.
 type Message struct{ data *messageData }
 type messageData struct {
-	role      Role
-	reasoning List[string]
-	text      PreparedText
-	calls     List[ToolCall]
-	results   List[ToolResult]
-	replay    Replay
+	role       Role
+	reasoning  List[string]
+	text       PreparedText
+	calls      List[ToolCall]
+	results    List[ToolResult]
+	replay     Replay
+	background List[ToolResult]
+	content    []ContentPart
 }
 
 // NewMessage freezes editable sequence order, prepares text, and shares immutable children.
 func NewMessage(in MessageInput) Message {
-	return Message{&messageData{in.Role, list(in.Reasoning), NewPreparedText(in.Text), list(in.ToolCalls), list(in.ToolResults), in.Replay}}
+	text := in.Text
+	if in.Content != nil {
+		text = ContentText(in.Content)
+	}
+	return Message{&messageData{role: in.Role, reasoning: list(in.Reasoning), text: NewPreparedText(text), calls: list(in.ToolCalls), results: list(in.ToolResults), replay: in.Replay, background: list(in.BackgroundResults), content: slices.Clone(in.Content)}}
 }
 
 // Role returns immutable role.
@@ -226,9 +235,17 @@ func (m Message) Replay() Replay {
 	return m.data.replay
 }
 
+// BackgroundResults returns retained outcomes excluded from native provider messages.
+func (m Message) BackgroundResults() List[ToolResult] {
+	if m.data == nil {
+		return List[ToolResult]{}
+	}
+	return m.data.background
+}
+
 // Input creates an editable construction value. Escaped text is decoded on demand.
 func (m Message) Input() MessageInput {
-	return MessageInput{m.Role(), slices.Clone(m.Reasoning().values), m.Text(), slices.Clone(m.ToolCalls().values), slices.Clone(m.ToolResults().values), m.Replay()}
+	return MessageInput{Role: m.Role(), Reasoning: slices.Clone(m.Reasoning().values), Text: m.Text(), Content: m.Content(), ToolCalls: slices.Clone(m.ToolCalls().values), ToolResults: slices.Clone(m.ToolResults().values), Replay: m.Replay(), BackgroundResults: slices.Clone(m.BackgroundResults().values)}
 }
 
 // Equal compares complete messages, including native replay.
@@ -236,12 +253,16 @@ func (m Message) Equal(n Message) bool {
 	if m.data == n.data {
 		return true
 	}
-	return m.Role() == n.Role() && m.PreparedText().Equal(n.PreparedText()) && slices.Equal(m.Reasoning().values, n.Reasoning().values) && slices.Equal(m.ToolCalls().values, n.ToolCalls().values) && slices.EqualFunc(m.ToolResults().values, n.ToolResults().values, ToolResult.Equal) && m.Replay().Equal(n.Replay())
+	return slices.Equal(m.Content(), n.Content()) && m.Role() == n.Role() && m.PreparedText().Equal(n.PreparedText()) && slices.Equal(m.Reasoning().values, n.Reasoning().values) && slices.Equal(m.ToolCalls().values, n.ToolCalls().values) && slices.EqualFunc(m.ToolResults().values, n.ToolResults().values, ToolResult.Equal) && slices.EqualFunc(m.BackgroundResults().values, n.BackgroundResults().values, ToolResult.Equal) && m.Replay().Equal(n.Replay())
 }
 
 // MarshalJSON encodes this value without exposing its storage.
 func (m Message) MarshalJSON() ([]byte, error) {
-	return json.Marshal(MessageInput{m.Role(), m.Reasoning().values, m.Text(), m.ToolCalls().values, m.ToolResults().values, m.Replay()})
+	in := m.Input()
+	if in.Content != nil {
+		in.Text = ""
+	}
+	return json.Marshal(in)
 }
 
 // RequestInput constructs a request with editable order and immutable values.
@@ -346,3 +367,18 @@ func (v *JSON) UnmarshalJSON(raw []byte) error { *v = NewJSON(raw); return nil }
 
 // Valid reports whether this value can be written as JSON; absent values encode as null.
 func (v JSON) Valid() bool { return !v.present || v.valid }
+
+// Content returns owned ordered parts, sharing immutable images. Nil denotes legacy text.
+func (m Message) Content() []ContentPart {
+	if m.data == nil {
+		return nil
+	}
+	return slices.Clone(m.contentParts())
+}
+
+func (m Message) contentParts() []ContentPart {
+	if m.data == nil {
+		return nil
+	}
+	return m.data.content
+}

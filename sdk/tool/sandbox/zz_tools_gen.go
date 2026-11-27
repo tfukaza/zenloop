@@ -14,10 +14,10 @@ func (t codeTool) Definition() tool.Definition {
 	t.ConfigureDefinition(&d)
 	return d
 }
-func (t codeTool) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t codeTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	var input codeInput
 	if err := tool.DecodeArguments(raw, &input); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	output, err := t.Run(ctx, input)
 	return output, err
@@ -30,10 +30,10 @@ func (t shellTool) Definition() tool.Definition {
 	t.ConfigureDefinition(&d)
 	return d
 }
-func (t shellTool) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t shellTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	var input shellInput
 	if err := tool.DecodeArguments(raw, &input); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	output, err := t.Run(ctx, input)
 	return output, err

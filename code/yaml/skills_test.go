@@ -66,8 +66,8 @@ func TestProgressiveLoading(t *testing.T) {
 		t.Fatal(err)
 	}
 	output, err := catalog.LoadTool().Execute(ctx, json.RawMessage(`{"name":"example"}`))
-	if err != nil || !strings.Contains(string(output), "NEW_BODY") || !strings.Contains(string(output), `"directory":"example"`) {
-		t.Fatalf("load: %q %v", output, err)
+	if err != nil || !strings.Contains(string(output.Data), "NEW_BODY") || !strings.Contains(string(output.Data), `"directory":"example"`) {
+		t.Fatalf("load: %v %v", output, err)
 	}
 	if _, err := catalog.LoadTool().Execute(ctx, json.RawMessage(`{"name":"missing"}`)); err == nil {
 		t.Fatal("unknown skill accepted")
@@ -166,8 +166,14 @@ func TestDiscoveryAllowsExternalRootsAndSkillFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			body, err := catalog.LoadTool().Execute(ctx, json.RawMessage(`{"name":"example"}`))
-			if err != nil || !strings.Contains(string(body), "PRIVATE") {
-				t.Fatalf("external load: %s, %v", body, err)
+			if mode == "escaping skill file" {
+				if err == nil {
+					t.Fatal("escaping skill file accepted")
+				}
+				return
+			}
+			if err != nil || !strings.Contains(string(body.Data), "PRIVATE") {
+				t.Fatalf("external load: %v, %v", body, err)
 			}
 		})
 	}
@@ -193,7 +199,7 @@ func TestDiscoveryPreservesOSPathResolution(t *testing.T) {
 		t.Fatalf("configured root lost OS resolution semantics: %+v", items)
 	}
 	got, err := catalog.LoadTool().Execute(ctx, json.RawMessage(`{"name":"decoy"}`))
-	if err != nil || !strings.Contains(string(got), `DECOY"`) {
-		t.Fatalf("loading selected a different directory: %q, %v", got, err)
+	if err != nil || !strings.Contains(string(got.Data), `DECOY"`) {
+		t.Fatalf("loading selected a different directory: %v, %v", got, err)
 	}
 }

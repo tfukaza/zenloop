@@ -66,7 +66,7 @@ func TestPreparedDefinitionGraphOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(definitions) != 2 || definitions[0].Name != "original" || definitions[0].Parameters["type"] != "object" || definitions[1].Name != "load_skill" || !strings.Contains(capabilities, "Original skill") {
+	if len(definitions) != 2 || definitions[0].Name != "original" || definitions[0].Parameters["type"] != "object" || definitions[1].Name != "load_skill" || shared.skills[0].Description != "Original skill" || strings.Contains(capabilities, "Original skill") {
 		t.Fatalf("prepared bindings changed: %+v", definitions)
 	}
 	if _, ok := shared.tools.Lookup("original"); !ok {
@@ -80,7 +80,7 @@ func TestPreparedDefinitionGraphOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded, err := loader.Execute(tool.Context{Context: t.Context(), Files: session.session.files}, json.RawMessage(`{"name":"example"}`))
-	if err != nil || !strings.Contains(string(loaded), "ORIGINAL SKILL FILE") {
-		t.Fatalf("source skill selection leaked: %q, %v", loaded, err)
+	if err != nil || !strings.Contains(string(loaded.Data), "ORIGINAL SKILL FILE") {
+		t.Fatalf("source skill selection leaked: %v, %v", loaded, err)
 	}
 }

@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/resource"
 	"io"
+	"io/fs"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -18,11 +21,9 @@ const defaultReadLines = 2000
 
 const (
 	ReadFileName        = "read"
-	ReadFileDescription = "Read numbered UTF-8 lines from a regular session-relative or absolute file. start_line is one-based and end_line is inclusive. Without end_line, return up to 2,000 lines starting at start_line (default 1). Text uses '42: content' prefixes and LF endings; omit these prefixes when editing or reusing file content. Results report the returned range, next_line (null at EOF), and truncation. Resume next_cursor with path and cursor only; the original range continues. Changed files require restarting the read. Absolute paths and parent paths are allowed."
+	ReadFileDescription = "Read numbered UTF-8 lines from a regular file, or a bounded sorted directory listing. Supports session-relative and absolute paths, skills:// and docs:// resources. start_line is one-based and end_line is inclusive. Without end_line, return up to 2,000 lines starting at start_line (default 1). Text uses '42: content' prefixes and LF endings; omit these prefixes when editing or reusing file content. Results report the returned range, next_line (null at EOF), and truncation. Resume next_cursor with path and cursor only; the original range continues. Changed files require restarting the read. Absolute paths and parent paths are allowed."
 )
 
-// zenloop:input-schema schemas/read.input.json
-// zenloop:output-schema schemas/read.output.json
 type ReadFile struct{ MaxBytes int64 }
 
 type ReadFileInput struct {
@@ -62,6 +63,24 @@ func (r ReadFile) Run(c tool.Context, args ReadFileInput) (*ReadFileOutput, erro
 		return nil, fmt.Errorf("read requires a session working directory")
 	}
 	resolved, err := c.Files.Resolve(args.Path)
+	if !resource.IsURI(args.Path) {
+		if info, err := c.Files.Stat(args.Path); err == nil && info.IsDir() {
+			return readResourceDirectory(c, args, maxBytes)
+		}
+	}
+	if resource.IsURI(args.Path) {
+		if c.Resources == nil {
+			return nil, fmt.Errorf("resource catalog unavailable")
+		}
+		info, statErr := c.Resources.Stat(args.Path)
+		if args.Path == "skills://" || args.Path == "docs://" || statErr == nil && info.IsDir() {
+			return readResourceDirectory(c, args, maxBytes)
+		}
+		if statErr != nil {
+			return nil, statErr
+		}
+		resolved = args.Path + resourceVersion(c)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +114,12 @@ func (r ReadFile) Run(c tool.Context, args ReadFileInput) (*ReadFileOutput, erro
 	if err := c.Err(); err != nil {
 		return nil, err
 	}
-	file, err := c.Files.OpenRead(args.Path)
+	var file fs.File
+	if resource.IsURI(args.Path) {
+		file, err = c.Resources.Open(args.Path)
+	} else {
+		file, err = c.Files.OpenRead(args.Path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -112,12 +136,29 @@ func (r ReadFile) Run(c tool.Context, args ReadFileInput) (*ReadFileOutput, erro
 		if position.Offset > source.Size {
 			return nil, fmt.Errorf("cursor offset exceeds file size")
 		}
-		if _, err := file.Seek(position.Offset, io.SeekStart); err != nil {
+		var seekErr error
+		if seeker, ok := file.(io.Seeker); ok {
+			_, seekErr = seeker.Seek(position.Offset, io.SeekStart)
+		} else {
+			_, seekErr = io.CopyN(io.Discard, file, position.Offset)
+		}
+		if err := seekErr; err != nil {
 			return nil, err
 		}
 	}
 	offset := readOffset{Reader: file, bytes: position.Offset}
 	reader := bufio.NewReader(&offset)
+	if position.Offset == 0 {
+		header, _ := reader.Peek(512)
+		if strings.HasPrefix(http.DetectContentType(header), "image/") {
+			notice := "Image file; use view_image to inspect it."
+			if c.Agent == nil || !c.Agent.Parameters.Images {
+				notice = "Image file; image input is disabled."
+			}
+			return &ReadFileOutput{Path: args.Path, Text: notice}, nil
+		}
+
+	}
 	nextOffset := position.Offset
 	first := 1
 	if args.Cursor != nil {

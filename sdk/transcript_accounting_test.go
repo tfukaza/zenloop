@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"context"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"testing"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -25,7 +26,7 @@ func (m transcriptAccountingModel) Generate(context.Context, model.Request) (mod
 
 func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 	var session *Session
-	var events []Event
+	var events []tracing.Event
 	m := transcriptAccountingModel{failLog: func() error {
 		return session.transcript.file.Close()
 	}}
@@ -33,14 +34,14 @@ func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 	session, err = NewSession(context.Background(),
 		&Agent{
 
-			Callbacks: AgentCallbacks{OnEvent: []EventCallback{func(ctx EventContext) {
-				event := ctx.Event
-				events = append(events, event)
-			}}}, Parameters: agentctx.AgentParameters{Model: m},
-		}, SessionConfig{
+			Callbacks: AgentCallbacks{}, Parameters: agentctx.AgentParameters{Model: m},
+		}, withTraceConfig(SessionConfig{
 
 			TranscriptDir: t.TempDir(),
-		})
+		}, traceEvents(t, []func(traceObservation){func(ctx traceObservation) {
+			event := ctx.Event
+			events = append(events, event)
+		}})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 	if result.ModelCalls != 1 || result.Usage.InputTokens != 23 || result.Usage.OutputTokens != 9 || result.Usage.TotalTokens != 32 || result.StopReason != model.Complete {
 		t.Errorf("completed provider work lost from result: %+v", result)
 	}
-	wantKinds := []EventKind{TaskStart, ModelStart, ModelEnd, TurnEnd, TaskEnd}
+	wantKinds := []string{"task_start", "model_start", "model_end", "turn_end", "task_end"}
 	if len(events) != len(wantKinds) {
 		t.Fatalf("event kinds: %+v", events)
 	}
@@ -68,7 +69,7 @@ func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 			t.Errorf("event %d = %s, want %s", i, events[i].Kind, kind)
 		}
 	}
-	if events[2].Text != "completed response" || events[2].Usage.InputTokens != 23 || events[2].Usage.OutputTokens != 9 || events[2].Usage.TotalTokens != 32 {
+	if eventUsage(events[2]).InputTokens != 23 || eventUsage(events[2]).OutputTokens != 9 || eventUsage(events[2]).TotalTokens != 32 {
 		t.Errorf("model completion lost from events: %+v", events[2])
 	}
 }

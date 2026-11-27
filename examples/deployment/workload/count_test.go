@@ -38,11 +38,11 @@ func TestNativeCount(t *testing.T) {
 	defer server.Close()
 	t.Setenv("ZENLOOP_PROXY_TOKEN", "count-token")
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	config := `{"session":{"proxy":{"auth":{"source":"env","variable":"ZENLOOP_PROXY_TOKEN"},"routes":{"anthropic":"` + server.URL + `/anthropic"}}},"defaults":{"model":{"provider":"anthropic","id":"claude-haiku-4-5"},"tools":[],"skills":[],"subagents":[],"compaction":{"enabled":false}}}`
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(config), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var output strings.Builder

@@ -29,8 +29,8 @@ func TestRegisteredToolExecutionCostDoesNotGrow(t *testing.T) {
 			allocations := func(selected tool.Tool) float64 {
 				return testing.AllocsPerRun(10, func() {
 					data, err := selected.Execute(tool.Context{Context: t.Context()}, json.RawMessage(`{}`))
-					if err != nil || string(data) != string(payload) {
-						t.Fatalf("data=%s err=%v", data, err)
+					if err != nil || string(data.Data) != string(payload) {
+						t.Fatalf("data=%v err=%v", data, err)
 					}
 				})
 			}

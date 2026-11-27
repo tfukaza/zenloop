@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"log/slog"
 	"math"
 	"strings"
@@ -19,6 +20,8 @@ import (
 // Zero optional budgets select defaults. A separate Model requires its own input
 // ceiling. Model and Logger are shared; the remaining configuration is copied.
 type Config struct {
+	// Images enables native image input for the summarizer independently of the agent.
+	Images                   bool
 	InputWindowTokens        int64
 	TargetTokens             int64
 	KeepRecentMessages       int
@@ -55,6 +58,11 @@ func New(cfg Config) (*Compactor, error) {
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 120 * time.Second
+	}
+	if cfg.Images && cfg.Model != nil {
+		if support, ok := cfg.Model.(model.ImageInput); ok && len(support.ImageInputFormats()) == 0 {
+			return nil, errors.New("compaction: summary model does not support images")
+		}
 	}
 	if cfg.Model != nil && cfg.SummaryInputWindowTokens <= 0 {
 		return nil, errors.New("compaction: separate model requires summary input window")
@@ -112,12 +120,32 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 	if before.Tokens <= c.config.InputWindowTokens {
 		return nil
 	}
+	provider := tracing.FromContext(ctx)
+	afterTokens := before.Tokens
+	spanCtx, span := provider.StartSpan(ctx, tracing.Operation{Name: "compaction", Kind: "compaction"})
+	ctx.Context = spanCtx
+	defer func() {
+		outcome := "success"
+		if errors.Is(err, context.DeadlineExceeded) {
+			outcome = "timeout"
+		} else if errors.Is(err, context.Canceled) {
+			outcome = "canceled"
+		} else if err != nil {
+			outcome = "error"
+		}
+		span.End(tracing.Result{Outcome: outcome, Measurements: map[string]float64{"compaction.before_tokens": float64(before.Tokens), "compaction.after_tokens": float64(afterTokens), "compaction.token_reduction": float64(max(0, before.Tokens-afterTokens))}})
+	}()
 	selected := c.config.Model
 	if selected == nil {
 		selected = ctx.Agent.Parameters.Model
 	}
 	if selected == nil {
 		return errors.New("compaction: model required")
+	}
+	if c.config.Images {
+		if supported, ok := selected.(model.ImageInput); ok && len(supported.ImageInputFormats()) == 0 {
+			return errors.New("compaction: summary model does not support images")
+		}
 	}
 	a := attempt{compactor: c, callback: ctx, model: selected, reference: ctx.Request.Request().SystemPrompt(), logger: c.config.Logger.With("agent_id", ctx.Agent.ID, "session_id", ctx.Agent.Session.ID, "task_id", ctx.TaskID, "model_call", ctx.ModelCall, "summary_model", selected.ModelID())}
 	started := time.Now()
@@ -143,6 +171,12 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 	if err != nil {
 		return err
 	}
+	if c.config.Images {
+		summary, err = a.summarizeImages(ctx.Window, keep, summary, c.config.SummaryTokens)
+		if err != nil {
+			return err
+		}
+	}
 	budget := c.config.SummaryTokens
 	for round := 0; round <= 3; round++ {
 		candidate, err := a.candidate(summary, keep)
@@ -160,6 +194,7 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 			return fmt.Errorf("compaction: verify replacement: %w", err)
 		}
 		if after.Tokens <= c.config.TargetTokens {
+			afterTokens = after.Tokens
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -241,7 +276,7 @@ func (a *attempt) summaryRequest(checkpoint, fragment string, budget int64, part
 	return model.NewRequest(model.RequestInput{SystemPrompt: prompt, Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: text})}})
 }
 
-func (a *attempt) generate(req model.Request) (string, error) {
+func (a *attempt) generate(req model.Request) (text string, err error) {
 	if a.calls >= a.compactor.config.MaxSummaryCalls {
 		return "", errors.New("compaction: summary call limit reached")
 	}
@@ -251,7 +286,53 @@ func (a *attempt) generate(req model.Request) (string, error) {
 	ctx, cancel := context.WithTimeout(a.callback, a.compactor.config.Timeout)
 	defer cancel()
 	a.calls++
+	provider := tracing.FromContext(ctx)
+	attributes := map[string]string{"model": a.model.ModelID(), "purpose": "compaction"}
+	identity := model.IdentityOf(a.model)
+	attributes["provider"] = identity.Provider
+	attributes["client"] = identity.Client
+	if provider.Captures("model_input") {
+		var input strings.Builder
+		input.WriteString(req.SystemPrompt())
+		for _, message := range req.Messages().All() {
+			input.WriteString(message.Text())
+		}
+		if value, ok := provider.Capture(ctx, "model_input", input.String()); ok {
+			attributes["content.model_input"] = value
+		}
+	}
+	ctx, span := provider.StartSpan(ctx, tracing.Operation{Name: a.model.ModelID(), Kind: "model", Attributes: attributes})
 	response, err := a.model.Generate(ctx, req)
+	defer func() {
+		outcome := "success"
+		if errors.Is(err, context.DeadlineExceeded) {
+			outcome = "timeout"
+		} else if errors.Is(err, context.Canceled) {
+			outcome = "canceled"
+		} else if err != nil {
+			outcome = "error"
+		}
+		measurements := map[string]float64{"model.input_tokens": float64(response.Usage.InputTokens), "model.output_tokens": float64(response.Usage.OutputTokens), "model.total_tokens": float64(response.Usage.TotalTokens)}
+		if response.Usage.CachedInputTokens != nil {
+			measurements["model.cached_input_tokens"] = float64(*response.Usage.CachedInputTokens)
+		}
+		if response.Usage.CacheWriteTokens != nil {
+			measurements["model.cache_write_tokens"] = float64(*response.Usage.CacheWriteTokens)
+		}
+		if response.Usage.ReasoningTokens != nil {
+			measurements["model.reasoning_tokens"] = float64(*response.Usage.ReasoningTokens)
+		}
+		resultAttributes := map[string]string{}
+		if value, ok := provider.Capture(ctx, "model_output", response.Message.Text()); ok {
+			resultAttributes["content.model_output"] = value
+		}
+		if err != nil && provider.Captures("error") {
+			if value, ok := provider.Capture(ctx, "error", err.Error()); ok {
+				resultAttributes["content.error"] = value
+			}
+		}
+		span.End(tracing.Result{Outcome: outcome, Attributes: resultAttributes, Measurements: measurements})
+	}()
 	a.usage.Add(response.Usage)
 	if usageErr := a.callback.RecordUsage(response.Usage); usageErr != nil {
 		return "", usageErr

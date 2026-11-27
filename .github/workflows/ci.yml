@@ -31,6 +31,8 @@ jobs:
       - run: go -C examples/deployment/repository test ./...
       - run: python -m unittest discover -s garden/evaluation -p 'test_resources*.py'
       - run: python -m unittest discover -s experiments/search -p 'test_*.py'
+      - name: Tool discovery controller tests (offline)
+        run: python3 -m unittest discover -s experiments/tool-discovery -p 'test_*.py' -v
       - name: SWE-bench pilot runner tests (offline)
         run: python -m unittest discover -s experiments/swebench -p 'test_*.py' -v
       - name: Deterministic SDK Search resource checks
@@ -134,3 +136,25 @@ jobs:
       - run: python3 -m unittest discover -s scripts -p 'test_garden_demo.py' -v
         env:
           ZENLOOP_DOCKER_TESTS: '1'
+
+  toolworker-compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned Protobuf compiler
+        run: |
+          curl --fail --location --max-time 60 https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-x86_64.zip --output "$RUNNER_TEMP/protoc.zip"
+          echo "3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a  $RUNNER_TEMP/protoc.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
+      - run: sh scripts/generate-worker-protocol.sh -check
+      - run: python3 -m unittest discover -s scripts -p test_toolworker_demo.py -v
+      - name: Authenticated two-service SDK tool worker
+        run: python3 scripts/toolworker_demo.py

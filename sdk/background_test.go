@@ -185,16 +185,16 @@ func TestBackgroundCapacityAndWaitCancellation(t *testing.T) {
 		t.Fatal("wait canceled work")
 	}
 	close(release)
-	if value, err := handle.Wait(ctx); err != nil || string(value) != `{"text":"ok"}` {
-		t.Fatalf("result %q %v", value, err)
+	if value, err := handle.Wait(ctx); err != nil || string(value.Data) != `{"text":"ok"}` {
+		t.Fatalf("result %v %v", value, err)
 	}
 	first, err := handle.Wait(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first[0] = 'x'
+	first.Data[0] = 'x'
 	second, err := handle.Wait(ctx)
-	if err != nil || string(second) != `{"text":"ok"}` {
+	if err != nil || string(second.Data) != `{"text":"ok"}` {
 		t.Fatal("Wait returned shared result bytes")
 	}
 	if err = s.WaitIdle(ctx); err != nil {

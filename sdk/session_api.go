@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"errors"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/work"
@@ -240,11 +241,14 @@ func (a *Session) Cancel() {
 				cleanupErr = errors.Join(cleanupErr, node.closeTranscript())
 				node.inbox = nil
 				node.closeErr = cleanupErr
-				node.doneOnce.Do(func() { close(node.closeDone) })
 				node.mu.Unlock()
 				s.mu.Lock()
 				node.recordCleanupLocked(cleanupErr)
 				s.mu.Unlock()
+				node.span.End(tracing.Result{Outcome: traceOutcome(cleanupErr)})
+				node.mu.Lock()
+				node.doneOnce.Do(func() { close(node.closeDone) })
+				node.mu.Unlock()
 				s.signal()
 			}()
 		})

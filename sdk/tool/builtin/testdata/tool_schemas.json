@@ -1,0 +1,634 @@
+{
+  "bash": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "exit_code": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "stderr_truncated": {
+          "type": "boolean"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "stdout_truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stdout",
+        "stderr",
+        "exit_code",
+        "stdout_truncated",
+        "stderr_truncated"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Shell command with host access",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    }
+  },
+  "cancel_background": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "invoked_by_agent_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin_task_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "agent_id",
+        "invoked_by_agent_id",
+        "status"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Background work ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  "edit": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes_written": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "edits_applied": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "edits_applied",
+        "bytes_written"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "new_string": {
+          "description": "Replacement text; may be empty",
+          "type": "string"
+        },
+        "old_string": {
+          "description": "Text to find; supply with new_string instead of patch",
+          "type": "string"
+        },
+        "patch": {
+          "description": "Single-file apply_patch-style update, instead of old_string/new_string",
+          "type": "string"
+        },
+        "path": {
+          "description": "Existing session-relative or absolute file path",
+          "type": "string"
+        },
+        "replace_all": {
+          "description": "Replace every matching occurrence; search/replace only; default false",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "glob": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paths",
+        "truncated",
+        "next_cursor"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque next_cursor from the previous page; keep other query arguments unchanged",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum paths; default and host cap 1,000 unless configured otherwise",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Absolute or session-relative directory; default .",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "Glob pattern, for example **/*.go or /tmp/**/*.go",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    }
+  },
+  "list_background": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "work": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "invoked_by_agent_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "origin_task_id": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "name",
+              "agent_id",
+              "invoked_by_agent_id",
+              "status"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "work"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "read": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "end_line": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_line": {
+          "anyOf": [
+            {
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "start_line": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "text",
+        "start_line",
+        "end_line",
+        "truncated",
+        "next_line",
+        "next_cursor"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque continuation; omit start_line and end_line when supplied",
+          "type": "string"
+        },
+        "end_line": {
+          "description": "Last line, inclusive; omission selects a 2,000-line page",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Absolute or session-relative file path",
+          "type": "string"
+        },
+        "start_line": {
+          "description": "First line, inclusive; default 1",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "search": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "matches": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "line": {
+                "maximum": 9223372036854775807,
+                "minimum": -9223372036854775808,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "line",
+              "text"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "skipped_binary": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "skipped_large": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "truncated",
+        "skipped_binary",
+        "skipped_large",
+        "next_cursor"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque next_cursor from the previous page; keep other query arguments unchanged",
+          "type": "string"
+        },
+        "glob": {
+          "description": "Relative file glob such as **/*.go",
+          "type": "string"
+        },
+        "ignore_case": {
+          "type": "boolean"
+        },
+        "limit": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "literal": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "content",
+            "files",
+            "count"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "description": "Host path; relative to session working directory, default .",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "Nonempty Go regex or literal text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "type": "object"
+    }
+  },
+  "wait_agent": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "invoked_by_agent_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin_task_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "agent_id",
+        "invoked_by_agent_id",
+        "status"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "description": "Spawned agent task ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "type": "object"
+    }
+  },
+  "wait_tool": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "invoked_by_agent_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin_task_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "agent_id",
+        "invoked_by_agent_id",
+        "status"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "tool_run_id": {
+          "description": "Background tool run ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_run_id"
+      ],
+      "type": "object"
+    }
+  },
+  "write": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes_written": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes_written"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "Complete file content",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute or session-relative file path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "type": "object"
+    }
+  }
+}

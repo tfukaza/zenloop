@@ -10,11 +10,20 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
+
+type progressProcessor struct{ tracing.ProcessorBase }
+
+func (progressProcessor) OnEvent(_ context.Context, e tracing.Event) {
+	switch e.Kind {
+	case tracing.EventModelStart, tracing.EventModelEnd, tracing.EventToolStart, tracing.EventToolEnd, tracing.EventWorkStart, tracing.EventWorkEnd, tracing.EventTurnEnd, tracing.EventTaskEnd:
+		fmt.Printf("%s agent=%s task=%s model_call=%.0f tool=%s outcome=%s\n", e.Kind, e.Attributes["agent_id"], e.Attributes["task_id"], e.Measurements["model_call"], e.Attributes["tool"], e.Attributes["outcome"])
+	}
+}
 
 func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -23,31 +32,31 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name:  "reviewer",
 		Tools: []tool.Tool{builtin.ReadFile{}},
-		Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-			switch c.Event.Kind {
-			case sdk.ModelStart, sdk.ModelEnd, sdk.ToolStart, sdk.ToolEnd, sdk.WorkStart, sdk.WorkEnd, sdk.TurnEnd, sdk.TaskEnd:
-				fmt.Printf("%s agent=%s task=%s model_call=%d tool=%s error=%v\n", c.Event.Kind, c.Agent.ID, c.TaskID, c.Event.ModelCall, c.Event.ToolName, c.Event.Err)
-			}
-		}}},
+
 		Parameters: agentctx.AgentParameters{
 			Model:           m,
 			DeleteOnTaskEnd: false,
 			SystemPrompt:    "Help the user with clear, practical answers.",
 		},
 	}
-	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{})
+	provider, err := tracing.NewProvider(tracing.Config{Processors: []tracing.Processor{progressProcessor{}}})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		_ = provider.Shutdown(cleanup)
+	}()
+	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{Tracing: provider})
 	if err != nil {
 		return err
 	}

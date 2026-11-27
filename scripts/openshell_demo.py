@@ -121,7 +121,7 @@ class Deployment:
     def start(self):
         self.preflight()
         demo.prepare(self.output, self.model, source='env', base_url=self.anthropic_url if self.anthropic_url != 'https://api.anthropic.com' else None)
-        config = self.output / 'workspace/.agent/config.yaml'
+        config = self.output / 'workspace/.zenloop/config.yaml'
         cfg = json.loads(config.read_text())
         cfg['session']['clients']['anthropic']['connection']['credential']['variable'] = 'ANTHROPIC_API_KEY'
         demo.write_json(config, cfg)
@@ -145,7 +145,7 @@ class Deployment:
             self.owned.append(('sandbox', name))
             self.record()
             self.command('sandbox', 'create', '--name', name, '--from', image, '--provider', self.prefix + '-anthropic', '--provider', self.prefix + '-github', '--policy', str(BUNDLE / 'policy.json'), '--approval-mode', 'manual', '--no-auto-providers', '--detach', '--', '/bin/sleep', 'infinity', timeout=120)
-            self.command('sandbox', 'exec', name, '--no-login-shell', '--', '/bin/mkdir', '-p', '/workspace/.agent', '/workspace/.zenloop-artifacts', timeout=30)
+            self.command('sandbox', 'exec', name, '--no-login-shell', '--', '/bin/mkdir', '-p', '/workspace/.zenloop', '/workspace/.zenloop-artifacts', timeout=30)
             for source in sorted((self.output / 'workspace').rglob('*')):
                 if source.is_file():
                     remote = '/workspace/' + source.relative_to(self.output / 'workspace').as_posix()

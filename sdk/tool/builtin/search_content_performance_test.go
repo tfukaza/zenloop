@@ -39,11 +39,11 @@ func TestSearchLineBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out builtin.SearchOutput
-			if err := json.Unmarshal(data, &out); err != nil {
+			if err := json.Unmarshal(data.Data, &out); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(out.Matches, tc.want) || out.SkippedBinary != tc.binary || out.Truncated {
-				t.Fatalf("output: %s", data)
+				t.Fatalf("output: %v", data)
 			}
 		})
 	}
@@ -72,7 +72,7 @@ func BenchmarkSearchFile(b *testing.B) {
 				b.Fatal(err)
 			}
 			var out builtin.SearchOutput
-			if err := json.Unmarshal(data, &out); err != nil {
+			if err := json.Unmarshal(data.Data, &out); err != nil {
 				b.Fatal(err)
 			}
 			want := []builtin.SearchMatch{}
@@ -80,7 +80,7 @@ func BenchmarkSearchFile(b *testing.B) {
 				want = append(want, builtin.SearchMatch{Path: "input", Line: 8193, Text: "needle"})
 			}
 			if !reflect.DeepEqual(out.Matches, want) || out.Truncated {
-				b.Fatalf("unexpected result: %s", data)
+				b.Fatalf("unexpected result: %v", data)
 			}
 			b.ReportAllocs()
 			b.SetBytes(int64(len(tc.content)))

@@ -10,71 +10,77 @@ import (
 var _ tool.Tool = (*DeleteQueue)(nil)
 
 func (t DeleteQueue) Definition() tool.Definition {
-	d := tool.Definition{Name: "delete_queue", Description: "Delete a channel under agent authorization, normally owner-only. Unread messages prevent deletion unless discard is explicitly true. Private inboxes cannot be deleted.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"discard": map[string]any{"type": "boolean"}, "queue": map[string]any{"type": "string"}}, "required": []any{"queue"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}, "required": []any{"ok"}, "type": "object"}}
+	d := tool.Definition{Name: "delete_queue", Description: "Delete a channel under agent authorization, normally owner-only. Unread messages prevent deletion unless discard is explicitly true. Private inboxes cannot be deleted.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	t.ConfigureDefinition(&d)
 	return d
 }
-func (t DeleteQueue) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t DeleteQueue) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }
 
 var _ tool.Tool = (*ListQueues)(nil)
 
 func (t ListQueues) Definition() tool.Definition {
-	d := tool.Definition{Name: "list_queues", Description: "List named channels visible to you, including channels currently closing.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"queues": map[string]any{"items": map[string]any{"additionalProperties": false, "properties": map[string]any{"closing": map[string]any{"type": "boolean"}, "echo": map[string]any{"type": "boolean"}, "id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "owner_id": map[string]any{"type": "string"}, "subscribers": map[string]any{"minimum": json.Number("0"), "type": "integer"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"id", "name", "owner_id", "urgency", "echo", "subscribers", "closing"}, "type": "object"}, "type": "array"}}, "required": []any{"queues"}, "type": "object"}}
+	d := tool.Definition{Name: "list_queues", Description: "List named channels visible to you, including channels currently closing.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	t.ConfigureDefinition(&d)
 	return d
 }
-func (t ListQueues) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t ListQueues) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }
 
 var _ tool.Tool = (*PeekMessages)(nil)
 
 func (t PeekMessages) Definition() tool.Definition {
-	d := tool.Definition{Name: "peek_messages", Description: "Inspect your pending inbox without draining it. Supply positive message and body-byte budgets within the host's delivery limits. urgent_only excludes normal messages.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"max_bytes": map[string]any{"minimum": json.Number("1"), "type": "integer"}, "max_messages": map[string]any{"minimum": json.Number("1"), "type": "integer"}, "urgent_only": map[string]any{"type": "boolean"}}, "required": []any{"max_messages", "max_bytes"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"messages": map[string]any{"items": map[string]any{"additionalProperties": false, "properties": map[string]any{"body": map[string]any{"type": "string"}, "from": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"}, "queue": map[string]any{"type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"id", "from", "queue", "body", "urgency"}, "type": "object"}, "type": "array"}}, "required": []any{"messages"}, "type": "object"}}
+	d := tool.Definition{Name: "peek_messages", Description: "Inspect your pending inbox without draining it. Supply positive message and body-byte budgets within the host's delivery limits. urgent_only excludes normal messages.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	t.ConfigureDefinition(&d)
 	return d
 }
-func (t PeekMessages) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t PeekMessages) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }
 
 var _ tool.Tool = (*Publish)(nil)
 
 func (t Publish) Definition() tool.Definition {
-	d := tool.Definition{Name: "publish", Description: "Publish to an inbox or channel. Success confirms admission, not recipient processing. Sender identity is your own agent.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"body": map[string]any{"type": "string"}, "queue": map[string]any{"type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"queue", "body"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"message_id": map[string]any{"type": "string"}, "queue": map[string]any{"type": "string"}, "recipients": map[string]any{"minimum": json.Number("0"), "type": "integer"}}, "required": []any{"message_id", "queue", "recipients"}, "type": "object"}}
+	d := tool.Definition{Name: "publish", Description: "Publish to an inbox or channel. Success confirms admission, not recipient processing. Sender identity is your own agent.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	t.ConfigureDefinition(&d)
 	return d
 }
-func (t Publish) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t Publish) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }
 
 var _ tool.Tool = (*Subscribe)(nil)
 
 func (t Subscribe) Definition() tool.Definition {
-	d := tool.Definition{Name: "subscribe", Description: "Join a named channel, creating it if missing. The first subscriber owns it; incompatible explicit options are rejected.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"echo": map[string]any{"type": "boolean"}, "name": map[string]any{"type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"name"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"queue": map[string]any{"type": "string"}}, "required": []any{"queue"}, "type": "object"}}
+	d := tool.Definition{Name: "subscribe", Description: "Join a named channel, creating it if missing. The first subscriber owns it; incompatible explicit options are rejected.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	t.ConfigureDefinition(&d)
 	return d
 }
-func (t Subscribe) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t Subscribe) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }
 
 var _ tool.Tool = (*Unsubscribe)(nil)
 
 func (t Unsubscribe) Definition() tool.Definition {
-	d := tool.Definition{Name: "unsubscribe", Description: "Leave a channel and discard your unread copies of its messages. Other subscribers are unaffected.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"queue": map[string]any{"type": "string"}}, "required": []any{"queue"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}, "required": []any{"ok"}, "type": "object"}}
+	d := tool.Definition{Name: "unsubscribe", Description: "Leave a channel and discard your unread copies of its messages. Other subscribers are unaffected.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	t.ConfigureDefinition(&d)
 	return d
 }
-func (t Unsubscribe) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t Unsubscribe) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }

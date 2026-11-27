@@ -55,15 +55,15 @@ func (t listAgentsTool) Definition() tool.Definition {
 	}
 }
 
-func (t listAgentsTool) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t listAgentsTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	if err := tool.DecodeArguments(raw, &struct{}{}); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	data, err := json.Marshal(struct {
 		Agents []api.ProjectAgent `json:"agents"`
 	}{Agents: t.server.agents()})
-	return data, err
+	return tool.Result{Data: data}, err
 }

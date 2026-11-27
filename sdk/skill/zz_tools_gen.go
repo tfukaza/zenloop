@@ -10,14 +10,15 @@ import (
 var _ tool.Tool = (*LoadSkill)(nil)
 
 func (t LoadSkill) Definition() tool.Definition {
-	d := tool.Definition{Name: "load_skill", Description: "Load the complete SKILL.md and directory of an available skill by name. When a listed skill is relevant, load it and follow its instructions. The returned directory is absolute or relative to the session working directory. Resolve resource paths relative to that directory; use available read and bash tools for references and scripts. Loading does not execute scripts or grant permissions.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"name": map[string]any{"type": "string"}}, "required": []any{"name"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"directory": map[string]any{"type": "string"}, "instructions": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "required": []any{"name", "directory", "instructions"}, "type": "object"}}
+	d := tool.Definition{Name: "load_skill", Description: "Load skill instructions, resource paths, and compiled script schemas by name. Read references lazily through skills://. Disk skills include their OS directory for CLI scripts. Compiled scripts require the explicitly enabled run_skill_script tool. Loading does not execute scripts or grant permissions.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"name": map[string]any{"type": "string"}}, "required": []any{"name"}, "type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	t.ConfigureDefinition(&d)
 	return d
 }
-func (t LoadSkill) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t LoadSkill) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	var input LoadSkillInput
 	if err := tool.DecodeArguments(raw, &input); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }

@@ -37,11 +37,11 @@ func TestSearchSparseMatchesAcrossLargeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out builtin.SearchOutput
-	if err = json.Unmarshal(data, &out); err != nil {
+	if err = json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Matches) != 8 || out.Truncated || out.SkippedBinary != 0 || out.SkippedLarge != 0 {
-		t.Fatalf("result: %s", data)
+		t.Fatalf("result: %v", data)
 	}
 	for i, match := range out.Matches {
 		if match.Path != fmt.Sprintf("%03d.txt", i) || match.Line != 1 || match.Text != "needle" {

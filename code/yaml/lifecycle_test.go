@@ -16,9 +16,9 @@ func TestLoadDeletionPolicy(t *testing.T) {
 	for _, root := range []bool{false, true} {
 		t.Run(fmt.Sprint(root), func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", fmt.Sprintf("model: {id: test}\ndelete_on_task_end: %t\nsubagents: [inherited, retained]\n", root))
-			writeHarnessFile(t, dir, ".agent/subagent/inherited.md", "---\nname: inherited\ndescription: Inherits policy\nsubagents: []\n---\n")
-			writeHarnessFile(t, dir, ".agent/subagent/retained.md", "---\nname: retained\ndescription: Keeps its history\ndelete_on_task_end: false\nsubagents: []\n---\n")
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", fmt.Sprintf("model: {id: test}\ndelete_on_task_end: %t\nsubagents: [inherited, retained]\n", root))
+			writeHarnessFile(t, dir, ".zenloop/agents/inherited.md", "---\nname: inherited\ndescription: Inherits policy\nsubagents: []\n---\n")
+			writeHarnessFile(t, dir, ".zenloop/agents/retained.md", "---\nname: retained\ndescription: Keeps its history\ndelete_on_task_end: false\nsubagents: []\n---\n")
 			recorder := &modelRecorder{}
 			cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory})
 			if err != nil {
@@ -32,7 +32,7 @@ func TestLoadDeletionPolicy(t *testing.T) {
 	for _, value := range []string{"null", "[true]", "maybe"} {
 		t.Run(value, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: test}\ndelete_on_task_end: "+value+"\n")
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ndelete_on_task_end: "+value+"\n")
 			if _, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
 				t.Error("invalid policy invoked model")
 				return model.Response{}, nil
@@ -47,7 +47,7 @@ func TestReloadCanDisableTaskEndDeletion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "delete_on_task_end: true\ntools: []\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "delete_on_task_end: true\ntools: []\n")
 	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
 		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 	})}
@@ -56,8 +56,8 @@ func TestReloadCanDisableTaskEndDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close(context.Background())
-	writeHarnessFile(t, dir, ".agent/config.yaml", "delete_on_task_end: false\ntools: []\n")
-	op, err := codeyaml.ReloadSession(ctx, s, cfg)
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "delete_on_task_end: false\ntools: []\n")
+	op, err := reloadForTest(ctx, s)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,39 +3,35 @@ package sdk
 import (
 	"context"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 )
 
-func (a *Session) emitWorkEvent(ctx context.Context, d *preparedDefinition, taskID string, e Event) {
-	if len(d.callbacks.OnEvent) == 0 {
+func (a *Session) emitWorkEvent(ctx context.Context, taskID string, e diagnosticEvent) {
+	if a.session.tracing == nil {
 		return
 	}
-	a.eventMu.Lock()
-	defer a.eventMu.Unlock()
-	for _, hook := range d.callbacks.OnEvent {
-		snapshot := e
-		snapshot.Metadata = e.Metadata.Clone()
-		snapshot.Usage = e.Usage.Clone()
-		if e.Delivery != nil {
-			delivery := *e.Delivery
-			snapshot.Delivery = &delivery
+	attrs := map[string]string{"agent_id": a.id, "parent_id": a.parentID, "session_id": a.session.id, "task_id": taskID, "tool": e.ToolName, "call_id": e.CallID, "work_id": e.WorkID, "outcome": traceOutcome(e.Err), "stage": e.Stage}
+	if e.Err != nil {
+		if text, keep := a.session.tracing.Capture(ctx, "error", traceOutcome(e.Err)); keep {
+			attrs["content.error"] = text
 		}
-		hook(EventContext{Context: ctx, Agent: a.agentContext(d), TaskID: taskID, Event: snapshot})
 	}
-}
-
-// EventCallback observes synchronous, serialized diagnostics, not committed-state
-// notifications. Context follows the originating task, work, or scheduling operation;
-// TaskID may be empty and final events are delivered even after cancellation.
-type EventCallback func(ctx EventContext)
-
-// EventContext supplies an owned event payload and its execution identity.
-type EventContext struct {
-	context.Context
-	Agent  *agentctx.Agent
-	TaskID string
-	Event  Event
+	measurements := traceUsage(e.Usage)
+	measurements["duration_s"] = e.Duration.Seconds()
+	measurements["model_call"] = float64(e.ModelCall)
+	if e.InputTokenCount.Known {
+		measurements["input_token_count"] = float64(e.InputTokenCount.Tokens)
+	}
+	attrs["input_token_count_accuracy"] = e.InputTokenCount.Accuracy
+	attrs["input_token_count_source"] = e.InputTokenCount.Source
+	if e.Delivery != nil {
+		attrs["delivery_reason"] = string(e.Delivery.Reason)
+		measurements["delivery_count"] = float64(e.Delivery.Count)
+		measurements["delivery_bytes"] = float64(e.Delivery.Bytes)
+	}
+	a.session.tracing.Emit(ctx, tracing.Event{Kind: string(e.Kind), Attributes: attrs, Measurements: measurements})
 }
 
 func (a *Session) callbackAgentContext() *agentctx.Agent {
@@ -53,9 +49,6 @@ type ContextEditContext struct {
 	Agent  *agentctx.Agent
 	Editor *ContextEditor
 }
-
-// Clients returns the invoking agent's immutable provider client registry.
-func (c EventContext) Clients() *model.ClientSet { return c.Agent.Clients() }
 
 // Clients returns the invoking agent's immutable provider client registry.
 func (c ContextEditContext) Clients() *model.ClientSet { return c.Agent.Clients() }

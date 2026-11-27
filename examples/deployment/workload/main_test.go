@@ -56,11 +56,11 @@ func TestRepositoryTool(t *testing.T) {
 				return
 			}
 			var got map[string]any
-			if err := json.Unmarshal(data, &got); err != nil {
+			if err := json.Unmarshal(data.Data, &got); err != nil {
 				t.Fatal(err)
 			}
 			if len(got) != 4 || got["full_name"] != "fixture/private" || got["private"] != true || got["default_branch"] != "main" || got["description"] != "Synthetic private repository" {
-				t.Fatalf("metadata = %s", data)
+				t.Fatalf("metadata = %v", data)
 			}
 		})
 	}

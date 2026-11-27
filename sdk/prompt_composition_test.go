@@ -155,8 +155,8 @@ func TestPromptMetadataErrorsAndCancellationStopRequest(t *testing.T) {
 						<-ctx.Done()
 						return "ignored", nil
 					},
-					OnEvent: []sdk.EventCallback{func(ctx sdk.EventContext) {
-						if mode != "error" && ctx.Event.Kind == sdk.TaskEnd && !errors.Is(ctx.Err(), context.Canceled) {
+					AfterTask: []sdk.AfterTaskCallback{func(ctx sdk.TaskResultContext) {
+						if mode != "error" && !errors.Is(ctx.Context.Err(), context.Canceled) {
 							t.Error("final event lost the canceled run context")
 						}
 					}},
@@ -235,7 +235,7 @@ func TestPromptStaticSectionsReflectRegisteredCapabilities(t *testing.T) {
 	var firstPrompt string
 	calls := 0
 	session, ctx := newPromptSession(t, dir, sdk.Agent{
-		Skills: []skill.Definition{{Name: "example", Description: "Use <literal> & references", Path: "skills/example/SKILL.md"}},
+		Skills: []skill.Definition{{Name: "example", Description: "Use <literal> & references", Instructions: "PRIVATE_SKILL_BODY"}},
 		Tools: []tool.Tool{tooltest.Fixture{Spec: definition}, tooltest.Fixture{Spec: spec("a_tool"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 			return tool.Text("ok"), nil
 		}}},
@@ -255,11 +255,11 @@ func TestPromptStaticSectionsReflectRegisteredCapabilities(t *testing.T) {
 			if strings.TrimSpace(sections["system-prompt"]) != fmt.Sprintf("guidance-%d", calls) {
 				return model.Response{}, fmt.Errorf("guidance was not recomputed: %q", sections["system-prompt"])
 			}
-			if strings.TrimSpace(sections["system-metadata"]) != fmt.Sprintf("metadata-%d", calls) {
+			if !strings.HasPrefix(strings.TrimSpace(sections["system-metadata"]), fmt.Sprintf("metadata-%d", calls)) {
 				return model.Response{}, fmt.Errorf("metadata was not recomputed: %q", sections["system-metadata"])
 			}
 			text := sections["tools"]
-			for _, required := range []string{"z_tool", "a_tool", "Read <literal> & preserve exact integers", "properties", "value", "minimum", "9007199254740993", "additionalProperties"} {
+			for _, required := range []string{"z_tool", "a_tool", "Read <literal> & preserve exact integers", "properties", "text", "additionalProperties"} {
 				if !strings.Contains(string(text), required) {
 					return model.Response{}, fmt.Errorf("tool prompt omitted %q: %s", required, text)
 				}
@@ -277,16 +277,10 @@ func TestPromptStaticSectionsReflectRegisteredCapabilities(t *testing.T) {
 			var rendered struct {
 				Parameters []string `xml:"tools>tool>parameters"`
 			}
-			if err := xml.Unmarshal([]byte("<root>"+request.SystemPrompt()+"</root>"), &rendered); err != nil || len(rendered.Parameters) != 3 {
-				return model.Response{}, fmt.Errorf("rendered tool schemas: %+v, %v", rendered, err)
+			if err := xml.Unmarshal([]byte("<root>"+request.SystemPrompt()+"</root>"), &rendered); err != nil || len(rendered.Parameters) != 0 {
+				return model.Response{}, fmt.Errorf("input schemas duplicated in system prompt: %+v, %v", rendered, err)
 			}
-			var promptSchema, nativeSchema map[string]any
-			if err := json.Unmarshal([]byte(rendered.Parameters[0]), &promptSchema); err != nil {
-				return model.Response{}, fmt.Errorf("invalid prompt argument schema: %w", err)
-			}
-			if err := json.Unmarshal(native, &nativeSchema); err != nil || !reflect.DeepEqual(promptSchema, nativeSchema) {
-				return model.Response{}, fmt.Errorf("prompt schema differs from native schema: %s, %v", rendered.Parameters[0], err)
-			}
+
 			if !strings.Contains(sections["skills"], "example") || !strings.Contains(sections["skills"], "Use <literal> & references") {
 				return model.Response{}, fmt.Errorf("skill metadata missing: %s", sections["skills"])
 			}
@@ -381,8 +375,8 @@ func TestPromptCallbackOrderContextIsolationAndFinalCounting(t *testing.T) {
 			_, err := ctx.Request.TokenCount(ctx)
 			return err
 		}},
-		OnEvent: []sdk.EventCallback{func(ctx sdk.EventContext) {
-			checkAgent(ctx, ctx.Agent)
+		AfterTask: []sdk.AfterTaskCallback{func(ctx sdk.TaskResultContext) {
+			checkAgent(ctx.Context, ctx.Agent)
 			if ctx.TaskID == "" || runID != "" && ctx.TaskID != runID {
 				t.Error("incorrect event task identity")
 			}

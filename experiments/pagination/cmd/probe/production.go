@@ -92,7 +92,7 @@ func equalJSON(a, b []byte) bool {
 func (t *tracker) productionPage(ctx context.Context, args json.RawMessage) (pagination.Page, json.RawMessage, error) {
 	raw, err := t.production.Execute(tool.Context{Context: ctx, Files: t.files}, args)
 	if err != nil {
-		return pagination.Page{}, raw, err
+		return pagination.Page{}, raw.Data, err
 	}
 	var out struct {
 		Path       string                `json:"path"`
@@ -104,8 +104,8 @@ func (t *tracker) productionPage(ctx context.Context, args json.RawMessage) (pag
 		StartLine  int                   `json:"start_line"`
 		Text       string                `json:"text"`
 	}
-	if err = json.Unmarshal(raw, &out); err != nil {
-		return pagination.Page{}, raw, err
+	if err = json.Unmarshal(raw.Data, &out); err != nil {
+		return pagination.Page{}, raw.Data, err
 	}
 	page := pagination.Page{Entries: []pagination.Entry{}}
 	if out.NextCursor != nil {
@@ -128,7 +128,7 @@ func (t *tracker) productionPage(ctx context.Context, args json.RawMessage) (pag
 		}
 	case "read":
 		if out.Path != filepath.Base(t.query.Path) {
-			return page, raw, fmt.Errorf("incorrect read result path")
+			return page, raw.Data, fmt.Errorf("incorrect read result path")
 		}
 		t.nextLine = out.NextLine
 		if t.strategy == "production-lines" && out.NextLine != nil {
@@ -139,13 +139,13 @@ func (t *tracker) productionPage(ctx context.Context, args json.RawMessage) (pag
 				number := out.StartLine + i
 				prefix := strconv.Itoa(number) + ": "
 				if !strings.HasPrefix(line, prefix) {
-					return page, raw, fmt.Errorf("incorrect numbered read line")
+					return page, raw.Data, fmt.Errorf("incorrect numbered read line")
 				}
 				page.Entries = append(page.Entries, pagination.Entry{Path: t.query.Path, Line: number, Text: strings.TrimPrefix(line, prefix)})
 			}
 		}
 	}
-	return page, raw, nil
+	return page, raw.Data, nil
 }
 func (t *tracker) close() error {
 	if t.production != nil {

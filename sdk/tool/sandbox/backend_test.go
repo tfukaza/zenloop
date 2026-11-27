@@ -87,7 +87,8 @@ func executeTestCode(t *testing.T, ctx context.Context, backend Backend) (json.R
 		t.Fatal(err)
 	}
 	defer files.Close()
-	return e.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, json.RawMessage(`{"code":"print('must not run on host')"}`))
+	value, err := e.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, json.RawMessage(`{"code":"print('must not run on host')"}`))
+	return value.Data, err
 }
 
 func TestBackendStructuredProtocol(t *testing.T) {
@@ -156,8 +157,8 @@ func TestBackendStructuredProtocol(t *testing.T) {
 	}
 	data, err := e.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, json.RawMessage(`{"code":"script"}`))
 	var out builtin.ShellOutput
-	if err != nil || json.Unmarshal(data, &out) != nil || out.Stdout != "adapter result" {
-		t.Fatalf("data=%s err=%v", data, err)
+	if err != nil || json.Unmarshal(data.Data, &out) != nil || out.Stdout != "adapter result" {
+		t.Fatalf("data=%v err=%v", data, err)
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("container executable invoked: %v", err)
@@ -171,7 +172,7 @@ func TestBackendStartupFailureAndCancellation(t *testing.T) {
 	sentinel := errors.New("startup failed")
 	data, err := executeTestCode(t, t.Context(), backendFunc(func(context.Context, string) (Process, error) { return nil, sentinel }))
 	if data != nil || !errors.Is(err, sentinel) {
-		t.Fatalf("data=%s err=%v", data, err)
+		t.Fatalf("data=%v err=%v", data, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -295,12 +296,12 @@ func TestBackendCleanupPreservesResultAndErrors(t *testing.T) {
 			p.closeErr = cleanupErr
 			data, err := executeTestCode(t, ctx, backendFunc(func(context.Context, string) (Process, error) { return p, nil }))
 			if (data != nil) != test.wantData || !errors.Is(err, cleanupErr) || (test.wantErr != "" && !strings.Contains(err.Error(), test.wantErr)) {
-				t.Fatalf("data=%s err=%v", data, err)
+				t.Fatalf("data=%v err=%v", data, err)
 			}
 			if test.wantData {
 				var out builtin.ShellOutput
 				if json.Unmarshal(data, &out) != nil || out.Stdout != "retained" || out.ExitCode != test.frame.Output.ExitCode {
-					t.Fatalf("partial output changed: %s", data)
+					t.Fatalf("partial output changed: %v", data)
 				}
 			}
 			if p.closed.Load() != 1 || p.cleanupCanceled.Load() || !p.cleanupDeadline.Load() {
@@ -366,7 +367,7 @@ func TestBridgeFileToolsUseProcessFilesystem(t *testing.T) {
 	}
 	data, err := executor.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, json.RawMessage(`{"code":"script"}`))
 	var out builtin.ShellOutput
-	if err != nil || json.Unmarshal(data, &out) != nil || out.Stdout != "passed" {
-		t.Fatalf("data=%s error=%v", data, err)
+	if err != nil || json.Unmarshal(data.Data, &out) != nil || out.Stdout != "passed" {
+		t.Fatalf("data=%v error=%v", data, err)
 	}
 }

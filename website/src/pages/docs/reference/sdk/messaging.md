@@ -164,6 +164,7 @@ type ChannelOptions struct {
     ErrConflict.
 
 type Config struct {
+	Tracing        *tracing.Provider
 	Limits         Limits
 	DefaultUrgency Urgency
 	// DefaultChannelUrgency resolves Unspecified to Normal, unlike direct inboxes.

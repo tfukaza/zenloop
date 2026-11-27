@@ -35,17 +35,17 @@ func NewClient(cfg ClientConfig) (*Client, error)
     NewClient snapshots connection settings without retrieving secrets or making
     requests.
 
-func (c *Client) BindModel(config model.Config) (model.Model, error)
-    New freezes options and constructs a Messages adapter without making
-    requests. BindModel validates and snapshots typed model settings without
-    I/O.
-
 func (c *Client) ConnectionConfig() provider.ConnectionConfig
     ConnectionConfig returns an owned connection snapshot without retrieving
     credentials.
 
 func (*Client) ProviderID() string
     ProviderID identifies the native protocol.
+
+func (c *Client) SelectModel(config model.Config) (model.Model, error)
+    New freezes options and constructs a Messages adapter without making
+    requests. SelectModel validates and snapshots typed model settings without
+    I/O.
 
 type ClientConfig struct {
 	BaseURL    string
@@ -76,12 +76,18 @@ func (m *Model) Generate(ctx context.Context, req model.Request) (model.Response
     Generate sends the complete client-managed conversation in one Messages
     call.
 
+func (m *Model) ImageInputFormats() []string
+    ImageInputFormats reports image formats supported by this adapter.
+
 func (m *Model) InputContextWindow() int64
     InputContextWindow returns usable input tokens without I/O, or zero if
     unknown. This metadata does not enable SDK compaction.
 
 func (m *Model) ModelID() string
     ModelID returns the configured model identifier without performing I/O.
+
+func (m *Model) ProviderID() string
+    ProviderID identifies the model adapter without reading credentials.
 
 func (m *Model) ResetContext(ctx context.Context, messages []model.Message) ([]model.Message, error)
     ResetContext removes stale thinking from copied native content at an

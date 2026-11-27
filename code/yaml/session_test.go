@@ -24,7 +24,7 @@ import (
 
 func writeHarnessFile(t *testing.T, root, relative, text string) string {
 	t.Helper()
-	if relative == ".agent/config.yaml" {
+	if relative == ".zenloop/config.yaml" {
 		text = testfixture.RootYAML(text)
 	}
 	path := filepath.Join(root, relative)
@@ -80,20 +80,20 @@ func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeHarnessFile(t, parent, ".agent/config.yaml", "invalid ancestor config")
+	writeHarnessFile(t, parent, ".zenloop/config.yaml", "invalid ancestor config")
 	home := t.TempDir()
-	writeHarnessFile(t, home, ".agent/config.yaml", "invalid home config")
+	writeHarnessFile(t, home, ".zenloop/config.yaml", "invalid home config")
 	writeHarnessFile(t, home, ".pi/agent/SYSTEM.md", "HOME GUIDANCE")
 	t.Setenv("HOME", home)
-	writeHarnessFile(t, dir, ".agent/subagent/nested/ignored.md", "invalid nested file")
-	writeHarnessFile(t, dir, ".agent/subagent/ignored.txt", "invalid other extension")
-	writeHarnessFile(t, dir, ".agent/skills/unselected/SKILL.md", "---\nname: unselected\ndescription: Not selected\n---\nPRIVATE")
+	writeHarnessFile(t, dir, ".zenloop/agents/nested/ignored.md", "invalid nested file")
+	writeHarnessFile(t, dir, ".zenloop/agents/ignored.txt", "invalid other extension")
+	writeHarnessFile(t, dir, ".agents/skills/unselected/SKILL.md", "---\nname: unselected\ndescription: Not selected\n---\nPRIVATE")
 	recorder := &modelRecorder{}
 	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: rootModelOverride("root-model"), ResolveModel: recorder.factory})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Config.WorkingDir != dir || !reflect.DeepEqual(toolNames(cfg.Root), []string{"bash", "edit", "glob", "read", "search", "write"}) || len(cfg.Root.Skills) != 0 || len(cfg.Root.Subagents) != 0 {
+	if cfg.Config.WorkingDir != dir || !reflect.DeepEqual(toolNames(cfg.Root), []string{"bash", "edit", "glob", "read", "search", "write"}) || len(cfg.Root.Skills) != 1 || len(cfg.Root.Subagents) != 0 {
 		t.Fatalf("fallback: %+v, tools %v", cfg, toolNames(cfg.Root))
 	}
 	if cfg.Root.Parameters.DeleteOnTaskEnd {
@@ -117,7 +117,7 @@ func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
 
 func TestLoadSessionBaselineAndFileGraph(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", `name: coder
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", `name: coder
 model: {client: baseline-provider, id: baseline-model, max_output_tokens: 99}
 system_prompt: Baseline guidance
 tools: [read]
@@ -125,8 +125,8 @@ skills: [selected]
 subagents: [reviewer, tester]
 limits: {max_model_calls: 8, model_timeout: 3s}
 `)
-	writeHarnessFile(t, dir, ".agent/skills/selected/SKILL.md", "---\nname: selected\ndescription: Selected skill\n---\nPRIVATE")
-	writeHarnessFile(t, dir, ".agent/subagent/review.md", `---
+	writeHarnessFile(t, dir, ".agents/skills/selected/SKILL.md", "---\nname: selected\ndescription: Selected skill\n---\nPRIVATE")
+	writeHarnessFile(t, dir, ".zenloop/agents/review.md", `---
 name: reviewer
 description: Reviews code
 model: {id: review-model}
@@ -137,8 +137,8 @@ limits: {max_model_calls: 5}
 ---
 Review guidance.
 `)
-	writeHarnessFile(t, dir, ".agent/subagent/test.md", "---\nname: tester\ndescription: Tasks tests\nsubagents: []\n---\n\n")
-	writeHarnessFile(t, dir, ".agent/subagent/unused.md", "---\nname: unused\ndescription: Not selected\nmodel: {client: unavailable, id: unused}\nsubagents: []\n---\nUnused guidance")
+	writeHarnessFile(t, dir, ".zenloop/agents/test.md", "---\nname: tester\ndescription: Tasks tests\nsubagents: []\n---\n\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/unused.md", "---\nname: unused\ndescription: Not selected\nmodel: {client: unavailable, id: unused}\nsubagents: []\n---\nUnused guidance")
 	tools := []string{"bash"}
 	recorder := &modelRecorder{limit: 4}
 	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory, RootOverrides: code.AgentConfigUpdate{
@@ -168,14 +168,14 @@ Review guidance.
 	if root.Parameters.SystemPrompt != "" || root.Parameters.ToolTimeout != 7*time.Second || root.Parameters.MaxModelCalls != 8 || !reflect.DeepEqual(toolNames(root), []string{"bash"}) {
 		t.Fatalf("root overrides: %+v", root.Parameters)
 	}
-	if reviewer.Parameters.SystemPrompt != "Review guidance.\n" || reviewer.Parameters.MaxModelCalls != 5 || len(reviewer.Tools) != 0 || len(reviewer.Skills) != 0 || reviewer.Parameters.ToolTimeout != 60*time.Second {
+	if reviewer.Parameters.SystemPrompt != "Review guidance.\n" || reviewer.Parameters.MaxModelCalls != 5 || len(reviewer.Tools) != 0 || len(reviewer.Skills) != 1 || reviewer.Parameters.ToolTimeout != 60*time.Second {
 		t.Fatalf("reviewer overrides: %+v", reviewer)
 	}
 	if tester.Parameters.SystemPrompt != "Baseline guidance" || tester.Parameters.MaxModelCalls != 8 || tester.Parameters.ModelTimeout != 3*time.Second || !reflect.DeepEqual(toolNames(tester), []string{"read"}) || len(tester.Skills) != 1 || tester.Skills[0].Name != "selected" {
 		t.Fatalf("grandchild inherited parent/root instead of baseline: %+v", tester)
 	}
 	tools[0] = "write"
-	writeHarnessFile(t, dir, ".agent/config.yaml", "system_prompt: changed on disk\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "system_prompt: changed on disk\n")
 	if !reflect.DeepEqual(toolNames(root), []string{"bash"}) || tester.Parameters.SystemPrompt != "Baseline guidance" {
 		t.Fatal("source edits changed loaded configuration")
 	}
@@ -186,13 +186,13 @@ func TestLoadSessionRejectsInvalidDiscoveryBeforeBinding(t *testing.T) {
 		name  string
 		files map[string]string
 	}{
-		{"empty root", map[string]string{".agent/config.yaml": ""}},
-		{"duplicate names", map[string]string{".agent/subagent/a.md": "---\nname: same\ndescription: A\nsubagents: []\n---\n", ".agent/subagent/b.md": "---\nname: same\ndescription: B\nsubagents: []\n---\n"}},
-		{"unknown root subagent", map[string]string{".agent/config.yaml": "subagents: [compiled-only]\n"}},
-		{"unknown skill", map[string]string{".agent/config.yaml": "skills: [missing]\n"}},
-		{"invalid unselected file", map[string]string{".agent/subagent/unused.md": "not frontmatter"}},
-		{"invalid unselected settings", map[string]string{".agent/subagent/unused.md": "---\nname: unused\ndescription: Unused\ntools: [unknown]\n---\n"}},
-		{"unresolved unselected reference", map[string]string{".agent/subagent/unused.md": "---\nname: unused\ndescription: Unused\nsubagents: [missing]\n---\n"}},
+		{"empty root", map[string]string{".zenloop/config.yaml": ""}},
+		{"duplicate names", map[string]string{".zenloop/agents/a.md": "---\nname: same\ndescription: A\nsubagents: []\n---\n", ".zenloop/agents/b.md": "---\nname: same\ndescription: B\nsubagents: []\n---\n"}},
+		{"unknown root subagent", map[string]string{".zenloop/config.yaml": "subagents: [compiled-only]\n"}},
+		{"unknown skill", map[string]string{".zenloop/config.yaml": "skills: [missing]\n"}},
+		{"invalid unselected file", map[string]string{".zenloop/agents/unused.md": "not frontmatter"}},
+		{"invalid unselected settings", map[string]string{".zenloop/agents/unused.md": "---\nname: unused\ndescription: Unused\ntools: [unknown]\n---\n"}},
+		{"unresolved unselected reference", map[string]string{".zenloop/agents/unused.md": "---\nname: unused\ndescription: Unused\nsubagents: [missing]\n---\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -215,7 +215,7 @@ func TestLoadSessionRejectsInvalidDiscoveryBeforeBinding(t *testing.T) {
 }
 
 func TestLoadSessionBoundsAndEncoding(t *testing.T) {
-	for _, path := range []string{".agent/config.yaml", ".agent/subagent/unused.md"} {
+	for _, path := range []string{".zenloop/config.yaml", ".zenloop/agents/unused.md"} {
 		for _, mode := range []string{"oversized", "invalid UTF-8"} {
 			t.Run(path+"/"+mode, func(t *testing.T) {
 				dir := t.TempDir()
@@ -242,25 +242,28 @@ func TestLoadSessionHostSymlinkDiscovery(t *testing.T) {
 	for _, source := range []string{"config", "agent file", "agent directory", "skills directory"} {
 		t.Run(source, func(t *testing.T) {
 			dir, outside := t.TempDir(), t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, ".agent", "subagent"), 0700); err != nil {
+			if err := os.MkdirAll(filepath.Join(dir, ".zenloop", "agents"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			target := writeHarnessFile(t, outside, "config.yaml", testfixture.RootYAML("model: {id: outside}\nsystem_prompt: External guidance\n"))
-			link := filepath.Join(dir, ".agent", "config.yaml")
+			link := filepath.Join(dir, ".zenloop", "config.yaml")
 			switch source {
 			case "agent file":
 				target = writeHarnessFile(t, outside, "worker.md", "---\nname: worker\ndescription: Worker\nmodel: {id: test}\ncompaction: {enabled: false}\nsubagents: []\n---\n")
-				link = filepath.Join(dir, ".agent", "subagent", "worker.md")
+				link = filepath.Join(dir, ".zenloop", "agents", "worker.md")
 			case "agent directory":
 				target = filepath.Dir(writeHarnessFile(t, outside, "agents/worker.md", "---\nname: worker\ndescription: Worker\nmodel: {id: test}\ncompaction: {enabled: false}\n---\n"))
-				link = filepath.Join(dir, ".agent", "subagent")
+				link = filepath.Join(dir, ".zenloop", "agents")
 				if err := os.Remove(link); err != nil {
 					t.Fatal(err)
 				}
 			case "skills directory":
 				writeHarnessFile(t, outside, "skills/example/SKILL.md", "---\nname: example\ndescription: Example\n---\nPRIVATE")
 				target = filepath.Join(outside, "skills")
-				link = filepath.Join(dir, ".agent", "skills")
+				link = filepath.Join(dir, ".agents", "skills")
+				if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			relative, err := filepath.Rel(filepath.Dir(link), target)
 			if err != nil {
@@ -301,10 +304,10 @@ func TestLoadSessionHostSymlinkDiscovery(t *testing.T) {
 		dir := t.TempDir()
 		writeHarnessFile(t, dir, "configuration.yaml", testfixture.RootYAML("model: {id: baseline}\nsubagents: [worker]\n"))
 		writeHarnessFile(t, dir, "worker-source.md", "---\nname: worker\ndescription: Worker\nmodel: {id: test}\ncompaction: {enabled: false}\nsubagents: []\n---\n")
-		if err := os.MkdirAll(filepath.Join(dir, ".agent", "subagent"), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, ".zenloop", "agents"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		for link, target := range map[string]string{".agent/config.yaml": "../configuration.yaml", ".agent/subagent/alias.md": "../../worker-source.md"} {
+		for link, target := range map[string]string{".zenloop/config.yaml": "../configuration.yaml", ".zenloop/agents/alias.md": "../../worker-source.md"} {
 			if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
 				t.Fatal(err)
 			}
@@ -319,13 +322,13 @@ func TestLoadSessionHostSymlinkDiscovery(t *testing.T) {
 
 func TestHarnessCustomizationAndSkillReads(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: test}\nsystem_prompt: YAML guidance\ntools: [read]\nskills: [selected]\n")
-	skillPath := writeHarnessFile(t, dir, ".agent/skills/selected/SKILL.md", "---\nname: selected\ndescription: Selected skill\n---\nINITIAL PRIVATE BODY")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\nsystem_prompt: YAML guidance\ntools: [read]\nskills: [selected]\n")
+	skillPath := writeHarnessFile(t, dir, ".agents/skills/selected/SKILL.md", "---\nname: selected\ndescription: Selected skill\n---\nINITIAL PRIVATE BODY")
 	writeHarnessFile(t, dir, "input.txt", "workspace content")
 	calls := 0
 	client := harnessModel(func(_ context.Context, req model.Request) (model.Response, error) {
 		calls++
-		if !strings.Contains(req.SystemPrompt(), "<system-prompt>\nCUSTOM GUIDANCE\n</system-prompt>") || !strings.Contains(req.SystemPrompt(), "Selected skill") || strings.Contains(req.SystemPrompt(), "PRIVATE BODY") || req.Tools().Len() != 3 || req.Tools().At(0).Name() != "read" || req.Tools().At(1).Name() != "spawn_agent" || req.Tools().At(2).Name() != "load_skill" || req.Messages().At(0).Role() != model.User {
+		if !strings.Contains(req.SystemPrompt(), "<system-prompt>\nCUSTOM GUIDANCE\n</system-prompt>") || !strings.Contains(req.SystemPrompt(), "skills://") || strings.Contains(req.SystemPrompt(), "PRIVATE BODY") || req.Tools().Len() != 3 || req.Tools().At(0).Name() != "read" || req.Tools().At(1).Name() != "spawn_agent" || req.Tools().At(2).Name() != "load_skill" || req.Messages().At(0).Role() != model.User {
 			return model.Response{}, fmt.Errorf("root request: %+v", req)
 		}
 		if calls > 1 {
@@ -362,7 +365,7 @@ func TestHarnessCustomizationAndSkillReads(t *testing.T) {
 	if calls != 0 || cfg.Root.Parameters.SystemPrompt != "YAML guidance" || cfg.Root.Callbacks.SystemPrompt != nil {
 		t.Fatal("loader executed or changed guidance")
 	}
-	if err := os.WriteFile(skillPath, []byte("UPDATED PRIVATE BODY"), 0600); err != nil {
+	if err := os.WriteFile(skillPath, []byte("---\nname: selected\ndescription: Selected skill\n---\nUPDATED PRIVATE BODY"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Root.Callbacks.SystemPrompt = func(sdk.PromptContext) (string, error) { return "CUSTOM GUIDANCE", nil }
@@ -400,8 +403,8 @@ func TestHarnessConstructionFailures(t *testing.T) {
 			case "missing model":
 				options.RootOverrides = code.AgentConfigUpdate{}
 			case "child missing baseline model":
-				writeHarnessFile(t, options.WorkingDir, ".agent/config.yaml", "subagents: [worker]\n")
-				writeHarnessFile(t, options.WorkingDir, ".agent/subagent/worker.md", "---\nname: worker\ndescription: Worker\nsubagents: []\n---\n")
+				writeHarnessFile(t, options.WorkingDir, ".zenloop/config.yaml", "subagents: [worker]\n")
+				writeHarnessFile(t, options.WorkingDir, ".zenloop/agents/worker.md", "---\nname: worker\ndescription: Worker\nsubagents: []\n---\n")
 			case "callback error":
 				wantErr = sentinel
 				options.ResolveModel = func(context.Context, code.ModelDefinition) (model.Model, error) { return nil, sentinel }
@@ -436,9 +439,9 @@ func TestHarnessConstructionFailures(t *testing.T) {
 
 func TestLoadSessionMutualReferences(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: baseline}\nsubagents: [a]\n")
-	writeHarnessFile(t, dir, ".agent/subagent/a.md", "---\nname: a\ndescription: A\nsubagents: [b]\n---\n")
-	writeHarnessFile(t, dir, ".agent/subagent/b.md", "---\nname: b\ndescription: B\nsubagents: [a]\n---\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: baseline}\nsubagents: [a]\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/a.md", "---\nname: a\ndescription: A\nsubagents: [b]\n---\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/b.md", "---\nname: b\ndescription: B\nsubagents: [a]\n---\n")
 	recorder := &modelRecorder{limit: 4}
 	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory})
 	if err != nil {
@@ -451,10 +454,10 @@ func TestLoadSessionMutualReferences(t *testing.T) {
 }
 
 func TestLoadSessionRejectsWrongFileKinds(t *testing.T) {
-	for _, path := range []string{".agent/config.yaml", ".agent/subagent", ".agent/skills"} {
+	for _, path := range []string{".zenloop/config.yaml", ".zenloop/agents", ".agents/skills"} {
 		t.Run(path, func(t *testing.T) {
 			dir := t.TempDir()
-			if path == ".agent/config.yaml" {
+			if path == ".zenloop/config.yaml" {
 				if err := os.MkdirAll(filepath.Join(dir, path), 0700); err != nil {
 					t.Fatal(err)
 				}

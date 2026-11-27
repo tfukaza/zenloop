@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -75,7 +71,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
@@ -86,16 +81,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -136,7 +127,7 @@ func main() {
 
 </details>
 
-Create a reusable provider client, register it by name, and select a model with typed generation settings. Set OPENAI_API_KEY before running. Construction and selection validate configuration without inference or secret reads; requests read environment credentials with no keychain fallback. Agent holds the available clients and initial model; Session owns execution.
+Create one reusable provider client, select one model with typed generation settings, and pass that model to Agent.Parameters.Model. Set OPENAI_API_KEY before running. Client construction and model selection validate configuration without inference or secret reads; requests read environment credentials with no keychain fallback. Session owns execution.
 
 ## Choose an explicit credential variable
 
@@ -187,4 +178,6 @@ and gateways.
 - [Workspaces, identities, and credentials](/docs/sdk/resources/)
 - [Messaging interfaces and delivery](/docs/sdk/messaging/)
 - [SDK package and API index](/docs/sdk/api/)
+- [Native decision models](/docs/decisions/)
+- [Image input](/docs/images/)
 

@@ -13,17 +13,22 @@ Import `github.com/tfukaza/zenloop/sdk/skill`. This reference includes all expor
 ```go
 package skill // import "github.com/tfukaza/zenloop/sdk/skill"
 
-Package skill holds file-based Agent Skills metadata and loads selected files on
-demand.
+Package skill defines disk and Go-authored skills, loaded on demand.
 
 CONSTANTS
 
 const (
 	LoadSkillName        = "load_skill"
-	LoadSkillDescription = "Load the complete SKILL.md and directory of an available skill by name. When a listed skill is relevant, load it and follow its instructions. The returned directory is absolute or relative to the session working directory. Resolve resource paths relative to that directory; use available read and bash tools for references and scripts. Loading does not execute scripts or grant permissions."
+	LoadSkillDescription = "Load skill instructions, resource paths, and compiled script schemas by name. Read references lazily through skills://. Disk skills include their OS directory for CLI scripts. Compiled scripts require the explicitly enabled run_skill_script tool. Loading does not execute scripts or grant permissions."
 )
 const DefaultMaxSkillBytes int64 = 1 << 20
     DefaultMaxSkillBytes is the default UTF-8 skill load limit.
+
+
+FUNCTIONS
+
+func Mount(ctx tool.Context, resolver *resource.FS, s Definition) error
+    Mount registers one skill's directory in a resource catalog.
 
 
 TYPES
@@ -44,13 +49,37 @@ func (c *Catalog) Skills() []Definition
     Skills returns an independently owned metadata slice.
 
 type Definition struct {
-	Name        string
-	Description string
-	Path        string
+	Name         string
+	Description  string
+	Path         string
+	Instructions string
+	Files        fs.FS
+	Scripts      []tool.Tool
 }
-    Definition identifies a file-based skill using parsed metadata and a
-    relative or absolute SKILL.md path. Instructions are never stored in this
-    value.
+    Definition registers one disk or Go-defined skill. Path and Instructions
+    are mutually exclusive. Files and Scripts belong to the Instructions form;
+    sources and implementations remain application-owned and must support
+    concurrent use.
+
+func Discover(ctx context.Context, files *workspace.FS, root string) ([]Definition, error)
+    Discover reads bounded skill metadata from immediate children of root.
+    Missing roots are valid; instruction bodies remain lazy.
+
+func ParseMetadata(r io.Reader, path string) (Definition, error)
+    ParseMetadata reads bounded SKILL.md frontmatter.
+
+type Dispatcher struct{ Catalog *Catalog }
+    Dispatcher is bound to an agent's permitted compiled skills at registration.
+
+func (d Dispatcher) Definition() tool.Definition
+
+func (d Dispatcher) Execute(c tool.Context, raw json.RawMessage) (tool.Result, error)
+
+func (d Dispatcher) PrepareInvocation(raw json.RawMessage) (tool.PreparedCall, error)
+
+func (Dispatcher) RequiresForeground() bool
+    RequiresForeground prevents overriding the dispatcher; target scripts own
+    scheduling.
 
 type LoadResult struct {
 	Name         string `json:"name"`
@@ -63,12 +92,13 @@ type LoadSkill struct {
 	Catalog  *Catalog
 	MaxBytes int64
 }
-    zenloop:input-schema schemas/load_skill.input.json zenloop:output-schema
-    schemas/load_skill.output.json
+
+func (LoadSkill) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for LoadSkill.
 
 func (t LoadSkill) Definition() tool.Definition
 
-func (t LoadSkill) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t LoadSkill) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (l LoadSkill) Run(ctx tool.Context, args LoadSkillInput) (json.RawMessage, error)
 

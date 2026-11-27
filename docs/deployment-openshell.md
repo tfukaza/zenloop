@@ -26,6 +26,11 @@ report using the typed GitHub metadata tool shared with the Agentgateway example
 The GitHub operation reads one configured private repository with a fine-grained
 token limited to Metadata read. It accepts no model-selected URL or repository.
 
+For the three tool-execution tiers and the proposed worker-only OpenShell
+placement, see [container deployment and tool isolation](tool-worker-api-draft.md).
+This recipe runs the whole application inside OpenShell; its qualification does
+not cover the new worker-only topology or newer OpenShell releases.
+
 ## Prerequisites and gateway setup
 
 Use Python **3.11+** (stdlib `tomllib`), **OpenSSL 3** for Ed25519 launch keys,

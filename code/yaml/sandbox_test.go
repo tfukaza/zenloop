@@ -41,8 +41,8 @@ func TestSandboxBindingAcrossDefinitions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: example}\ntools: [bash, execute_code]\nsubagents: [child]\n")
-	writeHarnessFile(t, dir, ".agent/subagent/child.md", "---\nname: child\ndescription: Child\ntools: [bash, execute_code]\nsubagents: []\n---\nHelp.")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: example}\ntools: [bash, execute_code]\nsubagents: [child]\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/child.md", "---\nname: child\ndescription: Child\ntools: [bash, execute_code]\nsubagents: []\n---\nHelp.")
 	recorder := &modelRecorder{}
 	backend := &harnessBackend{directory: dir}
 	executor, err := sandbox.New(sandbox.Config{Backend: backend})
@@ -69,8 +69,8 @@ func TestSandboxBindingAcrossDefinitions(t *testing.T) {
 				args = json.RawMessage(`{"code":"ignored"}`)
 			}
 			data, err := selected.Execute(tool.Context{Context: ctx, Files: files}, args)
-			if !errors.Is(err, errHarnessBackend) || len(data) != 0 {
-				t.Fatalf("%s: %s %v", definition.Name, data, err)
+			if !errors.Is(err, errHarnessBackend) || len(data.Data) != 0 {
+				t.Fatalf("%v: %v %v", definition.Name, data, err)
 			}
 		}
 	}
@@ -90,7 +90,7 @@ func TestSandboxBindingAcrossDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close(context.WithoutCancel(ctx))
-	op, err := codeyaml.ReloadSession(ctx, session, config)
+	op, err := reloadForTest(ctx, session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +109,8 @@ func TestSandboxBindingAcrossDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := run.Wait(ctx)
-	if !errors.Is(err, errHarnessBackend) || len(data) != 0 || backend.starts.Load() != 5 {
-		t.Fatalf("reload: data=%s err=%v starts=%d", data, err, backend.starts.Load())
+	if !errors.Is(err, errHarnessBackend) || len(data.Data) != 0 || backend.starts.Load() != 5 {
+		t.Fatalf("reload: data=%v err=%v starts=%d", data, err, backend.starts.Load())
 	}
 }
 
@@ -147,8 +147,8 @@ func TestHarnessSandboxIsOffByDefault(t *testing.T) {
 		found = true
 		data, err := selected.Execute(tool.Context{Context: t.Context(), Files: files}, json.RawMessage(`{"command":"printf default-host"}`))
 		var out builtin.ShellOutput
-		if err != nil || json.Unmarshal(data, &out) != nil || out.Stdout != "default-host" || out.ExitCode != 0 {
-			t.Fatalf("data=%s err=%v", data, err)
+		if err != nil || json.Unmarshal(data.Data, &out) != nil || out.Stdout != "default-host" || out.ExitCode != 0 {
+			t.Fatalf("data=%v err=%v", data, err)
 		}
 	}
 	if !found {

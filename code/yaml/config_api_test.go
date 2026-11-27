@@ -17,7 +17,7 @@ import (
 
 func TestYAMLAndGoConfigurationEquivalent(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	text := `session:
@@ -31,7 +31,7 @@ root:
   name: researcher
   system_prompt: Inspect carefully.
 `
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(text), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
 	parsed, err := codeyaml.Load(t.Context(), dir)
@@ -73,7 +73,7 @@ root:
 			t.Fatal("Go/YAML capabilities mismatch")
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte("tools: [read]\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte("tools: [read]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := codeyaml.Load(t.Context(), dir); err == nil {
@@ -83,11 +83,11 @@ root:
 
 func TestStandaloneCompactionUsesRootOverrides(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	text := "defaults:\n  compaction: {enabled: true, input_window_tokens: 10000}\nroot:\n  compaction: {enabled: false}\n"
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(text), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
 	callback, err := codeyaml.LoadCompaction(t.Context(), codeyaml.SessionConfig{WorkingDir: dir})
@@ -98,7 +98,7 @@ func TestStandaloneCompactionUsesRootOverrides(t *testing.T) {
 		return
 	}
 	text = "defaults:\n  model: {client: openai}\nroot:\n  compaction:\n    input_window_tokens: 10000\n    summary_input_window_tokens: 10000\n    model:\n      client: openai\n      id: summary\n      options: {temperature: 0.25}\n"
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(text), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0

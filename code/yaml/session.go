@@ -1,4 +1,4 @@
-// Package yaml loads Zenloop Code configuration from the optional .agent layout.
+// Package yaml loads Zenloop Code configuration from the optional .zenloop layout.
 package yaml
 
 import (
@@ -17,9 +17,9 @@ import (
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
-const rootConfigPath = ".agent/config.yaml"
-const subagentDirectory = ".agent/subagent"
-const skillDirectory = ".agent/skills"
+const rootConfigPath = ".zenloop/config.yaml"
+const subagentDirectory = ".zenloop/agents"
+const skillDirectory = ".agents/skills"
 
 // SessionConfig supplies host-owned bindings to file configuration.
 type SessionConfig code.Bindings
@@ -52,22 +52,28 @@ func loadConfig(ctx context.Context, files *workspace.FS, discoverSkills bool) (
 	if err != nil {
 		return code.Config{}, err
 	}
-	out := code.Config{Session: root.Session.settings(), Defaults: root.Defaults, Root: root.Root, Clients: root.clients(), Agents: make(map[string]code.AgentConfigUpdate)}
+	out := code.Config{MCP: root.MCP, Session: root.Session.settings(), Defaults: root.Defaults, Root: root.Root, Clients: root.clients(), Agents: make(map[string]code.AgentConfigUpdate)}
 	entries, err := files.ReadDir(subagentDirectory)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return code.Config{}, err
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".md" {
+		ext := filepath.Ext(entry.Name())
+		if entry.IsDir() || (ext != ".md" && ext != ".yaml") {
 			continue
 		}
 		text, err := files.ReadText(ctx, subagentDirectory+"/"+entry.Name(), 0)
 		if err != nil {
 			return code.Config{}, fmt.Errorf("%s/%s: %w", subagentDirectory, entry.Name(), err)
 		}
-		agent, err := parseAgentFile(text)
+		var agent code.AgentConfigUpdate
+		if ext == ".yaml" {
+			agent, err = parseYAMLAgent(text)
+		} else {
+			agent, err = parseAgentFile(text)
+		}
 		if err != nil {
-			return code.Config{}, err
+			return code.Config{}, fmt.Errorf("%s/%s: %w", subagentDirectory, entry.Name(), err)
 		}
 		if _, ok := out.Agents[*agent.Name]; ok {
 			return code.Config{}, fmt.Errorf("duplicate agent %q", *agent.Name)
@@ -131,12 +137,14 @@ func bindDocument(ctx context.Context, cfg SessionConfig, document code.Config, 
 	bindings := code.Bindings(cfg)
 	bindings.Clients = effective
 	bindings.WorkingDir = workingDir
-	bindings.Tools = append(bindings.Tools, RefreshCatalogsTool(cfg))
+	bindings.Tools = append(bindings.Tools, sdk.ReloadSkillsTool(), sdk.ReloadDocsTool(), sdk.ReloadTool())
 	setup, err := code.BindSession(ctx, document, bindings)
 
 	if err != nil {
 		return loadedSession{}, err
 	}
+	cfg.WorkingDir = workingDir
+	bindReloadCallbacks(setup.Root, cfg)
 	return loadedSession{SessionSetup: setup, clients: setup.Root.Clients}, nil
 }
 
@@ -159,4 +167,22 @@ func loadBaseline(ctx context.Context, files *workspace.FS, clients *model.Clien
 	}
 	settings, err := code.ResolveAgentConfig(code.DefaultAgentConfig(), document.Defaults, document.Root)
 	return settings, root.clients(), err
+}
+
+// LoadMCPConfig reads construction-time server configuration without resolving
+// model options or opening connections. The CLI connects before binding agents.
+func LoadMCPConfig(ctx context.Context, workingDir string) (code.MCPConfig, error) {
+	if ctx == nil {
+		return code.MCPConfig{}, fmt.Errorf("context is required")
+	}
+	files, err := workspace.Open(workingDir)
+	if err != nil {
+		return code.MCPConfig{}, err
+	}
+	defer files.Close()
+	document, err := readRootConfig(ctx, files)
+	if err != nil {
+		return code.MCPConfig{}, err
+	}
+	return document.MCP, nil
 }

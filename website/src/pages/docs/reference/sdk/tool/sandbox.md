@@ -33,6 +33,8 @@ type Backend interface {
     immutable configuration.
 
 type Config struct {
+	// MaxPayloadBytes bounds arguments and serialized result content; zero selects 1 MiB.
+	MaxPayloadBytes        int
 	Backend                Backend
 	Tools                  []tool.Tool
 	MaxConcurrentToolCalls int
@@ -60,6 +62,10 @@ func (e *Executor) CodeTool() tool.Tool
 
 func (e *Executor) ShellTool() tool.Tool
     ShellTool returns a shell capability confined to this executor's policy.
+
+func (e *Executor) WithTools(tools []tool.Tool) (*Executor, error)
+    WithTools returns an executor with additional tools, sharing backend and
+    call permits. Duplicate names fail; the original executor remains unchanged.
 
 type Process interface {
 	Stdin() io.WriteCloser

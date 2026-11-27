@@ -83,21 +83,21 @@ print("isolated")
 	args, _ := json.Marshal(map[string]string{"code": source})
 	data, err := e.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, args)
 	var out builtin.ShellOutput
-	_ = json.Unmarshal(data, &out)
+	_ = json.Unmarshal(data.Data, &out)
 	if err != nil || out.Stdout != "isolated\n" || out.Stderr != "" {
-		t.Fatalf("output=%s error=%v", data, err)
+		t.Fatalf("output=%v error=%v", data, err)
 	}
 	next, _ := json.Marshal(map[string]string{"command": "items=(one two); [[ ${#items[@]} -eq 2 ]] && cat persisted.txt"})
 	data, err = e.ShellTool().Execute(tool.Context{Context: ctx, Files: files}, next)
-	_ = json.Unmarshal(data, &out)
+	_ = json.Unmarshal(data.Data, &out)
 	if err != nil || out.Stdout != "shared workspace" {
-		t.Fatalf("workspace not persisted: %s %v", data, err)
+		t.Fatalf("workspace not persisted: %v %v", data, err)
 	}
 	// Descendants may detach from process groups; removing the container must stop them.
 	next = json.RawMessage(`{"command":"(sleep 2; touch escaped) >/dev/null 2>&1 & printf done"}`)
 	data, err = e.ShellTool().Execute(tool.Context{Context: ctx, Files: files}, next)
 	if err != nil {
-		t.Fatalf("descendant cleanup: %s %v", data, err)
+		t.Fatalf("descendant cleanup: %v %v", data, err)
 	}
 	remaining, err := exec.CommandContext(ctx, "docker", "ps", "--all", "--format", "{{.Names}}", "--filter", "label=zenloop.backend="+backend.id).Output()
 	if err != nil || len(remaining) != 0 {

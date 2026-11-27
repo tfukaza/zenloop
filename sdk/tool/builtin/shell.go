@@ -19,8 +19,6 @@ const (
 	ShellDescription = "Run a command with bash --noprofile --norc -c. Returns JSON with stdout, stderr, exit_code, and truncation flags. Commands start in the session working directory, inherit process permissions and environment, and may access files outside the workspace."
 )
 
-// zenloop:input-schema schemas/bash.input.json
-// zenloop:output-schema schemas/bash.output.json
 type Shell struct {
 	MaxOutputBytes int
 }

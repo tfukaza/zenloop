@@ -2,7 +2,6 @@ package sdk
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -19,7 +18,7 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 	makeTool := func(name string) tool.Tool {
 		return tooltest.Fixture{Spec: tool.Definition{Name: name, Description: name + " description", Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema()}}
 	}
-	d, err := prepareDefinitions(t.Context(), &Agent{Name: "worker<&", Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Tools: []tool.Tool{makeTool("original")}, Skills: []skill.Definition{{Name: "original", Description: "Old skill", Path: "original/SKILL.md"}}})
+	d, err := prepareDefinitions(t.Context(), &Agent{Name: "worker<&", Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Tools: []tool.Tool{makeTool("original")}, Skills: []skill.Definition{{Name: "original", Description: "Old skill", Instructions: "Original instructions"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,12 +43,15 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 		t.Fatal("prompt/schema ownership or metadata escaping changed")
 	}
 	tools := []tool.Tool{makeTool("replacement")}
-	skills := []skill.Definition{{Name: "replacement", Description: "New skill", Path: "replacement/SKILL.md"}}
+	skills := []skill.Definition{{Name: "original", Description: "New skill", Instructions: "Replacement instructions"}, {Name: "later", Description: "LATER_SKILL_DESCRIPTION", Instructions: "Later instructions"}}
 	next, err := prepareUpdate(t.Context(), d, AgentUpdate{Tools: &tools, Skills: &skills})
 	if err != nil {
 		t.Fatal(err)
 	}
 	after, _ := compose(next)
+	if strings.Contains(after, "LATER_SKILL_DESCRIPTION") {
+		t.Fatal("later registration expanded startup prompt catalog")
+	}
 	if !strings.Contains(after, "New skill") || !strings.Contains(after, "replacement description") || strings.Contains(after, "Old skill") || strings.Contains(after, "original description") {
 		t.Fatal("composed capabilities did not refresh")
 	}
@@ -61,19 +63,18 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 
 func TestWorkEventPayloadOwnership(t *testing.T) {
 	count := int64(3)
-	event := Event{Reasoning: model.NewList([]string{"original"}), Metadata: model.Metadata{InputTransformations: json.RawMessage(`[]`)}, Usage: model.Usage{ReasoningTokens: &count}, Delivery: &DeliveryEvent{Count: 1}}
-	s, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Callbacks: AgentCallbacks{OnEvent: []EventCallback{func(c EventContext) {
-		c.Event.Reasoning = model.NewList([]string{"changed"})
-		c.Event.Metadata.InputTransformations[0] = 'x'
-		*c.Event.Usage.ReasoningTokens = 9
-		c.Event.Delivery.Count = 9
-	}}}}, SessionConfig{WorkingDir: t.TempDir()})
+	event := diagnosticEvent{Usage: model.Usage{ReasoningTokens: &count}, Delivery: &deliveryEvent{Count: 1}}
+	s, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Callbacks: AgentCallbacks{}}, withTraceConfig(SessionConfig{WorkingDir: t.TempDir()}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		c.Event.Attributes["agent_id"] = "changed"
+		c.Event.Measurements["model.reasoning_tokens"] = 9
+		c.Event.Measurements["delivery_count"] = 9
+	}})))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
-	s.emitWorkEvent(t.Context(), s.configuration(), "task", event)
-	if event.Reasoning.At(0) != "original" || string(event.Metadata.InputTransformations) != "[]" || count != 3 || event.Delivery.Count != 1 {
+	s.emitWorkEvent(t.Context(), "task", event)
+	if count != 3 || event.Delivery.Count != 1 {
 		t.Fatal("event callback mutated source payload")
 	}
 }

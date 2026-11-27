@@ -122,8 +122,8 @@ class Solver:
         for source, destination in ((home, "/home/pilot"), (artifacts, "/artifacts")):
             args += ["--mount", f"type=bind,src={source},dst={destination}"]
         if self.harness == "zenloop":
-            args += ["--mount", "type=bind,src=" + str(config / ".agent/config.yaml") +
-                     ",dst=/testbed/.agent/config.yaml,readonly"]
+            args += ["--mount", "type=bind,src=" + str(config / ".zenloop/config.yaml") +
+                     ",dst=/testbed/.zenloop/config.yaml,readonly"]
         env = environment.child_environment(output)
         env["ANTHROPIC_API_KEY"] = self.key
         try:

@@ -52,14 +52,16 @@ type Error struct {
 }
 
 type MessageInput struct {
-	Text    string `json:"text"`
-	Urgency string `json:"urgency,omitempty"`
+	Content []model.ContentPart `json:"content,omitempty"`
+	Text    string              `json:"text"`
+	Urgency string              `json:"urgency,omitempty"`
 }
 
 type QueuedMessage struct {
-	ID      string `json:"id"`
-	Text    string `json:"text"`
-	Urgency string `json:"urgency"`
+	Content []model.ContentPart `json:"content,omitempty"`
+	ID      string              `json:"id"`
+	Text    string              `json:"text"`
+	Urgency string              `json:"urgency"`
 }
 
 type Ready struct {

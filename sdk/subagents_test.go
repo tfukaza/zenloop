@@ -41,7 +41,11 @@ func (p *preparationProbe) Definition() tool.Definition {
 	}
 	return spec("metadata_probe")
 }
-func (p *preparationProbe) Execute(tool.Context, json.RawMessage) (json.RawMessage, error) {
+func (p *preparationProbe) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := p.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (p *preparationProbe) executeObject(tool.Context, json.RawMessage) (json.RawMessage, error) {
 	p.executions.Add(1)
 	return nil, errors.New("child tool must not execute")
 }
@@ -98,7 +102,7 @@ func TestSubagentDefinitionGraphs(t *testing.T) {
 				node.Callbacks = sdk.AgentCallbacks{
 					SystemPrompt:   rejectPrompt,
 					SystemMetadata: rejectPrompt,
-					OnEvent:        []sdk.EventCallback{func(sdk.EventContext) { forbidden.Add(1) }},
+
 					PrepareContext: func(sdk.ModelCallContext) (sdk.ContextPreparation, error) {
 						forbidden.Add(1)
 						return sdk.ContextPreparation{}, errors.New("context callback must not run")
@@ -309,6 +313,10 @@ func TestCancellationDuringDefinitionPreparation(t *testing.T) {
 type cancelingDefinition struct{ cancel context.CancelFunc }
 
 func (c cancelingDefinition) Definition() tool.Definition { c.cancel(); return spec("cancel") }
-func (cancelingDefinition) Execute(tool.Context, json.RawMessage) (json.RawMessage, error) {
+func (t cancelingDefinition) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (cancelingDefinition) executeObject(tool.Context, json.RawMessage) (json.RawMessage, error) {
 	return nil, errors.New("must not execute")
 }

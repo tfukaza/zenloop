@@ -110,11 +110,11 @@ func runNamedPipeOperation(t *testing.T, mode, root string, symlink bool) {
 			t.Fatal(err)
 		}
 		var out builtin.GlobOutput
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if len(out.Paths) != 0 {
-			t.Fatalf("FIFO discovered: %s", data)
+			t.Fatalf("FIFO discovered: %v", data)
 		}
 		return
 	case "search-discovery":
@@ -123,11 +123,11 @@ func runNamedPipeOperation(t *testing.T, mode, root string, symlink bool) {
 			t.Fatal(err)
 		}
 		var out builtin.SearchOutput
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if len(out.Matches) != 0 {
-			t.Fatalf("FIFO searched: %s", data)
+			t.Fatalf("FIFO searched: %v", data)
 		}
 		return
 	case "read":
@@ -170,11 +170,11 @@ func TestFileToolsFollowRegularSymlinks(t *testing.T) {
 	}
 	got, err := (builtin.ReadFile{}).Execute(ctx, json.RawMessage(`{"path":"link"}`))
 	var read builtin.ReadFileOutput
-	if decodeErr := json.Unmarshal(got, &read); decodeErr != nil {
+	if decodeErr := json.Unmarshal(got.Data, &read); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
 	if err != nil || read.Text != "1: short\n" || read.Path != "link" {
-		t.Fatalf("read through symlink: %q, %v", got, err)
+		t.Fatalf("read through symlink: %v, %v", got, err)
 	}
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "short" {

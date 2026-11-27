@@ -18,13 +18,13 @@ import (
 
 func TestHarnessExecutionBinding(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", `model: {id: example}
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", `model: {id: example}
 tools: [bash, wait_tool, wait_agent, list_background, cancel_background]
 execution:
   bash: {mode: model-choice, lifetime: task, timeout: 15m}
 subagents: [reviewer]
 `)
-	writeHarnessFile(t, dir, ".agent/subagent/reviewer.md", `---
+	writeHarnessFile(t, dir, ".zenloop/agents/reviewer.md", `---
 name: reviewer
 description: Review code
 tools: [bash]
@@ -71,7 +71,7 @@ func TestHarnessReloadPreservesAdmittedExecution(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".agent/config.yaml", "tools: [bash]\nexecution: {bash: {mode: model-choice, timeout: 4s}}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: [bash]\nexecution: {bash: {mode: model-choice, timeout: 4s}}\n")
 	config := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
 		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 	})}
@@ -84,8 +84,8 @@ func TestHarnessReloadPreservesAdmittedExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeHarnessFile(t, dir, ".agent/config.yaml", "tools: [bash]\nexecution: {bash: {mode: background-only, timeout: 1ns}}\n")
-	op, err := codeyaml.ReloadSession(ctx, session, config)
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: [bash]\nexecution: {bash: {mode: background-only, timeout: 1ns}}\n")
+	op, err := reloadForTest(ctx, session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +112,8 @@ func TestHarnessReloadPreservesAdmittedExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, err := job.Wait(ctx)
-	if err != nil || !strings.Contains(string(text), "old result") {
-		t.Fatalf("admitted execution changed: %q %v", text, err)
+	if err != nil || !strings.Contains(string(text.Data), "old result") {
+		t.Fatalf("admitted execution changed: %v %v", text, err)
 	}
 	if err := session.WaitIdle(ctx); err != nil {
 		t.Fatal(err)

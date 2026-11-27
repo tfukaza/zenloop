@@ -31,34 +31,23 @@ func LoadClientDefinitions(ctx context.Context, workingDir string) (connection m
     clients or reading secrets.
 
 func LoadCompaction(ctx context.Context, cfg SessionConfig) (callback sdk.ManageContextCallback, err error)
-    LoadCompaction reads .agent/config.yaml alongside ordinary harness settings,
+    LoadCompaction reads .zenloop/config.yaml alongside ordinary harness settings,
     applies RootOverrides, and binds the coder's default policy without
     inference. Disabled configuration returns nil. Automatic budgets resolve
     the effective model's input-window metadata at each callback invocation.
     It does not discover agents or skills. Model is not needed when using the
     callback's agent model.
 
+func LoadMCPConfig(ctx context.Context, workingDir string) (code.MCPConfig, error)
+    LoadMCPConfig reads construction-time server configuration without resolving
+    model options or opening connections. The CLI connects before binding
+    agents.
+
 func LoadSession(ctx context.Context, cfg SessionConfig) (out code.SessionSetup, err error)
     LoadSession explicitly loads files and binds configuration before execution.
 
 func NewSession(ctx context.Context, cfg SessionConfig) (*sdk.Session, error)
     NewSession explicitly loads file configuration and creates an idle session.
-
-func RefreshCatalogsTool(cfg SessionConfig) tool.Tool
-    RefreshCatalogsTool returns an optional, foreground-only tool for any
-    agent. It reads the session's fixed .agent directories and queues only
-    catalog changes. Host model resolvers, connection overrides, and sandbox
-    implementations are retained; maps and slices are copied. Root overrides and
-    the root model are not inherited by newly loaded children. No files are read
-    until the tool is called.
-
-func ReloadSession(ctx context.Context, session *sdk.Session, cfg SessionConfig) (*sdk.OperationHandle, error)
-    ReloadSession reloads the harness files and queues one root update.
-    Go callbacks other than the harness-managed ManageContext survive reloads.
-    RootOverrides, ManageContext, Model, and compiled Subagents must be supplied
-    again to retain those host overrides. It never reopens session filesystem or
-    transcript resources. TranscriptDir is ignored, and changes take effect at
-    the next completion boundary.
 
 
 TYPES

@@ -1,0 +1,18 @@
+syntax = "proto3";
+package zenloop.toolworker.v1;
+option go_package = "github.com/tfukaza/zenloop/sdk/toolworker/internal/wire";
+service ToolWorker {
+ rpc OpenSession(OpenSessionRequest) returns (OpenSessionResponse);
+ rpc Execute(ExecuteRequest) returns (ExecuteResponse);
+ rpc GetExecution(GetExecutionRequest) returns (GetExecutionResponse);
+ rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+}
+message Contract { string name = 1; bytes fingerprint = 2; }
+message OpenSessionRequest { uint32 protocol = 1; repeated Contract tools = 2; }
+message OpenSessionResponse { string session_id = 1; }
+message ExecuteRequest { string session_id = 1; string execution_id = 2; string tool = 3; bytes arguments = 4; }
+message ExecuteResponse { bytes data = 1; optional string tool_error = 2; }
+message GetExecutionRequest { string session_id = 1; string execution_id = 2; }
+message GetExecutionResponse { string state = 1; }
+message CloseSessionRequest { string session_id = 1; }
+message CloseSessionResponse {}

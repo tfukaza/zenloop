@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -75,7 +71,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
@@ -86,16 +81,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -346,7 +337,7 @@ arguments and results; opaque provider replay data remains shared and immutable.
 
 `ModelCallContext` carries the scoped editor for `PrepareContext`;
 `ModelRequestContext` carries the frozen request for `BeforeModel`;
-`ContextEditContext` carries an idle editor; and `EventContext` carries `TaskID`
+`ContextEditContext` carries an idle editor; and native tracing events carry task identity
 and the diagnostic `Event` payload. Event identity lives in the context rather
 than being duplicated inside `Event`. Idle editing has no task identity.
 
@@ -371,7 +362,7 @@ func (b *ReviewBehavior) SystemPrompt(
 behavior := &ReviewBehavior{CurrentMode: app.CurrentMode}
 callbacks := AgentCallbacks{
     SystemPrompt: behavior.SystemPrompt,
-    // OnEvent is omitted.
+    // Native tracing is configured on SessionConfig.
 }
 ```
 
@@ -422,7 +413,7 @@ metadata, tool definitions, and skill descriptions are XML-escaped.
   The core renders names/descriptions only; full files load on demand through the
   runtime session's filesystem. Skills contain no code callbacks or
   in-memory instruction bodies.
-- `codeyaml.LoadSession` discovers `.agent/skills/*/SKILL.md` beneath the working
+- `codeyaml.LoadSession` discovers `.agents/skills/*/SKILL.md` beneath the working
   directory and resolves each file agent's selected names before SDK construction.
   The temporary discovery filesystem closes before returning; the runtime session
   owns a separate handle. `codeyaml.DiscoverSkills(ctx, files, roots)` remains available
@@ -495,7 +486,7 @@ Closing retains all records and does not delete generated files.
 
 ## Session filesystem and typed tool context
 
-Tool authors implement typed `Run` methods on structs with metadata constants. Generated adapters implement `Execute(tool.Context, json.RawMessage) (json.RawMessage, error)` for the runtime.
+Tool authors implement typed `Run` methods on structs with metadata constants. Generated adapters implement `Execute(tool.Context, json.RawMessage) (tool.Result, error)` for the runtime.
 The typed context embeds `context.Context` and supplies `CallID`, an owned
 `Agent *agentctx.Agent` snapshot, and the shared session-owned `Files *workspace.FS`.
 See [tool generation](/docs/sdk/tool-generation/) for authoring and build conventions. Tools must not close the shared filesystem.
@@ -561,8 +552,8 @@ ownership contracts; no implicit cloning or factory system is introduced.
 ## Coding-harness configuration
 
 `codeyaml.LoadSession(ctx, codeyaml.SessionConfig{...})` automatically loads the fixed
-`.agent/config.yaml`, direct `.agent/subagent/*.md`, and
-`.agent/skills/*/SKILL.md` paths beneath `WorkingDir`. There is no ancestor or
+`.zenloop/config.yaml`, direct `.zenloop/agents/*.md`, and
+`.agents/skills/*/SKILL.md` paths beneath `WorkingDir`. There is no ancestor or
 home-directory search and no alternate root-config or agent-directory option.
 The SDK itself remains independent of YAML, discovery, and provider adapters.
 
@@ -588,7 +579,7 @@ adapters or host resolvers. `code/yaml` is an optional explicit adapter; see
 `ResolveModel` optionally customizes binding for other selected definitions.
 `LoadSession` returns editable `sdk.SessionConfig`; applications may set callbacks
 before calling `sdk.NewSession`. Use `codeyaml.SessionConfig.Subagents` for compiled
-helpers that should survive explicit `codeyaml.ReloadSession` calls. Reloading applies
+helpers that should survive explicit `Session.Reload` calls. Reloading applies
 validated file selections and supplied host overrides, preserves Go callbacks,
 and leaves active configuration intact on failure. There is no file watcher.
 A callback still takes precedence over resolved static prompt text. See
@@ -680,7 +671,7 @@ shutdown reaches every active agent.
   exactly one root with a stable random identity. Task identities are independent.
 - Limits and timeouts are per agent. Zero selects defaults (32 model calls,
   4 concurrent tools, 120-second model timeout, 60-second tool timeout).
-  Harness file definitions inherit the shared `.agent/config.yaml` baseline;
+  Harness file definitions inherit the shared `.zenloop/config.yaml` baseline;
   SDK callers supply per-definition parameters explicitly. Aggregate resource
   admission caps use session WorkLimits, defaulting to four background tools and
   sixteen active subagent tasks.
@@ -798,12 +789,7 @@ observes current work settling while a retained root remains available. `Close`
 requests shutdown and joins the same cleanup; `Cancel` requests it without
 waiting. Wait-context cancellation affects only that waiter.
 
-Progress uses the optional `OnEvent` callback, including `TurnEnd` after a started
-model call and its foreground tool results. A background launch can finish its
-turn before actual execution finishes (`WorkEnd`). Task-end events and results
-remain distinct from session shutdown. The SDK and coding harness install no
-progress observers by default. See [callback contracts](/docs/sdk/callbacks/) and
-[agent lifetime](/docs/sdk/lifecycle/) for the current boundaries.
+Progress uses application-selected native tracing processors; see [tracing and telemetry](/docs/advanced/tracing/).
 
 
 ## API reference
@@ -831,4 +817,6 @@ progress observers by default. See [callback contracts](/docs/sdk/callbacks/) an
 - [Workspaces, identities, and credentials](/docs/sdk/resources/)
 - [Messaging interfaces and delivery](/docs/sdk/messaging/)
 - [SDK package and API index](/docs/sdk/api/)
+- [Native decision models](/docs/decisions/)
+- [Image input](/docs/images/)
 

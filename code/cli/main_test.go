@@ -67,7 +67,11 @@ func writeHarnessFile(t *testing.T, dir, name, content string) {
 	if name == "config.yaml" {
 		content = testfixture.RootYAML(content)
 	}
-	path := filepath.Join(dir, ".agent", name)
+	root := ".zenloop"
+	if strings.HasPrefix(name, "skills/") {
+		root = ".agents"
+	}
+	path := filepath.Join(dir, root, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +121,7 @@ func TestCLICompositionAndStdin(t *testing.T) {
 	if output.Text != "answer" || calls != 1 || !reflect.DeepEqual(toolNames(received.Tools()), []string{"bash", "edit", "glob", "load_skill", "read", "search", "write"}) || received.Messages().Len() != 1 || received.Messages().At(0).Text() != "stdin prompt" {
 		t.Fatalf("CLI composition: %+v, %+v", output, received)
 	}
-	if !strings.Contains(received.SystemPrompt(), "Custom guidance") || !strings.Contains(received.SystemPrompt(), "Test skill") || strings.Contains(received.SystemPrompt(), "PRIVATE_SKILL_BODY") || strings.Contains(received.SystemPrompt(), "Unselected skill") {
+	if !strings.Contains(received.SystemPrompt(), "Custom guidance") || !strings.Contains(received.SystemPrompt(), "skills://") || strings.Contains(received.SystemPrompt(), "PRIVATE_SKILL_BODY") || strings.Contains(received.SystemPrompt(), "Unselected skill") {
 		t.Fatalf("skill selection: %s", received.SystemPrompt())
 	}
 	if !strings.Contains(stderr.String(), "model_start") {
@@ -184,12 +188,12 @@ func TestCLIJSONFailure(t *testing.T) {
 func TestCLIDefaultToolsAndUnselectedSkills(t *testing.T) {
 	dir := t.TempDir()
 	writeHarnessFile(t, dir, "skills/ambient/SKILL.md", "---\nname: ambient\ndescription: Ambient skill\n---\nprivate")
-	writeHarnessFile(t, dir, "subagent/unused.md", "---\nname: unused\ndescription: Unselected agent\nmodel: {client: fake, id: unused}\n---\nUnused prompt")
+	writeHarnessFile(t, dir, "agents/unused.md", "---\nname: unused\ndescription: Unselected agent\nmodel: {client: fake, id: unused}\n---\nUnused prompt")
 	constructed := 0
 	useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) {
 		constructed++
 		return fakeModel(func(_ context.Context, r model.Request) (model.Response, error) {
-			if !reflect.DeepEqual(toolNames(r.Tools()), []string{"bash", "edit", "glob", "read", "search", "write"}) || strings.Contains(r.SystemPrompt(), "Ambient skill") || strings.Contains(r.SystemPrompt(), "Unselected agent") {
+			if !reflect.DeepEqual(toolNames(r.Tools()), []string{"bash", "edit", "glob", "load_skill", "read", "search", "write"}) || !strings.Contains(r.SystemPrompt(), "skills://") || strings.Contains(r.SystemPrompt(), "Ambient skill") || strings.Contains(r.SystemPrompt(), "Unselected agent") {
 				t.Errorf("default capability selection: %+v", r)
 			}
 			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "answer"}), StopReason: model.Complete}, nil
@@ -210,8 +214,8 @@ func TestCLIConfigAndRootOnlyOverrides(t *testing.T) {
 		writeHarnessFile(t, dir, "skills/"+name+"/SKILL.md", "---\nname: "+name+"\ndescription: "+name+" skill description\n---\nprivate")
 	}
 	writeHarnessFile(t, dir, "config.yaml", "model:\n  client: baseline\n  id: configured-model\n  max_output_tokens: 99\nsystem_prompt: configured guidance\ntools: [bash]\nskills: [selected]\nsubagents: [reviewer]\n")
-	writeHarnessFile(t, dir, "subagent/reviewer.md", "---\nname: reviewer\ndescription: Reviews code\nsubagents: []\n---\nReview the supplied code.")
-	writeHarnessFile(t, dir, "subagent/unused.md", "---\nname: unused\ndescription: Unused specialist\nmodel: {client: unavailable, id: unused}\nsubagents: []\n---\nUnused prompt")
+	writeHarnessFile(t, dir, "agents/reviewer.md", "---\nname: reviewer\ndescription: Reviews code\nsubagents: []\n---\nReview the supplied code.")
+	writeHarnessFile(t, dir, "agents/unused.md", "---\nname: unused\ndescription: Unused specialist\nmodel: {client: unavailable, id: unused}\nsubagents: []\n---\nUnused prompt")
 	constructed := map[string]int{}
 	rootCalls := 0
 	useFactories(t, map[string]func(providerOptions) (model.Model, error){
@@ -228,7 +232,7 @@ func TestCLIConfigAndRootOnlyOverrides(t *testing.T) {
 				if !reflect.DeepEqual(toolNames(r.Tools()), []string{"load_skill", "read", "spawn_agent"}) {
 					t.Errorf("tool replacement: %v", toolNames(r.Tools()))
 				}
-				if strings.Contains(r.SystemPrompt(), "configured guidance") || strings.Contains(r.SystemPrompt(), "unselected skill description") || !strings.Contains(r.SystemPrompt(), "selected skill description") {
+				if strings.Contains(r.SystemPrompt(), "configured guidance") || strings.Contains(r.SystemPrompt(), "unselected skill description") || !strings.Contains(r.SystemPrompt(), "skills://") {
 					t.Errorf("prompt or skill selection: %s", r.SystemPrompt())
 				}
 				return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "answer"}), StopReason: model.Complete}, nil

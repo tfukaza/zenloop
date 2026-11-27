@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"os"
 
 	"github.com/tfukaza/zenloop/sdk/messaging"
@@ -85,10 +86,14 @@ func (a *Session) Spawn(requests ...SpawnRequest) ([]*Session, error) {
 		childCtx, cancel := context.WithCancel(a.ctx)
 		child := &Session{session: s, preparedDefinition: definition, parentID: a.id, ctx: childCtx, cancel: cancel, initialInstruction: requests[i].Instruction}
 		children = append(children, child)
+		if err = child.initializeResources(childCtx); err != nil {
+			break
+		}
 		child.id, err = s.NewID(childCtx, agentIDPrefix(definition.name))
 		if err != nil {
 			break
 		}
+		child.ctx, child.span = s.tracing.StartSpan(child.ctx, tracing.Operation{Name: child.id, Kind: tracing.KindSession, Attributes: map[string]string{"parent_id": a.id}})
 		if err = child.openTranscript(s.transcriptDir); err != nil {
 			break
 		}
@@ -119,6 +124,7 @@ func (a *Session) Spawn(requests ...SpawnRequest) ([]*Session, error) {
 	s.mu.Unlock()
 	if err != nil {
 		for _, child := range children {
+			child.span.End(tracing.Result{Outcome: "error"})
 			child.cancel()
 			if child.inbox != nil {
 				_ = s.broker.Unregister(context.Background(), child.id)
@@ -199,6 +205,7 @@ func (a *Session) spawn(d *preparedDefinition, name, instruction string, options
 	}
 	childCtx, childCancel := context.WithCancel(a.ctx)
 	child := &Session{preparedDefinition: definition, session: s, parentID: a.id, ctx: childCtx, cancel: childCancel}
+
 	published := false
 	defer func() {
 		if published {
@@ -211,15 +218,23 @@ func (a *Session) spawn(d *preparedDefinition, name, instruction string, options
 		if child.transcript != nil {
 			_ = os.Remove(child.transcript.path)
 		}
+		child.span.End(tracing.Result{Outcome: "error"})
 		childCancel()
 		s.signal()
 	}()
-	childID, err := s.NewID(initializationCtx, agentIDPrefix(definition.name))
+	initializationErr := child.initializeResources(initializationCtx)
+	childID, err := "", initializationErr
+	if err == nil {
+		childID, err = s.NewID(initializationCtx, agentIDPrefix(definition.name))
+	}
 	var taskID string
 	if err == nil {
 		taskID, err = s.NewID(initializationCtx, "task")
 	}
 	child.id = childID
+	if err == nil {
+		child.ctx, child.span = s.tracing.StartSpan(child.ctx, tracing.Operation{Name: child.id, Kind: tracing.KindSession, Attributes: map[string]string{"parent_id": a.id}})
+	}
 	if err == nil {
 		err = child.openTranscript(s.transcriptDir)
 	}

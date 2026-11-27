@@ -8,12 +8,13 @@ import (
 	"github.com/tfukaza/zenloop/code"
 )
 
-func TestBindModelAcceptsCompiledProviderOptions(t *testing.T) {
+func TestSelectModelAcceptsCompiledProviderOptions(t *testing.T) {
 	fixtures := map[string]string{
-		"openai":    `{"reasoning":{"effort":"low"},"temperature":1}`,
-		"anthropic": `{"thinking":{"type":"disabled"},"temperature":0.5}`,
-		"google":    `{"thinking_level":"low","seed":42}`,
-		"inception": `{"reasoning_effort":"low","temperature":0.75}`,
+		"openai":     `{"reasoning":{"effort":"low"},"temperature":1}`,
+		"anthropic":  `{"thinking":{"type":"disabled"},"temperature":0.5}`,
+		"google":     `{"thinking_level":"low","seed":42}`,
+		"openrouter": `{"reasoning":{"enabled":true},"provider":{"sort":"latency","allow_fallbacks":false},"temperature":0.75}`,
+		"inception":  `{"reasoning_effort":"low","temperature":0.75}`,
 	}
 	bindings, err := code.ConfigureClients(code.Bindings{}, nil)
 	if err != nil {
@@ -37,7 +38,7 @@ func TestBindModelAcceptsCompiledProviderOptions(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, input := range []any{options, value.Elem().Interface(), nil} {
-				client, err := code.BindModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: input}, bindings.Clients)
+				client, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: input}, bindings.Clients)
 				if err != nil {
 					t.Fatalf("options %T: %v", input, err)
 				}
@@ -53,11 +54,11 @@ func TestBindModelAcceptsCompiledProviderOptions(t *testing.T) {
 				if err := json.Unmarshal([]byte(`{"temperature":-1}`), invalid); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := code.BindModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: invalid}, bindings.Clients); err == nil {
+				if _, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: invalid}, bindings.Clients); err == nil {
 					t.Fatal("provider options bypassed constructor validation")
 				}
 			}
-			if _, err := code.BindModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: struct{}{}}, bindings.Clients); err == nil {
+			if _, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: struct{}{}}, bindings.Clients); err == nil {
 				t.Fatal("wrong options type accepted")
 			}
 		})

@@ -133,7 +133,7 @@ configuration callbacks. The last successfully resolved configuration for a task
 controls deletion; its baseline supplies the initial value. Deletion applies after
 success, failure, and cancellation, and also deletes descendants still running.
 
-In `.agent/config.yaml` or an agent Markdown file's YAML frontmatter:
+In `.zenloop/config.yaml` or an agent Markdown file's YAML frontmatter:
 
 ```yaml
 delete_on_task_end: true
@@ -178,4 +178,6 @@ recovery, or persistent CLI mode are introduced.
 - [Workspaces, identities, and credentials](/docs/sdk/resources/)
 - [Messaging interfaces and delivery](/docs/sdk/messaging/)
 - [SDK package and API index](/docs/sdk/api/)
+- [Native decision models](/docs/decisions/)
+- [Image input](/docs/images/)
 

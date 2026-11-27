@@ -9,7 +9,7 @@ func bindInceptionModel(connection inception.ClientConfig, config inception.Mode
 	if err != nil {
 		return nil, err
 	}
-	m, err := client.BindModel(config)
+	m, err := client.SelectModel(config)
 	if err != nil {
 		return nil, err
 	}

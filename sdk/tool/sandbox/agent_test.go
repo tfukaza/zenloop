@@ -26,7 +26,7 @@ func (m scriptedModel) Generate(c context.Context, r model.Request) (model.Respo
 	return m(c, r)
 }
 
-func TestAgentDiscoversSchemaAndReceivesStructuredResult(t *testing.T) {
+func TestAgentDiscoversToolAndReceivesStructuredResult(t *testing.T) {
 	pythonAvailable(t)
 	type output struct {
 		Value int64 `json:"value"`
@@ -44,8 +44,8 @@ func TestAgentDiscoversSchemaAndReceivesStructuredResult(t *testing.T) {
 		step++
 		if step == 1 {
 			guidance := html.UnescapeString(r.SystemPrompt())
-			if !strings.Contains(guidance, `"name":"lookup"`) || !strings.Contains(guidance, `"output_schema":{"additionalProperties":false,"properties":{"value":`) {
-				return model.Response{}, fmt.Errorf("tool return declaration missing from actual request")
+			if !strings.Contains(guidance, `"name":"lookup"`) || strings.Contains(guidance, `"properties":{"value":`) {
+				return model.Response{}, fmt.Errorf("tool metadata missing or hidden schema leaked into request")
 			}
 			args, _ := json.Marshal(map[string]string{"code": `from zenloop_tools import tools; print(tools.call("lookup",{})["value"])`})
 			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "code", Name: "execute_code", Arguments: args})}}), StopReason: model.ToolCalls}, nil

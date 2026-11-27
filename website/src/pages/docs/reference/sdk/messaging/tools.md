@@ -51,14 +51,16 @@ TYPES
 type DeleteQueue struct {
 	// Has unexported fields.
 }
-    zenloop:input-schema schemas/delete_queue.input.json zenloop:output-schema
-    schemas/delete_queue.output.json
 
 func (DeleteQueue) BindAgent(a *sdk.Session) tool.Tool
 
+func (DeleteQueue) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for
+    DeleteQueue.
+
 func (t DeleteQueue) Definition() tool.Definition
 
-func (t DeleteQueue) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t DeleteQueue) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (DeleteQueue) RequiresForeground() bool
 
@@ -67,14 +69,16 @@ func (t DeleteQueue) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage
 type ListQueues struct {
 	// Has unexported fields.
 }
-    zenloop:input-schema schemas/list_queues.input.json zenloop:output-schema
-    schemas/list_queues.output.json
 
 func (ListQueues) BindAgent(a *sdk.Session) tool.Tool
 
+func (ListQueues) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for
+    ListQueues.
+
 func (t ListQueues) Definition() tool.Definition
 
-func (t ListQueues) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t ListQueues) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (ListQueues) RequiresForeground() bool
 
@@ -83,14 +87,16 @@ func (t ListQueues) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage,
 type PeekMessages struct {
 	// Has unexported fields.
 }
-    zenloop:input-schema schemas/peek_messages.input.json zenloop:output-schema
-    schemas/peek_messages.output.json
 
 func (PeekMessages) BindAgent(a *sdk.Session) tool.Tool
 
+func (PeekMessages) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for
+    PeekMessages.
+
 func (t PeekMessages) Definition() tool.Definition
 
-func (t PeekMessages) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t PeekMessages) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (PeekMessages) RequiresForeground() bool
 
@@ -99,15 +105,16 @@ func (t PeekMessages) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessag
 type Publish struct {
 	// Has unexported fields.
 }
-    zenloop:input-schema schemas/publish.input.json zenloop:output-schema
-    schemas/publish.output.json
 
 func (Publish) BindAgent(a *sdk.Session) tool.Tool
     BindAgent returns an independent binding to the invoking runtime agent.
 
+func (Publish) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for Publish.
+
 func (t Publish) Definition() tool.Definition
 
-func (t Publish) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t Publish) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (Publish) RequiresForeground() bool
 
@@ -116,14 +123,15 @@ func (t Publish) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, er
 type Subscribe struct {
 	// Has unexported fields.
 }
-    zenloop:input-schema schemas/subscribe.input.json zenloop:output-schema
-    schemas/subscribe.output.json
 
 func (Subscribe) BindAgent(a *sdk.Session) tool.Tool
 
+func (Subscribe) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for Subscribe.
+
 func (t Subscribe) Definition() tool.Definition
 
-func (t Subscribe) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t Subscribe) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (Subscribe) RequiresForeground() bool
 
@@ -132,14 +140,16 @@ func (t Subscribe) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, 
 type Unsubscribe struct {
 	// Has unexported fields.
 }
-    zenloop:input-schema schemas/unsubscribe.input.json zenloop:output-schema
-    schemas/unsubscribe.output.json
 
 func (Unsubscribe) BindAgent(a *sdk.Session) tool.Tool
 
+func (Unsubscribe) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for
+    Unsubscribe.
+
 func (t Unsubscribe) Definition() tool.Definition
 
-func (t Unsubscribe) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t Unsubscribe) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (Unsubscribe) RequiresForeground() bool
 

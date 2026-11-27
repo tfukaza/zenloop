@@ -151,8 +151,8 @@ func TestBackgroundTaskAndSessionLifetimes(t *testing.T) {
 					t.Fatalf("session work stopped with parent: %s", job.Status())
 				}
 				close(releaseWork)
-				if text, err := job.Wait(ctx); err != nil || string(text) != `{"text":"finished"}` {
-					t.Fatalf("session result %q %v", text, err)
+				if text, err := job.Wait(ctx); err != nil || string(text.Data) != `{"text":"finished"}` {
+					t.Fatalf("session result %v %v", text, err)
 				}
 			}
 			if err = s.WaitIdle(ctx); err != nil {

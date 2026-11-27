@@ -89,7 +89,7 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 		if b.config.ResolveModel != nil {
 			client, err = b.config.ResolveModel(ctx, settings.Model)
 		} else {
-			client, err = BindModel(ctx, settings.Model, b.config.Clients)
+			client, err = SelectModel(ctx, settings.Model, b.config.Clients)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: model for agent %q: %w", entry.path, settings.Name, err)
@@ -103,12 +103,13 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 	}
 	definition := &sdk.Agent{
 		Clients:      b.config.Clients,
+		Docs:         b.config.Docs,
 		OutputSchema: settings.OutputSchema,
 		Policy:       settings.Policy, Capabilities: settings.Capabilities,
 		Name:        settings.Name,
 		Description: settings.Description,
 		Parameters: agentctx.AgentParameters{
-			Model: client, SystemPrompt: settings.SystemPrompt,
+			Images: settings.Images, Model: client, SystemPrompt: settings.SystemPrompt,
 			MaxModelCalls: settings.Limits.MaxModelCalls, MaxConcurrentTools: settings.Limits.MaxConcurrentTools,
 			ModelTimeout: settings.Limits.ModelTimeout, ToolTimeout: settings.Limits.ToolTimeout,
 			SubagentLifetime: ParseLifetime(settings.SubagentLifetime),
@@ -120,13 +121,19 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 		return nil, fmt.Errorf("%s: %w", entry.path, err)
 	}
 	definition.Callbacks.ManageContext = manage
+	if settings.Images && !settings.toolsExplicit && !slices.Contains(settings.Tools, "view_image") {
+		settings.Tools = append(slices.Clone(settings.Tools), "view_image")
+	}
 	toolNames := ToolNames()
 	for _, t := range b.config.Tools {
 		if !slices.Contains(toolNames, t.Definition().Name) {
 			toolNames = append(toolNames, t.Definition().Name)
 		}
 	}
-	for _, name := range settings.Tools {
+	for _, name := range append(slices.Clone(settings.Tools), settings.DeferredTools...) {
+		if isDiscoveryTool(name) {
+			continue
+		}
 		if _, err := BuildTool(name, b.config); err != nil {
 			return nil, err
 		}
@@ -134,16 +141,27 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 	if definition.Capabilities.Tools == nil {
 		definition.Capabilities.Tools = make(map[string]bool)
 	}
+	for _, name := range settings.Tools {
+		if isDiscoveryTool(name) {
+			if _, set := definition.Capabilities.Tools[name]; !set {
+				definition.Capabilities.Tools[name] = capabilityAllowed(name, settings.Policy.Tools, b.config.sessionPolicy.Tools)
+			}
+		}
+	}
+	_, imageExplicit := settings.Capabilities.Tools["view_image"]
 	for _, name := range toolNames {
-		if name == "execute_code" && b.config.Sandbox == nil && !slices.Contains(settings.Tools, name) {
+		if name == "execute_code" && b.config.Sandbox == nil && !slices.Contains(settings.Tools, name) && !slices.Contains(settings.DeferredTools, name) {
 			continue
 		}
 		if _, set := definition.Capabilities.Tools[name]; !set {
-			definition.Capabilities.Tools[name] = slices.Contains(settings.Tools, name) && capabilityAllowed(name, settings.Policy.Tools, b.config.sessionPolicy.Tools)
+			definition.Capabilities.Tools[name] = (slices.Contains(settings.Tools, name) || slices.Contains(settings.DeferredTools, name)) && capabilityAllowed(name, settings.Policy.Tools, b.config.sessionPolicy.Tools)
 		}
 		selected, err := BuildTool(name, b.config)
 		if err != nil {
 			return nil, fmt.Errorf("%s: tool %q: %w", entry.path, name, err)
+		}
+		if name == "view_image" && !settings.toolsExplicit && !imageExplicit {
+			selected = defaultViewImage{}
 		}
 		if policy, ok := settings.Execution[name]; ok {
 			selected, err = tool.WithExecution(selected, tool.ExecutionOptions{Mode: executionModes[policy.Mode], Lifetime: ParseLifetime(policy.Lifetime), Timeout: policy.Timeout})
@@ -151,14 +169,18 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 				return nil, fmt.Errorf("%s: tool %q: %w", entry.path, name, err)
 			}
 		}
-		definition.Tools = append(definition.Tools, selected)
+		if slices.Contains(settings.DeferredTools, name) {
+			definition.DeferredTools = append(definition.DeferredTools, selected)
+		} else {
+			definition.Tools = append(definition.Tools, selected)
+		}
 	}
 	if definition.Capabilities.Skills == nil {
 		definition.Capabilities.Skills = make(map[string]bool)
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.skills)) {
 		if _, set := definition.Capabilities.Skills[name]; !set {
-			definition.Capabilities.Skills[name] = slices.Contains(settings.Skills, name) && capabilityAllowed(name, settings.Policy.Skills, b.config.sessionPolicy.Skills)
+			definition.Capabilities.Skills[name] = capabilityAllowed(name, settings.Policy.Skills, b.config.sessionPolicy.Skills)
 		}
 		definition.Skills = append(definition.Skills, b.skills[name])
 	}

@@ -32,7 +32,7 @@ class SnapshotTests(unittest.TestCase):
     def test_git_metadata_and_generated_configuration_are_never_candidate_source(self):
         files = patches.read_snapshot(archive([
             ("./.git/config", b"[filter]\nmalicious"), ("./.git/HEAD", b"invalid"),
-            ("./.agent/config.yaml", b"configuration"), ("./testbed/nested.py", b"nested"),
+            ("./.zenloop/config.yaml", b"configuration"), ("./testbed/nested.py", b"nested"),
             ("./main.py", b"source"), ("./link", "../../outside")]))
         self.assertEqual(files, {"testbed/nested.py": ("100644", b"nested"),
                                  "main.py": ("100644", b"source"),

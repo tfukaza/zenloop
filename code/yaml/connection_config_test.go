@@ -35,10 +35,10 @@ func TestProjectCredentialDefinitions(t *testing.T) {
 	} {
 		t.Run(tc.config, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(testfixture.RootYAML(tc.config)), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(testfixture.RootYAML(tc.config)), 0600); err != nil {
 				t.Fatal(err)
 			}
 			defs, err := LoadClientDefinitions(context.Background(), dir)

@@ -72,13 +72,13 @@ func TestPromptCacheConfigurationReachesProvider(t *testing.T) {
 							t.Error("Interactions must remain stateless")
 						}
 						fmt.Fprint(w, `{"steps":[],"status":"completed"}`)
-					case "inception":
+					case "inception", "openrouter":
 						fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
 					}
 				}))
 				defer server.Close()
 				dir := t.TempDir()
-				if err := os.MkdirAll(filepath.Join(dir, ".agent/subagent"), 0700); err != nil {
+				if err := os.MkdirAll(filepath.Join(dir, ".zenloop/agents"), 0700); err != nil {
 					t.Fatal(err)
 				}
 				options := ""
@@ -100,10 +100,10 @@ defaults:
 root:
   subagents: [child]
 `, name, server.URL, options)
-				if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(text), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, ".agent/subagent/child.md"), []byte("---\nname: child\ndescription: Child agent\n---\nInspect carefully.\n"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, ".zenloop/agents/child.md"), []byte("---\nname: child\ndescription: Child agent\n---\nInspect carefully.\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 				cfg, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir})
@@ -129,11 +129,11 @@ func TestPromptCacheYAMLRejectsConflictingOptions(t *testing.T) {
 		t.Skip("Anthropic is not compiled")
 	}
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	text := "defaults:\n  model:\n    client: anthropic\n    id: test-model\n    options: {disable_prompt_caching: true, cache_control: {type: ephemeral}}\n"
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(text), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir}); err == nil {

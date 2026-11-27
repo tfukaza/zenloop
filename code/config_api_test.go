@@ -26,10 +26,10 @@ func (m *apiModel) Generate(_ context.Context, r model.Request) (model.Response,
 }
 func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte("invalid: ["), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte("invalid: ["), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m := &apiModel{}
@@ -37,7 +37,7 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if setup.Root.Callbacks.OnEvent != nil || setup.Root.Callbacks.AfterTask != nil || setup.Root.Callbacks.AfterTool != nil {
+	if setup.Root.Callbacks.AfterTask != nil || setup.Root.Callbacks.AfterTool != nil {
 		t.Fatal("harness installed progress callbacks by default")
 	}
 	s, err := sdk.NewSession(t.Context(), setup.Root, setup.Config)

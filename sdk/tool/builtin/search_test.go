@@ -84,11 +84,11 @@ func TestGlobPatternsAndScope(t *testing.T) {
 				Paths     []string
 				Truncated bool
 			}
-			if err := json.Unmarshal(data, &out); err != nil {
+			if err := json.Unmarshal(data.Data, &out); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(out.Paths, tc.want) || out.Truncated {
-				t.Fatalf("result=%s want=%v", data, tc.want)
+				t.Fatalf("result=%v want=%v", data, tc.want)
 			}
 		})
 	}
@@ -125,11 +125,11 @@ func TestSearchStructuredMatches(t *testing.T) {
 				}
 				Truncated bool
 			}
-			if err := json.Unmarshal(data, &out); err != nil {
+			if err := json.Unmarshal(data.Data, &out); err != nil {
 				t.Fatal(err)
 			}
 			if len(out.Matches) != len(tc.paths) || out.Truncated {
-				t.Fatalf("result=%s", data)
+				t.Fatalf("result=%v", data)
 			}
 			for i, m := range out.Matches {
 				if m.Path != tc.paths[i] || m.Line != tc.lines[i] || m.Text != tc.text[i] {
@@ -161,11 +161,11 @@ func TestSearchLimitsAndValidation(t *testing.T) {
 			Matches   []json.RawMessage
 			Truncated bool
 		}
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if !out.Truncated || len(out.Paths)+len(out.Matches) != 1 {
-			t.Fatalf("limit: %s", data)
+			t.Fatalf("limit: %v", data)
 		}
 	}
 	if _, err := (builtin.Search{}).Execute(c, args(map[string]any{"pattern": "hit", "path": "escape.go"})); err != nil {
@@ -191,18 +191,18 @@ func TestSearchLimitsAndValidation(t *testing.T) {
 			}
 			Truncated bool
 		}
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if out.Truncated {
-			t.Fatalf("exact limit falsely truncated: %s", data)
+			t.Fatalf("exact limit falsely truncated: %v", data)
 		}
 		if defined.Definition().Name == "glob" {
 			if !reflect.DeepEqual(out.Paths, []string{"escape.go", "inside.go", "root.go"}) {
-				t.Fatalf("exact path limit lost a result: %s", data)
+				t.Fatalf("exact path limit lost a result: %v", data)
 			}
 		} else if len(out.Matches) != 2 || out.Matches[1].Path != "root.go" || out.Matches[1].Line != 2 {
-			t.Fatalf("exact match limit lost a result: %s", data)
+			t.Fatalf("exact match limit lost a result: %v", data)
 		}
 	}
 	for _, defined := range []tool.Tool{builtin.Glob{}, builtin.Search{}} {
@@ -238,11 +238,11 @@ func TestSearchSkippedFilesAndOutputBudget(t *testing.T) {
 		SkippedLarge  int `json:"skipped_large"`
 		Truncated     bool
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Matches) != 1 || out.SkippedBinary != 2 || out.SkippedLarge != 1 || !out.Truncated {
-		t.Fatalf("skips: %s", data)
+		t.Fatalf("skips: %v", data)
 	}
 	file := filepath.Join(dir, "a.txt")
 	if err := os.WriteFile(file, []byte(strings.Repeat("hit "+strings.Repeat("x", 80)+"\n", 10)), 0600); err != nil {
@@ -252,14 +252,14 @@ func TestSearchSkippedFilesAndOutputBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !json.Valid(data) || len(data) > 700 {
-		t.Fatalf("unbounded output: %d bytes", len(data))
+	if !json.Valid(data.Data) || len(data.Data) > 700 {
+		t.Fatalf("unbounded output: %d bytes", len(data.Data))
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !out.Truncated || len(out.Matches) == 0 || len(out.Matches) >= 10 {
-		t.Fatalf("byte limit: %s", data)
+		t.Fatalf("byte limit: %v", data)
 	}
 }
 
@@ -294,11 +294,11 @@ func TestSearchPartialResultOnReadFailure(t *testing.T) {
 			Text string
 		}
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Matches) != 1 || out.Matches[0].Path != "a.txt" || out.Matches[0].Line != 1 || out.Matches[0].Text != "hit" {
-		t.Fatalf("partial data lost: %s", data)
+		t.Fatalf("partial data lost: %v", data)
 	}
 }
 
@@ -318,11 +318,11 @@ func TestGlobOutputBudget(t *testing.T) {
 		Paths     []string
 		Truncated bool
 	}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(data) > 700 || len(out.Paths) == 0 || len(out.Paths) >= 10 || !out.Truncated {
-		t.Fatalf("byte budget: %s", data)
+	if len(data.Data) > 700 || len(out.Paths) == 0 || len(out.Paths) >= 10 || !out.Truncated {
+		t.Fatalf("byte budget: %v", data)
 	}
 }
 
@@ -352,11 +352,11 @@ func TestGlobOutsidePatternsAndSymlinkResolution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(out.Paths, []string{tc.want}) || out.Truncated {
-			t.Fatalf("%+v: %s", tc, data)
+			t.Fatalf("%+v: %v", tc, data)
 		}
 	}
 	if _, err := (builtin.Glob{}).Execute(toolContext(t, dir), args(map[string]any{"pattern": "*/../*.go"})); err == nil {
@@ -392,11 +392,11 @@ func TestSearchAndGlobFollowAliasesWithoutCycles(t *testing.T) {
 			Paths     []string
 			Truncated bool
 		}
-		if err := json.Unmarshal(data, &out); err != nil {
+		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(out.Paths, want) || out.Truncated {
-			t.Fatalf("%s: %s", tool.Definition().Name, data)
+			t.Fatalf("%v: %v", tool.Definition().Name, data)
 		}
 	}
 }

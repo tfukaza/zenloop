@@ -58,7 +58,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		fmt.Println(string(data))
+		fmt.Println(string(data.Data))
 	}
 	// A small text budget demonstrates continuation through the registered tool.
 	readArgs := map[string]any{"path": "example.txt"}
@@ -72,7 +72,7 @@ func run() error {
 			return err
 		}
 		var page builtin.ReadFileOutput
-		if err := json.Unmarshal(data, &page); err != nil {
+		if err := json.Unmarshal(data.Data, &page); err != nil {
 			return err
 		}
 		fmt.Print(page.Text)

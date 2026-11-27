@@ -41,5 +41,5 @@ func Model(provider, identity, baseURL string, client *http.Client) (model.Model
 	if err != nil {
 		return nil, err
 	}
-	return adapter.BindModel(config)
+	return adapter.SelectModel(config)
 }

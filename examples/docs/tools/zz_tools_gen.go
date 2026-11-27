@@ -15,7 +15,11 @@ func (t ToFahrenheit) Definition() tool.Definition {
 	d.DescriptionCallback = t.Describe
 	return d
 }
-func (t ToFahrenheit) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t ToFahrenheit) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (t ToFahrenheit) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var input TemperatureInput
 	if err := tool.DecodeArguments(raw, &input); err != nil {
 		return nil, err

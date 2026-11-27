@@ -1,8 +1,10 @@
 # Tiered agent and tool isolation
 
-Status: proposed direction, updated November 15, 2026. These are deployment
-presets to design toward, not implemented security guarantees. The names below
-describe isolation boundaries; they do not renumber the existing deployment demos.
+Status: direct execution and authenticated tool workers are implemented. The
+[deployment guide](tool-worker-api-draft.md) demonstrates container placement with
+Compose. VM/dedicated-machine workers use the same protocol but are externally
+provisioned; managed launchers and worker-only OpenShell qualification remain
+future work. The tiers describe boundaries, not unconditional security guarantees.
 
 ## Deployment tiers
 
@@ -16,11 +18,11 @@ boundary.
 | Container | Agent in application; tools in hardened worker containers | Restricts tool filesystem, network, and resource access |
 | Isolated worker | Agent in application; tools in a separate VM or dedicated physical machine | Separates tool execution from application memory and storage |
 
-The [tool-worker API draft](tool-worker-api-draft.md) records separate binary
-packaging, per-invocation and persistent session lifetimes, worker-owned tool
-contexts, deployment, contracts, and transport research. In both isolated tiers,
-the worker constructs its own execution context; host clients and credentials are
-not serialized into it. These replace the earlier three placement presets.
+The [tool-worker deployment guide](tool-worker-api-draft.md) records separate
+binary packaging, persistent worker sessions, worker-owned tool contexts,
+authenticated transport, and the proposed OpenShell placement. In both isolated
+tiers, host clients and credentials are not serialized into worker contexts.
+Fresh per-invocation workers and managed provisioning remain later milestones.
 
 Sibling containers avoid needing nested containers. A trusted manager controls
 their lifecycle; generated code never receives the Docker socket or equivalent
@@ -49,8 +51,10 @@ the agent loop runs in the application. Treat worker results as untrusted data.
 A VM or dedicated machine strengthens separation but is not a promise of complete
 isolation; shared resources and management interfaces remain relevant.
 
-Moving the agent itself into a separate deployment remains a possible future
-architecture, not one of these three tool-execution tiers.
+Application placement is independent of these tool-execution tiers. The existing
+[OpenShell recipe](deployment-openshell.md) runs the whole application inside an
+externally managed sandbox; it does not implement the proposed worker-only
+OpenShell topology.
 
 ## Shared requirements
 
@@ -85,12 +89,11 @@ a read-only root filesystem, dropped capabilities, and resource limits. Exposed
 Go tools still execute with application permissions. This is script isolation,
 not whole-agent isolation; see [the current contract](sandbox-execution.md).
 
-A remote execution backend can preserve the executor abstraction, but needs
-explicit workspace provisioning and ownership semantics rather than assuming a
-local pathname identifies remote storage. Moving the agent requires a separate
-session-worker or launcher contract, including authenticated communication,
-session lifecycle, and recovery. Do not hide that distinction inside the tool
-backend API.
+The implemented `sdk/toolworker` service uses a worker-local workspace and
+authenticated sessions. Closing a logical session does not destroy the worker or
+erase its files. External deployment systems own provisioning and teardown; the
+SDK does not infer remote storage from application-local paths. Managing an agent
+as a service would require a separate session-worker or launcher contract.
 
 This direction complements the [credential proxy plan](credential-proxy-plan.md)
 and [security roadmap](security-todo.md). Garden remains messaging and

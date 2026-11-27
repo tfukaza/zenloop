@@ -270,19 +270,19 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deployment.execute(sandbox, ['/workspace/unapproved-client', '-mode', 'count', '-cwd', '/workspace'])
             self.assertEqual(len(observed()), before, 'unapproved executable reached fixture')
-            config = root / 'workspace/.agent/config.yaml'
+            config = root / 'workspace/.zenloop/config.yaml'
             original = config.read_text()
             changed = json.loads(original)
             changed['model']['base_url'] = os.environ['ZENLOOP_OPENSHELL_ANTHROPIC_URL'] + '/forbidden'
             config.write_text(json.dumps(changed))
             deployment.command('sandbox', 'upload', '--no-git-ignore', sandbox,
-                               str(config), '/workspace/.agent/config.yaml')
+                               str(config), '/workspace/.zenloop/config.yaml')
             with self.assertRaises(ValueError):
                 deployment.execute(sandbox, count)
             self.assertEqual(len(observed()), before, 'unapproved path reached fixture')
             config.write_text(original)
             deployment.command('sandbox', 'upload', '--no-git-ignore', sandbox,
-                               str(config), '/workspace/.agent/config.yaml')
+                               str(config), '/workspace/.zenloop/config.yaml')
             # Probe the trusted fixture rather than a real cloud metadata service.
             fixture_url = urlsplit(os.environ['ZENLOOP_OPENSHELL_ANTHROPIC_URL'])
             socket_path = shlex.quote('/dev/tcp/' + fixture_url.hostname + '/' + str(fixture_url.port or 443))

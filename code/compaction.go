@@ -16,6 +16,7 @@ import (
 // CompactionOverrides patches individual optional policy settings. Model fields
 // select a separate summarizer; omission uses the active agent model.
 type CompactionOverrides struct {
+	Images                   *bool          `yaml:"images"`
 	Enabled                  *bool          `yaml:"enabled"`
 	InputWindowTokens        *int64         `yaml:"input_window_tokens"`
 	TargetTokens             *int64         `yaml:"target_tokens"`
@@ -36,6 +37,7 @@ type CompactionSettings struct {
 
 func (s *CompactionSettings) merge(o CompactionOverrides) {
 	assign(&s.Enabled, o.Enabled)
+	assign(&s.Config.Images, o.Images)
 	assign(&s.Config.InputWindowTokens, o.InputWindowTokens)
 	assign(&s.Config.TargetTokens, o.TargetTokens)
 	assign(&s.Config.KeepRecentMessages, o.KeepRecentMessages)
@@ -90,6 +92,9 @@ func BindCompaction(ctx context.Context, cfg Bindings, settings CompactionSettin
 	}
 	selected := settings.Config
 	selected.Logger = cfg.CompactionLogger
+	if selected.Logger == nil {
+		selected.Logger = cfg.Logger
+	}
 	if settings.Model.hasSelection() {
 		definition := settings.Model
 		options, err := snapshotModelOptions(definition.Options)
@@ -103,7 +108,7 @@ func BindCompaction(ctx context.Context, cfg Bindings, settings CompactionSettin
 		selector := cfg.ResolveModel
 		if selector == nil {
 			selector = func(ctx context.Context, d ModelDefinition) (model.Model, error) {
-				return BindModel(ctx, d, cfg.Clients)
+				return SelectModel(ctx, d, cfg.Clients)
 			}
 		}
 		client, err := selector(ctx, definition)

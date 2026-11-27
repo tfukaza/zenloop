@@ -36,14 +36,40 @@ defaults:
     reasoning_effort: high
 ```
 
-Use `reasoning_effort` for OpenAI and Inception, `effort` for Anthropic, and
+Use `reasoning_effort` for OpenAI, Inception, and OpenRouter, `effort` for Anthropic, and
 `thinking_level` for Google. Fields belonging to a different provider are rejected.
 Omission inherits the current value; an explicit empty string clears it. Changing
 provider clears inherited provider-specific settings. The same rules apply to a
 separate compaction model. Advanced options such as summaries and thinking modes
 remain in `model.options`; effort fields are no longer accepted there.
 
-Alternatively, load the fixed `.agent` layout explicitly:
+### OpenRouter routing
+
+OpenRouter is available as `openrouter` in default builds and through the
+`zenloop_openrouter` provider build tag. Set `OPENROUTER_API_KEY` before running.
+For example, `.zenloop/config.yaml` can select an OpenRouter model and routing policy:
+
+```yaml
+clients:
+  router:
+    provider: openrouter
+defaults:
+  model:
+    client: router
+    id: your-openrouter-model-id
+    reasoning_effort: high
+    options:
+      provider:
+        sort: latency
+        require_parameters: true
+```
+
+In Go, pass `openrouter.Options` through `code.ModelDefinition.Options`; it uses
+the same typed fields as direct SDK model selection. The CLI can use the default
+client with `zlc --client openrouter --model "$ZENLOOP_MODEL" --prompt 'Hello'`.
+OpenRouter routing preferences are optional and run on OpenRouter's servers.
+
+Alternatively, load the fixed `.zenloop` layout explicitly:
 
 ```go
 import codeyaml "github.com/tfukaza/zenloop/code/yaml"
@@ -53,9 +79,9 @@ if err != nil { return err }
 setup, err := code.BindSession(ctx, configuration, bindings)
 ```
 
-The adapter also supplies `LoadSession`, `NewSession`, `ReloadSession`,
-`LoadClientDefinitions`, `LoadCompaction`, `DiscoverSkills`, and the optional
-`RefreshCatalogsTool`. These operations now belong to `code/yaml`, not `code`.
+The adapter also supplies `LoadSession`, `NewSession`, `LoadClientDefinitions`,
+`LoadCompaction`, and `DiscoverSkills`. Reload through the invoking agent’s
+`Session.Reload`, `ReloadSkills`, or `ReloadDocs` methods; see [reloads](catalog-refresh.md).
 The CLI invokes the adapter before execution. Binding and construction make no
 model requests. API configuration never rewrites files automatically.
 
@@ -80,8 +106,18 @@ root:
 ```
 
 Agent Markdown frontmatter still contains per-agent overrides, and its body is
-the agent prompt. The loader discovers `.agent/subagent/*.md` and
-`.agent/skills/*/SKILL.md`. The former flat root YAML format is not accepted.
+the agent prompt. The loader discovers `.zenloop/agents/*.md` and
+`.agents/skills/*/SKILL.md`. The former flat root YAML format is not accepted.
+
+Move existing Zenloop projects to the new layout before starting the CLI or
+backend. Move `.agent/config.yaml` to `.zenloop/config.yaml`, Markdown agent
+definitions from `.agent/subagent/` to `.zenloop/agents/`, project documents to
+`.zenloop/docs/`, and skills from `.agent/skills/` to `.agents/skills/`.
+
+Each YAML agent definition in `.zenloop/agents/` declares `version: 1`,
+`kind: Agent`, and a unique `name` along with agent settings such as
+`description` and `system_prompt`. The directory also accepts Markdown agents
+with YAML frontmatter and a prompt body.
 
 ## Capabilities and policy
 

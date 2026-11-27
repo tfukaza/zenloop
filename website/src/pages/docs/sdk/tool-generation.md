@@ -74,17 +74,17 @@ Generated methods implement `tool.Tool`: `Definition` returns fresh schemas; `Ex
 
 Ordinary tools require no handwritten schema. The generator derives schemas from object-shaped Go inputs and outputs. Structs, string-keyed maps, named types, aliases, nesting, pointers, slices, and arrays are supported. JSON tags control names and excluded fields. `omitempty` and `omitzero` mark optional fields; omission and nullability are different concepts. Pointers and nil collections retain their JSON null behavior. Root successful results must be objects.
 
-Derived schemas reject recursive types, embedded fields, interfaces, byte collections, and custom JSON/text marshalers. Integer bounds follow the target architecture; regenerate when changing between 32-bit and 64-bit targets. Annotated declarations, hooks, and wire types must be build-independent in this version; platform-specific implementation helpers are allowed.
+Derived schemas reject recursive types, embedded fields, interfaces, byte collections, and custom JSON/text marshalers. Such types can use `ConfigureDefinition` to supply their complete object schemas instead; registry registration validates the supplied schemas and invocation validates the actual JSON wire values. Integer bounds follow the target architecture; regenerate when changing between 32-bit and 64-bit targets. Tool declarations, hooks, and wire types must be build-independent in this version; platform-specific implementation helpers are allowed.
 
 ### Optional constraints
 
 Some tool contracts need additional argument rules. These are optional, not common requirements for every tool. Use `description` for field guidance and comma-separated `schema:"key=value"` entries for numeric bounds (`minimum`, `maximum`, `multipleOf`), string lengths (`minLength`, `maxLength`), collection sizes (`minItems`, `maxItems`), `uniqueItems`, string `enum` values separated by `|`, and `nullable=false`. Unknown or incompatible constraints fail generation.
 
-### Optional schema files
+### Explicit schemas in Go
 
-For contracts beyond derived shapes, add `// zenloop:input-schema schemas/input.json` or `// zenloop:output-schema schemas/output.json` to the comment group immediately above the tool type. Paths are relative to its declaring source file. Each file is the authoritative full schema for that side, rather than an implicit merge with field constraints. It must contain one object-root JSON schema. Document-local JSON Pointer references are supported; external schema loading is rejected.
+For contracts beyond derived shapes, implement `ConfigureDefinition(d *tool.Definition)` and assign `d.Parameters` and `d.OutputSchema` using ordinary Go schema values. Each assigned value is the complete object-root schema for that side, rather than an implicit merge with derived field constraints. No Zenloop-specific comment directives are needed. Document-local JSON Pointer references are supported; external schema loading is rejected.
 
-Schema validity is checked during generation. A full custom schema is an explicit wire contract; runtime validation still checks that actual values conform to it.
+Registry registration validates and snapshots these runtime schemas. The generator checks the method signature but does not execute application methods or evaluate their returned values. Changes to a schema override take effect when the application is rebuilt; they do not require regenerated adapters.
 
 ## Runtime-dependent definitions and descriptions
 
@@ -94,7 +94,7 @@ Optional `Describe(ctx tool.DescriptionContext) (string, error)` becomes the per
 
 Hooks must be accessible through the same receiver method set as `Run`. A value-receiver `Run` cannot silently opt into a pointer-only hook.
 
-Root `json.RawMessage` inputs or outputs require an explicit schema file or definition hook. They pass through without double encoding. Use this for truly runtime-shaped data, such as a configured structured-result contract.
+Root `json.RawMessage` inputs or outputs require a definition hook with explicit schemas. They pass through without double encoding. Use this for truly runtime-shaped data, such as a configured structured-result contract.
 
 ## Results, errors, and ownership
 
@@ -128,4 +128,6 @@ Schema derivation runs during generation; ordinary JSON encoding and runtime dat
 - [Workspaces, identities, and credentials](/docs/sdk/resources/)
 - [Messaging interfaces and delivery](/docs/sdk/messaging/)
 - [SDK package and API index](/docs/sdk/api/)
+- [Native decision models](/docs/decisions/)
+- [Image input](/docs/images/)
 

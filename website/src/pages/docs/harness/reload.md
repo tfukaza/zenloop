@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -83,7 +79,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
@@ -94,16 +89,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -152,123 +143,64 @@ func main() {
 
 </details>
 
-Catalog refresh and runtime updates serve different purposes. Refresh reconciles discovered metadata; updates change an agent's effective settings. Host-owned recipes must be preserved, and existing children do not automatically inherit later parent changes. Inspect effective definitions and capabilities when diagnosing why a tool or subagent is unavailable.
+Reload skills, docs, or full configuration for the invoking agent at a safe turn boundary. Existing relatives retain their configuration, and failed reloads preserve the prior snapshot.
 
 ## Detailed contract and examples
 
-## Refreshing skills and subagents
+## Per-agent resource and configuration reloads
 
-Root-file examples containing agent settings belong under `root:` (or `defaults:`
-when inherited by children). Subagent Markdown frontmatter remains unwrapped.
-See [configuration APIs](/docs/harness/embedding/) for the complete document format.
+Each agent owns its skills and docs catalog. The fixed disk roots are
+`.agents/skills/<name>/SKILL.md` and `.zenloop/docs/`, relative to the session working
+directory. SDK sessions discover these roots too. Missing roots are valid.
 
-`refresh_catalogs` lets the invoking agent select file-based subagents and skills
-written or edited during a session. It is optional and always runs in the
-foreground. It queues an update without waiting for its own active task.
-
-## Configuration
-
-Enable it in `.agent/config.yaml`, or a subagent's YAML frontmatter:
-
-```yaml
-tools: [read, write, refresh_catalogs, wait_agent]
-```
-
-It is not part of the default tool set. Each file-defined child chooses or inherits
-its own tools as usual. Files use the existing formats:
-
-- `.agent/subagent/NAME.md`: YAML frontmatter and a Markdown system prompt.
-- `.agent/skills/NAME/SKILL.md`: skill metadata followed by on-demand instructions.
-
-SDK applications can register the same tool without loading the root from YAML:
+## Go API
 
 ```go
-definition := &sdk.Agent{
-    Name: "coder",
-    Parameters: agentctx.AgentParameters{Model: client},
-    Tools: []tool.Tool{
-        builtin.ReadFile{},
-        builtin.WriteFile{},
-        codeyaml.RefreshCatalogsTool(codeyaml.SessionConfig{
-            ResolveModel: selectChildModel,
-        }),
-    },
-}
+operation, err := agent.ReloadSkills(ctx) // This agent's disk skills.
+operation, err = agent.ReloadDocs(ctx)   // This agent's disk docs.
+operation, err = agent.Reload(ctx)       // Its configuration and both catalogs.
+if err != nil { return err }
+_, err = operation.Wait(ctx)
 ```
 
-Use `sdk.NewSession` with that definition as `Root` and the desired `WorkingDir`.
-`selectChildModel` has the existing `code.ResolveModelCallback` signature; omit it to use
-compiled provider adapters. The tool borrows the session filesystem and retains
-the host's model selector, credential sources, shell environment selection, and
-sandbox. Constructing it performs no discovery or inference.
+Reload admission is asynchronous. The handle reports application at a safe turn
+boundary; its wait context does not cancel an admitted operation. Tool batches
+finish before changes publish. Invalid configuration or resource conflicts leave
+the previous configuration and catalogs active.
 
-## Tool arguments
+An application can supply `Agent.Callbacks.ReloadConfig`:
 
-```json
-{
-  "subagents": ["reviewer", "researcher"],
-  "skills": ["go-conventions"],
-  "urgency": "urgent"
-}
+```go
+func(ctx context.Context, current *sdk.Agent) (sdk.AgentUpdate, error)
 ```
 
-At least one catalog list is required. Omitted lists preserve their current
-selection; supplied lists replace the file-based selection; `[]` clears it.
-Names must be unique and resolve through the fixed discovery directories. Null
-lists, unknown arguments, malformed definitions, and missing references fail.
-Both supplied catalogs form one atomic configuration update.
+The callback receives an owned snapshot outside runtime locks and returns a patch
+for that agent. Without a callback, full reload refreshes resource catalogs only.
+The Code YAML adapter installs callbacks for the root and file-defined children.
+Each child reloads its own source definition. Host overrides and compiled
+registrations are retained. Existing relatives and running background work keep
+their configuration; updated child recipes apply to future children.
 
-Compiled subagent references are preserved, and selecting a conflicting file name
-is an error. `Agent.CatalogKey` identifies catalog-managed recipes; its
-empty default identifies host-owned definitions. The harness assigns a content
-identity from effective file settings, including prompts and tool selections.
-Host code replacing a file recipe with a compiled one should leave this field empty.
+Working directory, client ownership, and session resources do not change on reload.
+There is no file watcher. Catalog membership changes on reload; existing disk file
+contents are read at access time.
 
-The invoking agent's model, prompt, output schema, ordinary tools, callbacks, and
-limits stay unchanged. Newly loaded child recipes use the current file baseline
-and their own overrides. Existing child instances keep their configuration and
-history. Skill instructions remain file-based and load on demand; an updated
-skill notice reflects metadata changes, not a comparison of instruction bodies.
+## Optional tools
 
-A skill-only refresh does not inspect agent definitions. A subagent-only refresh
-loads skill metadata only if the selected definition graph references skills.
-Discovery uses the session-owned filesystem and its path containment rules.
+SDK applications explicitly register `sdk.ReloadSkillsTool()`,
+`sdk.ReloadDocsTool()`, or `sdk.ReloadTool()`. Code YAML sessions make these names
+available for explicit selection:
 
-## Application and feedback
-
-The tool acknowledges admission:
-
-```json
-{"status":"queued","urgency":"urgent"}
+```yaml
+tools: [read, search, glob, reload_skills, reload_docs, reload]
 ```
 
-`urgent` applies after the complete current tool batch, before the next model
-request. `normal`, the default, waits until the agent attempts task completion.
-Applying the update continues that task so the agent can use the new catalog.
-Urgency never interrupts a model request or already-running tools or agents.
+Each accepts `{}` and acknowledges `{"status":"queued"}`. The tool never waits for
+its own queued operation. Application failures are reported to the agent, and the
+operation handle reports the error to the host.
 
-After successful application, the next model request receives a temporary notice:
-
-```xml
-<catalog-update>
-<subagent action="added">reviewer</subagent>
-<skill action="removed">old-guidelines</skill>
-<skill action="updated">go-conventions</skill>
-</catalog-update>
-```
-
-The SDK computes differences against the catalog at application time and escapes
-names as XML text. An unchanged refresh reports no catalog changes. Notices are
-consumed when the model request is dispatched; they do not enter conversation
-history or the archived transcript. Preflight failures do not consume them.
-
-Discovery and admission errors return ordinary tool-error feedback. If an admitted
-update is later rejected, for example due to a conflicting configuration queued
-earlier, the tool opts into a one-request `<configuration-update-error>` notice.
-The previous configuration stays active and no success notice is generated.
-
-See [runtime operations](/docs/sdk/configuration/) for SDK configuration urgency
-and operation-handle semantics.
+The former selective catalog-refresh API has been replaced by these operations.
+Use capability updates and policies to enable or disable individual registrations.
 
 
 ## API reference

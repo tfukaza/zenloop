@@ -113,8 +113,8 @@ func TestDockerLifecycleAndFixedPolicy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	data, err := e.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, json.RawMessage(`{"code":"from zenloop_tools import tools; assert tools.list()==[]; print('container result')"}`))
-	if err != nil || !strings.Contains(string(data), "container result") {
-		t.Fatalf("%s %v", data, err)
+	if err != nil || !strings.Contains(string(data.Data), "container result") {
+		t.Fatalf("%v %v", data, err)
 	}
 	log, err := os.ReadFile(filepath.Join(dir, "log"))
 	if err != nil {
@@ -213,8 +213,8 @@ func TestDockerConfigurationAndMissingExecutable(t *testing.T) {
 	}
 	defer files.Close()
 	data, err := executor.CodeTool().Execute(tool.Context{Context: t.Context(), Files: files}, json.RawMessage(`{"code":"print('no fallback')"}`))
-	if err == nil || data != nil {
-		t.Fatalf("missing Docker did not fail closed: %s %v", data, err)
+	if err == nil || data.Data != nil {
+		t.Fatalf("missing Docker did not fail closed: %v %v", data, err)
 	}
 }
 

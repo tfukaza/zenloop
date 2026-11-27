@@ -187,7 +187,11 @@ func transcriptMessages(entries model.List[sdk.ContextMessage]) []transcriptMess
 		}
 		for _, result := range m.ToolResults().All() {
 			data := result.Data()
-			entry := transcriptResult{CallID: result.CallID(), Name: result.Name(), Data: data.String()}
+			visible := data.String()
+			if result.Content() != nil {
+				visible = model.ContentText(result.Content())
+			}
+			entry := transcriptResult{CallID: result.CallID(), Name: result.Name(), Data: visible}
 			if result.HasError() {
 				failure := result.Error()
 				entry.Error = &failure

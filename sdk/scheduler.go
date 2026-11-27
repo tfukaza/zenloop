@@ -2,13 +2,27 @@ package sdk
 
 import (
 	"context"
+	"github.com/tfukaza/zenloop/sdk/tracing"
+	"time"
 
 	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
 // Start admits one user message and explicitly enables this agent after cancellation.
 func (a *Session) startTask(message string) (*Task, error) {
+	return a.startInput(UserMessage{Text: message})
+}
+func (a *Session) startInput(input UserMessage) (*Task, error) {
+	message := input.Text
+	if input.Content != nil {
+		message = model.ContentText(input.Content)
+	}
+	_, inputBytes, inputErr := input.freeze()
+	if inputErr != nil {
+		return nil, inputErr
+	}
 	s := a.session
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -53,10 +67,14 @@ func (a *Session) startTask(message string) (*Task, error) {
 		instruction := node.initialInstruction
 		if node == a {
 			instruction = message
+
 		}
 		messages[node] = instruction
 		node.mu.Lock()
 		err := node.startErrorLocked(instruction)
+		if err == nil && node == a && inputBytes > s.limits.MaxBytes-node.pendingBytes {
+			err = messaging.ErrFull
+		}
 		node.mu.Unlock()
 		if err != nil {
 			return nil, err
@@ -115,6 +133,9 @@ func (a *Session) startTask(message string) (*Task, error) {
 	for _, node := range prepared {
 		node.mu.Lock()
 		err := node.startErrorLocked(messages[node])
+		if err == nil && node == a && inputBytes > s.limits.MaxBytes-node.pendingBytes {
+			err = messaging.ErrFull
+		}
 		node.mu.Unlock()
 		if err != nil {
 			return nil, err
@@ -127,8 +148,18 @@ func (a *Session) startTask(message string) (*Task, error) {
 	for _, node := range prepared {
 		node.mu.Lock()
 		instruction := messages[node]
-		node.pending = append(node.pending, pendingOperation{operation: Operation{Message: &instruction, Urgency: messaging.Urgent}, handle: &OperationHandle{done: make(chan struct{})}, bytes: len(instruction)})
-		node.pendingBytes += len(instruction)
+		inputBytes := len(instruction)
+		op := Operation{Message: &instruction, Urgency: messaging.Urgent}
+		if node == a {
+			v, n, e := input.freeze()
+			if e != nil {
+				panic("validated input became invalid")
+			}
+			inputBytes = n
+			op = Operation{Input: &v, Urgency: messaging.Urgent}
+		}
+		node.pending = append(node.pending, pendingOperation{operation: op, handle: &OperationHandle{done: make(chan struct{})}, bytes: inputBytes})
+		node.pendingBytes += inputBytes
 		node.started = true
 		node.suppressResume = false
 		var parentCtx context.Context
@@ -208,7 +239,7 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 	if parentCtx != nil {
 		stop = context.AfterFunc(parentCtx, cancel)
 	}
-	task := &Task{deleteOnEnd: a.parameters.DeleteOnTaskEnd, id: id, agentID: a.id, sessionID: s.id, cancel: cancel, ctx: ctx, owner: a, done: make(chan struct{}), status: TaskRunning, info: work.Info{Kind: work.AgentKind, Name: a.name, AgentID: a.id, InvokedByAgentID: a.parentID, OriginTaskID: origin, Status: work.Running}}
+	task := &Task{traceReady: make(chan struct{}), deleteOnEnd: a.parameters.DeleteOnTaskEnd, id: id, agentID: a.id, sessionID: s.id, cancel: cancel, ctx: ctx, owner: a, done: make(chan struct{}), status: TaskRunning, info: work.Info{Kind: work.AgentKind, Name: a.name, AgentID: a.id, InvokedByAgentID: a.parentID, OriginTaskID: origin, Status: work.Running}}
 	for node := a; node != nil; node = s.agentIndex[node.parentID] {
 		task.ancestors = append(task.ancestors, node.id)
 	}
@@ -228,20 +259,42 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 	s.workers.Add(1)
 	a.workers.Add(1)
 	definition := a.preparedDefinition
+	var queuedAt time.Time
+	if s.tracing != nil {
+		queuedAt = time.Now()
+	}
 	go func() {
 		defer s.workers.Done()
 		defer a.workers.Done()
+		var measurements map[string]float64
+		if !queuedAt.IsZero() {
+			measurements = map[string]float64{"task.queue.duration": time.Since(queuedAt).Seconds()}
+		}
+		ctx, taskSpan := s.tracing.StartSpan(ctx, tracing.Operation{Name: task.id, Kind: tracing.KindTask, Attributes: map[string]string{"agent_id": a.id, "task_id": task.id}})
+		task.mu.Lock()
+		task.traceIdentity = tracing.Context(ctx)
+		task.mu.Unlock()
+		close(task.traceReady)
+		var traceErr error
+		defer func() { taskSpan.End(tracing.Result{Outcome: traceOutcome(traceErr), Measurements: measurements}) }()
 		s.mu.Lock()
 		a.mu.Lock()
 		barrier := append([]*Task(nil), a.barrier...)
 		a.barrier = nil
 		a.mu.Unlock()
 		s.mu.Unlock()
+		var childWaitStarted time.Time
+		if len(barrier) > 0 && s.tracing != nil {
+			childWaitStarted = time.Now()
+		}
 		for _, child := range barrier {
 			select {
 			case <-child.Done():
 			case <-ctx.Done():
 			}
+		}
+		if !childWaitStarted.IsZero() {
+			s.tracing.Emit(ctx, tracing.Event{Kind: tracing.EventTaskChildWait, Attributes: map[string]string{"agent_id": a.id, "task_id": task.id, "outcome": traceOutcome(ctx.Err())}, Measurements: map[string]float64{"task.child_wait.duration": time.Since(childWaitStarted).Seconds()}})
 		}
 		a.mu.Lock()
 		if len(barrier) > 0 {
@@ -269,6 +322,8 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 		}
 		a.mu.Unlock()
 		result, err, canceled := a.executeTask(ctx, task, definition)
+		traceErr = err
+		taskSpan.End(tracing.Result{Outcome: traceOutcome(err), Measurements: measurements})
 		cancel()
 		if stop != nil {
 			stop()
@@ -389,9 +444,8 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 		var err error
 		delivered, err = a.deliverBatch(a.ctx, "", IdleWakeupDelivery, false)
 		if err != nil && a.ctx.Err() == nil {
-			d := a.configuration()
-			if len(d.callbacks.OnEvent) > 0 {
-				a.emitWorkEvent(a.ctx, d, "", Event{Kind: SchedulingFailed, Err: err})
+			if a.session.tracing != nil {
+				a.emitWorkEvent(a.ctx, "", diagnosticEvent{Kind: tracing.EventSchedulingFailed, Err: err})
 			}
 		}
 	}
@@ -405,7 +459,7 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 	}
 	hasInput := false
 	for _, p := range a.pending {
-		if p.operation.Update == nil {
+		if p.operation.Update == nil && p.operation.reload == nil {
 			hasInput = true
 			break
 		}
@@ -443,9 +497,8 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 		close(p.handle.done)
 	}
 	if allocationErr != nil && a.ctx.Err() == nil {
-		d := a.configuration()
-		if len(d.callbacks.OnEvent) > 0 {
-			a.emitWorkEvent(a.ctx, d, "", Event{Kind: SchedulingFailed, Err: allocationErr})
+		if a.session.tracing != nil {
+			a.emitWorkEvent(a.ctx, "", diagnosticEvent{Kind: tracing.EventSchedulingFailed, Err: allocationErr})
 		}
 	}
 	if retry {

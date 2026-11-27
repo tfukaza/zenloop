@@ -15,6 +15,12 @@ package model // import "github.com/tfukaza/zenloop/sdk/model"
 
 Package model defines the vendor-independent, non-streaming model boundary.
 
+CONSTANTS
+
+const MaxImageBytes = 20 << 20
+    MaxImageBytes bounds an encoded image before decoding or retaining it.
+
+
 VARIABLES
 
 var ErrTokenCountingUnsupported = errors.New("input token counting is unsupported")
@@ -22,15 +28,22 @@ var ErrTokenCountingUnsupported = errors.New("input token counting is unsupporte
     natively.
 
 
+FUNCTIONS
+
+func ContentText(parts []ContentPart) string
+    ContentText is a safe readable projection that never includes encoded image
+    bytes.
+
+
 TYPES
 
 type Client interface {
 	ProviderID() string
-	BindModel(Config) (Model, error)
+	SelectModel(Config) (Model, error)
 }
-    Client binds immutable model settings to a reusable provider connection.
-    Implementations must permit concurrent binding and generation without I/O at
-    binding.
+    Client selects immutable model settings to a reusable provider connection.
+    Implementations must permit concurrent selection and generation without I/O
+    at selection.
 
 type ClientSet struct {
 	// Has unexported fields.
@@ -49,12 +62,23 @@ func (s *ClientSet) Owns(m Model) bool
     Owns reports whether a model was selected through this registry. It checks
     binding provenance, not an authorization or isolation boundary.
 
-func (s *ClientSet) Select(name string, config Config) (Model, error)
-    Select binds typed configuration without retrieving credentials or
+func (s *ClientSet) SelectModel(name string, config Config) (Model, error)
+    SelectModel selects typed configuration without retrieving credentials or
     performing inference.
 
 type Config interface{ ProviderID() string }
     Config supplies provider-specific model settings without authentication.
+
+type ContentPart struct {
+	Text  string `json:"text,omitempty"`
+	Image Image  `json:"-"`
+}
+    ContentPart is an ordered text or image part. Image's zero value denotes
+    text.
+
+func (p ContentPart) MarshalJSON() ([]byte, error)
+
+func (p *ContentPart) UnmarshalJSON(b []byte) error
 
 type ContextResetter interface {
 	ResetContext(context.Context, []Message) ([]Message, error)
@@ -64,6 +88,49 @@ type ContextResetter interface {
     preserve visible text/tool relationships, and reject unsupported resets.
     The caller must explicitly opt into this lossy operation; ordinary replay is
     unaffected.
+
+type Identity struct{ Client, Provider, Model string }
+    Identity describes a selected model without connection or credential data.
+
+func IdentityOf(m Model) Identity
+    IdentityOf returns selection provenance when available; unknown providers
+    stay empty.
+
+type Image struct {
+	// Has unexported fields.
+}
+    Image is an immutable encoded static image. Copies share frozen encoded
+    storage.
+
+func NewImage(mime string, data []byte) (Image, error)
+    NewImage validates encoded image bytes and freezes them. Empty mime detects
+    the format.
+
+func (i Image) Bytes() []byte
+    Bytes returns an owned copy of the original encoded bytes.
+
+func (i Image) Empty() bool
+    Empty reports whether an image is absent.
+
+func (i Image) Height() int
+    Height returns the encoded image height.
+
+func (i Image) Len() int
+    Len returns the encoded byte count without copying.
+
+func (i Image) MIMEType() string
+    MIMEType returns the validated media type.
+
+func (i Image) MarshalJSON() ([]byte, error)
+
+func (i *Image) UnmarshalJSON(b []byte) error
+
+func (i Image) Width() int
+    Width returns the encoded image width.
+
+type ImageInput interface{ ImageInputFormats() []string }
+    ImageInput reports adapter-supported image input formats, without model-name
+    inference.
 
 type InputContextWindow interface {
 	InputContextWindow() int64
@@ -149,6 +216,14 @@ func NewMessage(in MessageInput) Message
     NewMessage freezes editable sequence order, prepares text, and shares
     immutable children.
 
+func (m Message) BackgroundResults() List[ToolResult]
+    BackgroundResults returns retained outcomes excluded from native provider
+    messages.
+
+func (m Message) Content() []ContentPart
+    Content returns owned ordered parts, sharing immutable images. Nil denotes
+    legacy text.
+
 func (m Message) Equal(n Message) bool
     Equal compares complete messages, including native replay.
 
@@ -199,12 +274,15 @@ func (m Message) WithoutReasoning() Message
     WithoutReasoning removes readable reasoning while sharing other payloads.
 
 type MessageInput struct {
-	Role        Role         `json:"role"`
-	Reasoning   []string     `json:"reasoning,omitempty"`
-	Text        string       `json:"text,omitempty"`
-	ToolCalls   []ToolCall   `json:"tool_calls,omitempty"`
-	ToolResults []ToolResult `json:"tool_results,omitempty"`
-	Replay      Replay       `json:"-"`
+	Role        Role          `json:"role"`
+	Reasoning   []string      `json:"reasoning,omitempty"`
+	Text        string        `json:"text,omitempty"`
+	Content     []ContentPart `json:"content,omitempty"`
+	ToolCalls   []ToolCall    `json:"tool_calls,omitempty"`
+	ToolResults []ToolResult  `json:"tool_results,omitempty"`
+	Replay      Replay        `json:"-"`
+	// BackgroundResults retain completed outcomes without declaring native tool responses.
+	BackgroundResults []ToolResult `json:"background_results,omitempty"`
 }
     MessageInput constructs a message from editable fields and immutable
     children.
@@ -302,6 +380,10 @@ type Request struct {
 func NewRequest(in RequestInput) Request
     NewRequest prepares system text and freezes order without duplicating
     message payloads.
+
+func PrepareImageInput(m Model, req Request, enabled bool) (Request, error)
+    PrepareImageInput projects images for one destination without modifying
+    retained history.
 
 func (r Request) Equal(other Request) bool
     Equal compares complete requests.
@@ -467,6 +549,9 @@ func NewToolResult(in ToolResultInput) ToolResult
 func (r ToolResult) CallID() string
     CallID returns immutable call i d.
 
+func (r ToolResult) Content() []ContentPart
+    Content returns independently owned ordered parts; nil means JSON rendering.
+
 func (r ToolResult) Data() JSON
     Data returns exact immutable input JSON. Canonical prepared results decode
     on demand.
@@ -523,6 +608,7 @@ type ToolResultInput struct {
 	ProviderID string
 	Name       string
 	Data       json.RawMessage
+	Content    []ContentPart
 	Error      *ToolError
 	Work       *work.Info
 }

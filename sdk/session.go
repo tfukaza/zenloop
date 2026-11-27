@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
+	"log/slog"
 	"sync"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -18,6 +20,8 @@ func newInternalID() string { return rand.Text() }
 
 // SessionConfig holds session-wide settings. Limits are per agent, not shared caps.
 type SessionConfig struct {
+	Tracing       *tracing.Provider
+	Logger        *slog.Logger
 	Policy        CapabilityPolicy
 	WorkingDir    string // sessionRuntime directory; empty resolves to the process working directory.
 	TranscriptDir string
@@ -30,6 +34,9 @@ type SessionConfig struct {
 // sessionRuntime is an in-process task context. Its backend context, rather than a
 // request or Wait context, owns the lifetime of its background work. Do not copy.
 type sessionRuntime struct {
+	tracing          *tracing.Provider
+	trace            *tracing.Trace
+	logger           *slog.Logger
 	policy           CapabilityPolicy
 	tasks            []*Task
 	deletions        int
@@ -96,7 +103,7 @@ func NewSession(backendCtx context.Context, root *Agent, cfg SessionConfig) (*Se
 		return nil, &ConfigError{fmt.Errorf("working directory: %w", err)}
 	}
 	ctx, cancel := context.WithCancel(backendCtx)
-	s := &sessionRuntime{done: make(chan struct{}), policy: cfg.Policy.clone(), files: files, id: newInternalID(), ctx: ctx, cancel: cancel, limits: limits, delivery: delivery, wake: make(chan struct{}, 1), changed: make(chan struct{}), workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
+	s := &sessionRuntime{tracing: cfg.Tracing, logger: cfg.Logger, done: make(chan struct{}), policy: cfg.Policy.clone(), files: files, id: newInternalID(), ctx: ctx, cancel: cancel, limits: limits, delivery: delivery, wake: make(chan struct{}, 1), changed: make(chan struct{}), workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
 	s.ids = wordid.Local()
 	if cfg.Messaging != nil {
 		s.ids = wordid.NewAllocator(cfg.Messaging.ReserveIDs)
@@ -126,6 +133,9 @@ func NewSession(backendCtx context.Context, root *Agent, cfg SessionConfig) (*Se
 			return nil, err
 		}
 	}
+	s.ctx, s.trace = cfg.Tracing.StartTrace(s.ctx, a.id)
+	a.ctx = tracing.WithContext(a.ctx, tracing.Context(s.ctx))
+	a.ctx, a.span = s.tracing.StartSpan(a.ctx, tracing.Operation{Name: a.id, Kind: tracing.KindSession})
 	a.inbox = s.inbox
 	if a.inbox != nil {
 		s.watchInbox(a)
@@ -281,6 +291,10 @@ func (s *sessionRuntime) finishShutdown() {
 		s.mu.Unlock()
 	}
 	s.shutdownErr = errors.Join(closeErr, deletionErr, s.files.Close())
+	for _, agent := range agents {
+		agent.span.End(tracing.Result{Outcome: "success"})
+	}
+	s.trace.End()
 	s.closeObservers()
 	for _, a := range agents {
 		a.mu.Lock()

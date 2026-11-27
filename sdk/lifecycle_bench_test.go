@@ -114,8 +114,8 @@ func BenchmarkLifecycleCallbacks(b *testing.B) {
 							b.Fatal(err)
 						}
 						result, err := run.Wait(ctx)
-						if err != nil || string(result) != `{"text":"ok"}` {
-							b.Fatalf("background result: %s %v", result, err)
+						if err != nil || string(result.Data) != `{"text":"ok"}` {
+							b.Fatalf("background result: %v %v", result, err)
 						}
 					} else {
 						task, err := sdk.StartTaskForTest(s, "work")

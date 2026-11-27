@@ -49,7 +49,7 @@ const (
 )
 const (
 	ReadFileName        = "read"
-	ReadFileDescription = "Read numbered UTF-8 lines from a regular session-relative or absolute file. start_line is one-based and end_line is inclusive. Without end_line, return up to 2,000 lines starting at start_line (default 1). Text uses '42: content' prefixes and LF endings; omit these prefixes when editing or reusing file content. Results report the returned range, next_line (null at EOF), and truncation. Resume next_cursor with path and cursor only; the original range continues. Changed files require restarting the read. Absolute paths and parent paths are allowed."
+	ReadFileDescription = "Read numbered UTF-8 lines from a regular file, or a bounded sorted directory listing. Supports session-relative and absolute paths, skills:// and docs:// resources. start_line is one-based and end_line is inclusive. Without end_line, return up to 2,000 lines starting at start_line (default 1). Text uses '42: content' prefixes and LF endings; omit these prefixes when editing or reusing file content. Results report the returned range, next_line (null at EOF), and truncation. Resume next_cursor with path and cursor only; the original range continues. Changed files require restarting the read. Absolute paths and parent paths are allowed."
 )
 const (
 	SearchName        = "search"
@@ -70,12 +70,14 @@ func BackgroundTools() []tool.Tool
 TYPES
 
 type CancelBackground struct{}
-    zenloop:input-schema schemas/cancel_background.input.json
-    zenloop:output-schema schemas/cancel_background.output.json
+
+func (CancelBackground) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for
+    CancelBackground.
 
 func (t CancelBackground) Definition() tool.Definition
 
-func (t CancelBackground) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t CancelBackground) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (CancelBackground) RequiresForeground() bool
 
@@ -86,15 +88,16 @@ type CancelBackgroundInput struct {
 }
 
 type EditFile struct{ MaxBytes int64 }
-    zenloop:input-schema schemas/edit.input.json zenloop:output-schema
-    schemas/edit.output.json
+
+func (EditFile) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for EditFile.
 
 func (t EditFile) Definition() tool.Definition
 
 func (e EditFile) Describe(c tool.DescriptionContext) (string, error)
     Describe selects edit guidance for the current model.
 
-func (t EditFile) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t EditFile) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (e EditFile) Run(c tool.Context, raw json.RawMessage) (json.RawMessage, error)
 
@@ -107,12 +110,13 @@ type EditFileOutput struct {
     replacements or changed patch hunks. BytesWritten includes any UTF-8 BOM.
 
 type Glob struct{ MaxResults, MaxOutputBytes int }
-    zenloop:input-schema schemas/glob.input.json zenloop:output-schema
-    schemas/glob.output.json
+
+func (Glob) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for Glob.
 
 func (t Glob) Definition() tool.Definition
 
-func (t Glob) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t Glob) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (g Glob) Run(c tool.Context, args GlobInput) (*GlobOutput, error)
 
@@ -134,12 +138,14 @@ type GlobOutput struct {
     or result state.
 
 type ListBackground struct{}
-    zenloop:input-schema schemas/list_background.input.json
-    zenloop:output-schema schemas/list_background.output.json
+
+func (ListBackground) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for
+    ListBackground.
 
 func (t ListBackground) Definition() tool.Definition
 
-func (t ListBackground) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t ListBackground) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (ListBackground) RequiresForeground() bool
 
@@ -148,12 +154,13 @@ func (ListBackground) Run(ctx tool.Context, empty ListBackgroundInput) (json.Raw
 type ListBackgroundInput struct{}
 
 type ReadFile struct{ MaxBytes int64 }
-    zenloop:input-schema schemas/read.input.json zenloop:output-schema
-    schemas/read.output.json
+
+func (ReadFile) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for ReadFile.
 
 func (t ReadFile) Definition() tool.Definition
 
-func (t ReadFile) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t ReadFile) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (r ReadFile) Run(c tool.Context, args ReadFileInput) (*ReadFileOutput, error)
 
@@ -183,12 +190,13 @@ type Search struct {
 	MaxResults, MaxOutputBytes int
 	MaxFileBytes               int64
 }
-    zenloop:input-schema schemas/search.input.json zenloop:output-schema
-    schemas/search.output.json
+
+func (Search) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for Search.
 
 func (t Search) Definition() tool.Definition
 
-func (t Search) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t Search) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (g Search) Run(c tool.Context, args SearchInput) (*SearchOutput, error)
 
@@ -235,12 +243,13 @@ type SearchOutput struct {
 type Shell struct {
 	MaxOutputBytes int
 }
-    zenloop:input-schema schemas/bash.input.json zenloop:output-schema
-    schemas/bash.output.json
+
+func (Shell) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for Shell.
 
 func (t Shell) Definition() tool.Definition
 
-func (t Shell) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t Shell) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (s Shell) Run(ctx tool.Context, args ShellInput) (json.RawMessage, error)
 
@@ -258,37 +267,48 @@ type ShellOutput struct {
     ShellOutput contains captured Bash streams, exit status, and truncation
     flags.
 
+type ViewImage struct{ MaxBytes int64 }
+    ViewImage reads image content using the session's filesystem and resource
+    visibility. Zero MaxBytes selects 5 MiB of original encoded image data.
+
+func (ViewImage) Definition() tool.Definition
+
+func (v ViewImage) Execute(c tool.Context, raw json.RawMessage) (tool.Result, error)
+
 type WaitAgent struct{}
-    zenloop:input-schema schemas/wait_agent.input.json zenloop:output-schema
-    schemas/wait_agent.output.json
+
+func (WaitAgent) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for WaitAgent.
 
 func (t WaitAgent) Definition() tool.Definition
 
-func (t WaitAgent) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t WaitAgent) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (WaitAgent) RequiresForeground() bool
 
 func (WaitAgent) Run(ctx tool.Context, args json.RawMessage) (json.RawMessage, error)
 
 type WaitTool struct{}
-    zenloop:input-schema schemas/wait_tool.input.json zenloop:output-schema
-    schemas/wait_tool.output.json
+
+func (WaitTool) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for WaitTool.
 
 func (t WaitTool) Definition() tool.Definition
 
-func (t WaitTool) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t WaitTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (WaitTool) RequiresForeground() bool
 
 func (WaitTool) Run(ctx tool.Context, args json.RawMessage) (json.RawMessage, error)
 
 type WriteFile struct{}
-    zenloop:input-schema schemas/write.input.json zenloop:output-schema
-    schemas/write.output.json
+
+func (WriteFile) ConfigureDefinition(d *tool.Definition)
+    ConfigureDefinition supplies the explicit validation contract for WriteFile.
 
 func (t WriteFile) Definition() tool.Definition
 
-func (t WriteFile) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error)
+func (t WriteFile) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error)
 
 func (w WriteFile) Run(ctx tool.Context, args WriteFileInput) (*WriteFileOutput, error)
 

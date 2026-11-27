@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -19,13 +20,19 @@ type toolExecutor struct {
 	limit      int
 	timeout    time.Duration
 	taskID     string
-	emit       func(Event)
+	emit       func(diagnosticEvent)
+	exposed    map[string]bool
 }
 
 func (e toolExecutor) execute(ctx context.Context, calls model.List[model.ToolCall]) ([]model.ToolResult, int) {
+	e.exposed = e.agent.deferredExposure(e.definition)
 	results := make([]model.ToolResult, calls.Len())
 	for i, call := range calls.All() {
 		results[i] = model.NewToolResult(model.ToolResultInput{CallID: call.ID(), Name: call.Name(), Error: &model.ToolError{Message: "tool was canceled before execution"}})
+	}
+	var queuedAt time.Time
+	if e.agent.session.tracing != nil {
+		queuedAt = time.Now()
 	}
 	jobs := make(chan int)
 	var wg sync.WaitGroup
@@ -33,6 +40,9 @@ func (e toolExecutor) execute(ctx context.Context, calls model.List[model.ToolCa
 	for range min(e.limit, calls.Len()) {
 		wg.Go(func() {
 			for i := range jobs {
+				if !queuedAt.IsZero() {
+					e.agent.session.tracing.Emit(ctx, tracing.Event{Kind: tracing.EventToolQueued, Attributes: map[string]string{"agent_id": e.agent.id, "task_id": e.taskID, "tool": calls.At(i).Name(), "call_id": calls.At(i).ID()}, Measurements: map[string]float64{"tool.queue.duration": time.Since(queuedAt).Seconds()}})
+				}
 				if ctx.Err() != nil {
 					continue
 				}
@@ -51,6 +61,7 @@ schedule:
 	}
 	close(jobs)
 	wg.Wait()
+	e.agent.commitDeferred(e.definition)
 	return results, int(count.Load())
 }
 
@@ -58,7 +69,7 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 	output := model.ToolResultInput{CallID: call.ID(), Name: call.Name()}
 	defer func() { result = model.NewToolResult(output) }()
 	started := time.Now()
-	e.emit(Event{Kind: ToolStart, CallID: call.ID(), ToolName: call.Name()})
+	e.emit(diagnosticEvent{Kind: tracing.EventToolStart, CallID: call.ID(), ToolName: call.Name()})
 	toolCtx := ctx
 	cancel := func() {}
 	defer func() { cancel() }()
@@ -74,10 +85,15 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 		if err != nil {
 			output.Error = &model.ToolError{Message: err.Error()}
 		}
-		e.emit(Event{Kind: ToolEnd, CallID: call.ID(), ToolName: call.Name(), Duration: time.Since(started), Err: err})
+		e.emit(diagnosticEvent{Kind: tracing.EventToolEnd, CallID: call.ID(), ToolName: call.Name(), Duration: time.Since(started), Err: err})
 	}()
+	if e.definition.deferredNames[call.Name()] && !e.exposed[call.Name()] {
+		err = fmt.Errorf("tool %q is not loaded; use load_tools first", call.Name())
+		return result
+	}
 	prepared, prepareErr := e.registry.PrepareCall(call)
 	if prepareErr != nil {
+		e.emit(diagnosticEvent{Kind: tracing.EventToolRejected, Stage: "prepare", CallID: call.ID(), ToolName: call.Name(), Err: prepareErr})
 		err = prepareErr
 		return result
 	}
@@ -88,6 +104,9 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 		}
 		r, startErr := e.agent.startTool(e.definition, call, prepared)
 		err = startErr
+		if err != nil {
+			e.emit(diagnosticEvent{Kind: tracing.EventToolRejected, Stage: "admission", CallID: call.ID(), ToolName: call.Name(), Err: err})
+		}
 		if err == nil {
 			snapshot := r.Snapshot()
 			output.Work = &snapshot
@@ -100,7 +119,9 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 	}
 	executionCtx, executionCancel := context.WithTimeout(ctx, timeout)
 	toolCtx, cancel = executionCtx, executionCancel
-	output.Data, err, _ = e.agent.executeTool(toolCtx, e.definition, e.taskID, "", call, prepared.Tool, slices.Clone(prepared.Arguments))
+	var value tool.Result
+	value, err, _ = e.agent.executeTool(toolCtx, e.definition, e.taskID, "", call, prepared.Tool, slices.Clone(prepared.Arguments))
+	output.Data, output.Content = value.Data, value.Content
 	finishedExecution = true
 	return result
 }

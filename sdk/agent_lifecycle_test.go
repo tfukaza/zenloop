@@ -574,18 +574,18 @@ func TestDeleteCancelsAndJoinsContextEditing(t *testing.T) {
 	}
 }
 
-func TestDeleteJoinsAnExecutingEventCallback(t *testing.T) {
+func TestDeleteJoinsAnExecutingProcessor(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-		if c.Event.Kind == sdk.TaskEnd {
+	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "task_end" {
 			close(entered)
 			<-c.Done()
 			close(canceled)
 			<-release
 		}
-	}}}})
+	}}))
 	t.Cleanup(func() {
 		select {
 		case <-release:
@@ -706,11 +706,11 @@ func TestDeleteDoesNotReportCanceledSchedulingAsFailure(t *testing.T) {
 	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
 		t.Error("deleted queued task inferred")
 		return completion("unexpected"), nil
-	})}, Callbacks: sdk.AgentCallbacks{OnEvent: []sdk.EventCallback{func(c sdk.EventContext) {
-		if c.Event.Kind == sdk.SchedulingFailed {
+	})}, Callbacks: sdk.AgentCallbacks{}}, withTraceConfig(sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		if c.Event.Kind == "scheduling_failed" {
 			failures.Add(1)
 		}
-	}}}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker})
+	}})))
 	if err != nil {
 		t.Fatal(err)
 	}

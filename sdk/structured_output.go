@@ -1,6 +1,7 @@
 package sdk
 
 import (
+"github.com/tfukaza/zenloop/sdk/tracing"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -34,7 +35,7 @@ func hasSubmission(calls model.List[model.ToolCall]) bool {
 
 // submitResult records complete tool pairs before returning a valid proposal.
 // It does not publish the answer or bypass the task's completion checks.
-func (a *Session) submitResult(ctx context.Context, calls model.List[model.ToolCall], definition *preparedDefinition, taskID string, result *TaskResult, emit func(Event)) (*TaskResult, error) {
+func (a *Session) submitResult(ctx context.Context, calls model.List[model.ToolCall], definition *preparedDefinition, taskID string, result *TaskResult, emit func(diagnosticEvent)) (*TaskResult, error) {
 	executor := toolExecutor{agent: a, definition: definition, registry: definition.tools, limit: 1, timeout: definition.parameters.ToolTimeout, taskID: taskID, emit: emit}
 	var results []model.ToolResult
 	if calls.Len() != 1 {
@@ -65,14 +66,14 @@ func (a *Session) submitResult(ctx context.Context, calls model.List[model.ToolC
 	return &candidate, nil
 }
 
-func rejectSubmissionBatch(calls model.List[model.ToolCall], emit func(Event)) []model.ToolResult {
+func rejectSubmissionBatch(calls model.List[model.ToolCall], emit func(diagnosticEvent)) []model.ToolResult {
 	err := fmt.Errorf("submit_result must be the only tool call in a response; retry the operations separately")
 	results := make([]model.ToolResult, calls.Len())
 	for i, call := range calls.All() {
 		started := time.Now()
-		emit(Event{Kind: ToolStart, CallID: call.ID(), ToolName: call.Name()})
+		emit(diagnosticEvent{Kind: tracing.EventToolStart, CallID: call.ID(), ToolName: call.Name()})
 		results[i] = model.NewToolResult(model.ToolResultInput{CallID: call.ID(), Name: call.Name(), Error: &model.ToolError{Message: err.Error()}})
-		emit(Event{Kind: ToolEnd, CallID: call.ID(), ToolName: call.Name(), Duration: time.Since(started), Err: err})
+		emit(diagnosticEvent{Kind: tracing.EventToolEnd, CallID: call.ID(), ToolName: call.Name(), Duration: time.Since(started), Err: err})
 	}
 	return results
 }

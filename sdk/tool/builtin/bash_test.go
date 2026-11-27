@@ -20,7 +20,7 @@ func TestBashSyntaxAndMissingExecutable(t *testing.T) {
 		}
 		data, err := (builtin.Shell{}).Execute(toolContext(t, dir), args(map[string]any{"command": "printf ran > marker"}))
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "bash") {
-			t.Fatalf("missing Bash: data=%s error=%v", data, err)
+			t.Fatalf("missing Bash: data=%v error=%v", data, err)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "marker")); !os.IsNotExist(err) {
 			t.Fatalf("fallback ran: %v", err)
@@ -35,7 +35,7 @@ func TestBashSyntaxAndMissingExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out builtin.ShellOutput
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := json.Unmarshal(data.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Stdout != "two" || out.Stderr != "" || out.ExitCode != 0 {

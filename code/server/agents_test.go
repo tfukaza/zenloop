@@ -99,7 +99,7 @@ func TestProjectMessaging(t *testing.T) {
 
 func TestDefaultHostedMessagingCatalog(t *testing.T) {
 	dir := t.TempDir()
-	configDir := filepath.Join(dir, ".agent")
+	configDir := filepath.Join(dir, ".zenloop")
 	if err := os.Mkdir(configDir, 0700); err != nil {
 		t.Fatal(err)
 	}

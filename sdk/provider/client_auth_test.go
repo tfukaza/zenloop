@@ -43,14 +43,14 @@ func TestClientConstructionDoesNotAuthenticate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := client.BindModel(adapter.config); err != nil {
+			if _, err := client.SelectModel(adapter.config); err != nil {
 				t.Fatal(err)
 			}
 			clients, err := model.NewClientSet(map[string]model.Client{"company": client})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := clients.Select("company", adapter.config); err != nil {
+			if _, err := clients.SelectModel("company", adapter.config); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -76,7 +76,7 @@ func TestAuthenticationCancellationDoesNotReachProvider(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			bound, err := client.BindModel(openai.ModelConfig{Model: "test"})
+			bound, err := client.SelectModel(openai.ModelConfig{Model: "test"})
 			if err != nil {
 				t.Fatal(err)
 			}

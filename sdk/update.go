@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ type AgentUpdate struct {
 	// PreserveSubagentSelections retains live selections for surviving catalog names.
 	// Explicit Capabilities entries take precedence.
 	PreserveSubagentSelections bool
+	Docs                       *fs.FS
 	Execution                  map[string]ToolExecutionUpdate
 	Capabilities               CapabilityUpdate
 	Policy                     *CapabilityPolicy
@@ -28,17 +30,19 @@ type AgentUpdate struct {
 	Description                *string
 	// OutputSchema preserves the schema when omitted and clears it when pointing
 	// to a nil map. A nonnil map replaces the complete schema.
-	OutputSchema *map[string]any
-	Parameters   AgentParametersUpdate
-	Callbacks    AgentCallbacksUpdate
-	Tools        *[]tool.Tool
-	Skills       *[]skill.Definition
-	Subagents    *[]*Agent
+	OutputSchema  *map[string]any
+	Parameters    AgentParametersUpdate
+	Callbacks     AgentCallbacksUpdate
+	Tools         *[]tool.Tool
+	DeferredTools *[]tool.Tool
+	Skills        *[]skill.Definition
+	Subagents     *[]*Agent
 }
 
 // AgentParametersUpdate supplies optional execution settings. Zero values use
 // the same defaults as initial configuration; a supplied nil model is invalid.
 type AgentParametersUpdate struct {
+	Images             *bool
 	DeleteOnTaskEnd    *bool
 	SubagentLifetime   *work.Lifetime
 	Model              *model.Model
@@ -53,6 +57,7 @@ type AgentParametersUpdate struct {
 // Supplied hook lists replace the list; an empty list clears it. A pointer to a
 // nil single callback removes that callback.
 type AgentCallbacksUpdate struct {
+	ReloadConfig   *ReloadConfigCallback
 	Configure      *ConfigureCallback
 	PrepareContext *PrepareContextCallback
 	ManageContext  *ManageContextCallback
@@ -71,7 +76,6 @@ type AgentCallbacksUpdate struct {
 	ReviewTaskResult *ReviewTaskResultCallback
 	SystemPrompt     *SystemPromptCallback
 	SystemMetadata   *SystemMetadataCallback
-	OnEvent          *[]EventCallback
 }
 
 // ConfigureCallback resolves overrides for one turn without changing the baseline.
@@ -96,6 +100,7 @@ func assign[T any](dst *T, value *T) {
 }
 
 func (u AgentUpdate) apply(d *Agent) {
+	assign(&d.Docs, u.Docs)
 	mergeCapabilities(&d.Capabilities, u.Capabilities)
 	if u.Policy != nil {
 		d.Policy = u.Policy.clone()
@@ -105,6 +110,7 @@ func (u AgentUpdate) apply(d *Agent) {
 	assign(&d.OutputSchema, u.OutputSchema)
 	p := &d.Parameters
 	v := u.Parameters
+	assign(&p.Images, v.Images)
 	assign(&p.DeleteOnTaskEnd, v.DeleteOnTaskEnd)
 	assign(&p.SubagentLifetime, v.SubagentLifetime)
 	assign(&p.Model, v.Model)
@@ -115,6 +121,7 @@ func (u AgentUpdate) apply(d *Agent) {
 	assign(&p.ToolTimeout, v.ToolTimeout)
 	c := &d.Callbacks
 	b := u.Callbacks
+	assign(&c.ReloadConfig, b.ReloadConfig)
 	assign(&c.Configure, b.Configure)
 	assign(&c.PrepareContext, b.PrepareContext)
 	assign(&c.ManageContext, b.ManageContext)
@@ -133,7 +140,9 @@ func (u AgentUpdate) apply(d *Agent) {
 	assign(&c.ReviewTaskResult, b.ReviewTaskResult)
 	assign(&c.SystemPrompt, b.SystemPrompt)
 	assign(&c.SystemMetadata, b.SystemMetadata)
-	assign(&c.OnEvent, b.OnEvent)
+	if u.DeferredTools != nil {
+		d.DeferredTools = slices.Clone(*u.DeferredTools)
+	}
 	if u.Tools != nil {
 		d.Tools = slices.Clone(*u.Tools)
 	}
@@ -163,7 +172,8 @@ func (d *preparedDefinition) snapshotDefinition(catalog, effectiveSelections boo
 		children := p.subagents
 		if catalog {
 			v.Tools = slices.Clone(p.catalogTools)
-			v.Skills = slices.Clone(p.catalogSkills)
+			v.DeferredTools = slices.Clone(p.catalogDeferredTools)
+			v.Skills = cloneSkills(p.catalogSkills)
 			children = p.catalogSubagents
 		}
 		seen[p] = v
@@ -177,13 +187,17 @@ func (d *preparedDefinition) snapshotDefinition(catalog, effectiveSelections boo
 
 // rootDefinition snapshots this recipe without traversing its subagent graph.
 func (d *preparedDefinition) rootDefinition() *Agent {
-	v := &Agent{Clients: d.clients, Policy: d.policy.clone(), Capabilities: d.capabilities.clone(), CatalogKey: d.catalogKey, Name: d.name, Description: d.description, Parameters: d.parameters, Callbacks: d.callbacks.clone(), Skills: slices.Clone(d.skills), OutputSchema: jsonsnapshot.Object(d.outputSchema)}
+	v := &Agent{promptSkills: d.promptSkills, Docs: d.docs, Clients: d.clients, Policy: d.policy.clone(), Capabilities: d.capabilities.clone(), CatalogKey: d.catalogKey, Name: d.name, Description: d.description, Parameters: d.parameters, Callbacks: d.callbacks.clone(), Skills: cloneSkills(d.skills), OutputSchema: jsonsnapshot.Object(d.outputSchema)}
 	for _, name := range d.tools.Names() {
-		if d.outputSchema != nil && name == submitResultName || name == "load_skill" && len(d.skills) > 0 {
+		if d.outputSchema != nil && name == submitResultName || name == "load_skill" && len(d.skills) > 0 || len(d.deferredNames) > 0 && (name == "search_tools" || name == "load_tools") {
 			continue
 		}
 		t, _ := d.tools.Lookup(name)
-		v.Tools = append(v.Tools, t)
+		if d.deferredNames[name] {
+			v.DeferredTools = append(v.DeferredTools, t)
+		} else {
+			v.Tools = append(v.Tools, t)
+		}
 	}
 	return v
 }
@@ -209,10 +223,17 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(patch.Execution) > 0 || patch.Tools != nil || patch.Skills != nil || patch.Subagents != nil || patch.OutputSchema != nil || patch.Policy != nil || !patch.Capabilities.empty() {
+	if patch.Docs != nil || len(patch.Execution) > 0 || patch.Tools != nil || patch.DeferredTools != nil || patch.Skills != nil || patch.Subagents != nil || patch.OutputSchema != nil || patch.Policy != nil || !patch.Capabilities.empty() {
 		recipe := base.catalogDefinition()
 		if patch.Tools != nil {
-			recipe.Capabilities.Tools = nil
+			for _, t := range recipe.Tools {
+				delete(recipe.Capabilities.Tools, t.Definition().Name)
+			}
+		}
+		if patch.DeferredTools != nil {
+			for _, t := range recipe.DeferredTools {
+				delete(recipe.Capabilities.Tools, t.Definition().Name)
+			}
 		}
 		if patch.Skills != nil {
 			recipe.Capabilities.Skills = nil
@@ -231,6 +252,17 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 			}
 		}
 		patch.apply(recipe)
+		if len(recipe.DeferredTools) == 0 && len(base.deferredNames) > 0 {
+			for _, name := range []string{"search_tools", "load_tools"} {
+				registered := false
+				for _, candidate := range recipe.Tools {
+					registered = registered || candidate.Definition().Name == name
+				}
+				if !registered {
+					delete(recipe.Capabilities.Tools, name)
+				}
+			}
+		}
 		if err := applyExecutionUpdates(recipe, patch.Execution); err != nil {
 			return nil, err
 		}
@@ -242,6 +274,19 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 		}
 		if patch.Tools != nil {
 			for _, t := range *patch.Tools {
+				if enabled, ok := recipe.Capabilities.Tools[t.Definition().Name]; ok && !enabled {
+					continue
+				}
+				if err := check(t.Definition().Name, recipe.Policy.Tools, base.ceiling.Tools); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if patch.DeferredTools != nil {
+			for _, t := range *patch.DeferredTools {
+				if enabled, ok := recipe.Capabilities.Tools[t.Definition().Name]; ok && !enabled {
+					continue
+				}
 				if err := check(t.Definition().Name, recipe.Policy.Tools, base.ceiling.Tools); err != nil {
 					return nil, err
 				}
@@ -249,6 +294,9 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 		}
 		if patch.Skills != nil {
 			for _, v := range *patch.Skills {
+				if enabled, ok := recipe.Capabilities.Skills[v.Name]; ok && !enabled {
+					continue
+				}
 				if err := check(v.Name, recipe.Policy.Skills, base.ceiling.Skills); err != nil {
 					return nil, err
 				}
@@ -282,7 +330,7 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 		}
 		return prepareDefinitionsWithPolicy(ctx, recipe, base.ceiling)
 	}
-	if patch.Policy == nil && patch.Capabilities.empty() && patch.Name == nil && patch.Description == nil && patch.OutputSchema == nil && patch.Tools == nil && patch.Skills == nil && patch.Subagents == nil && patch.Parameters == (AgentParametersUpdate{}) && patch.Callbacks == (AgentCallbacksUpdate{}) {
+	if patch.Docs == nil && patch.Policy == nil && patch.Capabilities.empty() && patch.Name == nil && patch.Description == nil && patch.OutputSchema == nil && patch.Tools == nil && patch.DeferredTools == nil && patch.Skills == nil && patch.Subagents == nil && patch.Parameters == (AgentParametersUpdate{}) && patch.Callbacks == (AgentCallbacksUpdate{}) {
 		return base, ctx.Err()
 	}
 	// Capability changes need new validated bindings; other updates reuse them.
@@ -358,6 +406,7 @@ func copyPointer[T any](p *T) *T {
 }
 
 func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.AgentParameters) (AgentUpdate, error) {
+	u.Docs = copyPointer(u.Docs)
 	u.Execution = snapshotExecutionUpdates(u.Execution)
 	u.Capabilities = u.Capabilities.clone()
 	if u.Policy != nil {
@@ -374,6 +423,7 @@ func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.Agen
 		u.OutputSchema = &schema
 	}
 	p := &u.Parameters
+	p.Images = copyPointer(p.Images)
 	p.DeleteOnTaskEnd = copyPointer(p.DeleteOnTaskEnd)
 	p.SubagentLifetime = copyPointer(p.SubagentLifetime)
 	p.Model = copyPointer(p.Model)
@@ -383,6 +433,7 @@ func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.Agen
 	p.ModelTimeout = copyPointer(p.ModelTimeout)
 	p.ToolTimeout = copyPointer(p.ToolTimeout)
 	c := &u.Callbacks
+	c.ReloadConfig = copyPointer(c.ReloadConfig)
 	c.Configure = copyPointer(c.Configure)
 	c.PrepareContext = copyPointer(c.PrepareContext)
 	c.ManageContext = copyPointer(c.ManageContext)
@@ -401,10 +452,21 @@ func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.Agen
 	c.ReviewTaskResult = copyPointer(c.ReviewTaskResult)
 	c.SystemPrompt = copyPointer(c.SystemPrompt)
 	c.SystemMetadata = copyPointer(c.SystemMetadata)
-	c.OnEvent = copyHookList(c.OnEvent)
 	if u.Skills != nil {
-		v := slices.Clone(*u.Skills)
+		catalog, err := skill.NewCatalog(*u.Skills)
+		if err != nil {
+			return u, err
+		}
+		v := catalog.Skills()
 		u.Skills = &v
+	}
+	if u.DeferredTools != nil {
+		r, err := tool.NewRegistry(*u.DeferredTools)
+		if err != nil {
+			return u, err
+		}
+		v := snapshotToolList(r, nil)
+		u.DeferredTools = &v
 	}
 	if u.Tools != nil {
 		r, err := tool.NewRegistry(*u.Tools)
@@ -444,12 +506,31 @@ func (a *Session) configureTurn(ctx context.Context, run *Task, call int) (*prep
 	if c.Configure != nil || c.BeforeTask != nil || c.AfterTask != nil || c.BeforeDelivery != nil || c.AfterDelivery != nil || c.ShouldDeliver != nil || c.ShouldWake != nil || c.FormatDelivery != nil {
 		return nil, fmt.Errorf("configure callback: task, delivery, and Configure callbacks require Session.Update")
 	}
+	if err := a.enrichSubagentPatch(ctx, &patch); err != nil {
+		return nil, fmt.Errorf("configure subagents: %w", err)
+	}
 	next, err := prepareUpdate(ctx, base, patch)
 	if err != nil {
 		return nil, fmt.Errorf("configure callback: %w", err)
+	}
+	if patch.Skills != nil || patch.Policy != nil || len(patch.Capabilities.Skills) > 0 || patch.Docs != nil {
+		next.resources, err = a.refreshResources(ctx, next, base.resources, patch.Skills != nil || patch.Policy != nil || len(patch.Capabilities.Skills) > 0, patch.Docs != nil)
+	} else if next != base {
+		next.resources = base.resources
+	}
+	if err != nil {
+		return nil, fmt.Errorf("configure resources: %w", err)
 	}
 	return next, nil
 }
 
 // Clients returns the invoking agent's immutable provider client registry.
 func (c ConfigurationContext) Clients() *model.ClientSet { return c.Agent.Clients() }
+
+func cloneSkills(in []skill.Definition) []skill.Definition {
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Scripts = slices.Clone(out[i].Scripts)
+	}
+	return out
+}

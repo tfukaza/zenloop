@@ -13,3 +13,5 @@ __pycache__/
 /ui/web/dist/
 /ui/web/test-results/
 /ui/web/playwright-report/
+
+/examples/toolworker/.local/

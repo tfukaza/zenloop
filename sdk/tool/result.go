@@ -3,6 +3,7 @@ package tool
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -26,16 +27,16 @@ func TextSchema() map[string]any {
 
 // Invoke validates a foreground invocation and its result. Arguments and results
 // are independently owned; tools must not mutate result bytes after returning.
-func (r *Registry) Invoke(ctx Context, call model.ToolCall) (json.RawMessage, error) {
+func (r *Registry) Invoke(ctx Context, call model.ToolCall) (Result, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	p, err := r.PrepareCall(call)
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if p.Background {
-		return nil, fmt.Errorf("background execution is unavailable")
+		return Result{}, fmt.Errorf("background execution is unavailable")
 	}
 	if p.Options.Timeout > 0 {
 		c, cancel := contextWithTimeout(ctx, p.Options.Timeout)
@@ -63,10 +64,10 @@ func (t resultTool) PrepareArguments(args json.RawMessage) (json.RawMessage, boo
 func (t resultTool) RequiresForeground() bool {
 	return requiresForeground(t.inner)
 }
-func (t resultTool) Execute(ctx Context, args json.RawMessage) (data json.RawMessage, err error) {
+func (t resultTool) Execute(ctx Context, args json.RawMessage) (result Result, err error) {
 	defer func() {
 		if recover() != nil {
-			data = nil
+			result = Result{}
 			err = fmt.Errorf("tool panic")
 		}
 		if ctx.Err() != nil {
@@ -74,25 +75,32 @@ func (t resultTool) Execute(ctx Context, args json.RawMessage) (data json.RawMes
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
-	data, err = t.inner.Execute(ctx, args)
-	if len(data) == 0 && err != nil {
-		return nil, err
+	result, err = t.inner.Execute(ctx, args)
+	for i, part := range result.Content {
+		if !part.Image.Empty() && part.Text != "" {
+			result.Content[i] = model.ContentPart{Text: "[Invalid tool content omitted]"}
+			err = errors.Join(err, fmt.Errorf("tool %q returned a content part containing text and image", t.spec.Name))
+		}
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
+
+	if len(result.Data) == 0 && err != nil {
+		return result.Clone(), err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(result.Data))
 	decoder.UseNumber()
 	var object map[string]any
 	if decodeErr := decoder.Decode(&object); decodeErr != nil || object == nil {
-		return nil, fmt.Errorf("tool %q returned invalid object data", t.spec.Name)
+		return Result{}, fmt.Errorf("tool %q returned invalid object data", t.spec.Name)
 	}
 	if decoder.Decode(new(any)) != io.EOF {
-		return nil, fmt.Errorf("tool %q returned multiple JSON values", t.spec.Name)
+		return Result{}, fmt.Errorf("tool %q returned multiple JSON values", t.spec.Name)
 	}
 	if t.schema.Validate(object) != nil {
-		return nil, fmt.Errorf("tool %q result does not match output schema", t.spec.Name)
+		return Result{}, fmt.Errorf("tool %q result does not match output schema", t.spec.Name)
 	}
-	return slices.Clone(data), err
+	return result.Clone(), err
 }
 
 func (t resultTool) ExecutionBase() Tool {

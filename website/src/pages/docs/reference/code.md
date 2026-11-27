@@ -36,9 +36,6 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
     ApplyAgentConfig binds a typed patch and queues it without reading files.
 
 func BindCompaction(ctx context.Context, cfg Bindings, settings CompactionSettings, configuredWindow int64) (sdk.ManageContextCallback, error)
-func BindModel(ctx context.Context, selected ModelDefinition, clients *model.ClientSet) (model.Model, error)
-    BindModel binds a model through the session registry without inference.
-
 func BuildTool(name string, cfg Bindings) (tool.Tool, error)
 func DefaultClientDefinitions() map[string]ClientDefinition
     DefaultClientDefinitions returns environment-default clients for compiled
@@ -47,7 +44,7 @@ func DefaultClientDefinitions() map[string]ClientDefinition
 func NewModelOptions(provider string) (any, error)
     NewModelOptions returns an empty provider-specific options value for
     a compiled adapter. File adapters may populate it before passing it to
-    BindModel.
+    SelectModel.
 
 func ParseLifetime(value string) work.Lifetime
 func Providers() []string
@@ -57,6 +54,9 @@ func RetainClients(current *model.ClientSet, host *model.ClientSet, definitions 
     RetainClients validates reload configuration and reuses the session
     registry. Host registries are retained by identity; project sources compare
     declarations only.
+
+func SelectModel(ctx context.Context, selected ModelDefinition, clients *model.ClientSet) (model.Model, error)
+    SelectModel selects a model through the session registry without inference.
 
 func ToolNames() []string
     ToolNames returns an owned, sorted list of selectable harness tools.
@@ -69,6 +69,8 @@ func ValidateGatewayModels(d *sdk.Agent, clients *model.ClientSet, seen map[*sdk
 TYPES
 
 type AgentConfig struct {
+	Images bool
+
 	Policy           sdk.CapabilityPolicy
 	Capabilities     sdk.CapabilityUpdate
 	OutputSchema     map[string]any
@@ -77,6 +79,7 @@ type AgentConfig struct {
 	Description      string
 	Model            ModelDefinition
 	SystemPrompt     string
+	DeferredTools    []string
 	Tools            []string
 	Skills           []string
 	Subagents        []string
@@ -84,6 +87,7 @@ type AgentConfig struct {
 	Execution        map[string]ExecutionDefinition
 	SubagentLifetime string
 	Compaction       CompactionSettings
+	// Has unexported fields.
 }
 
 func DefaultAgentConfig() AgentConfig
@@ -91,6 +95,7 @@ func DefaultAgentConfig() AgentConfig
 func ResolveAgentConfig(base AgentConfig, overrides ...AgentConfigUpdate) (AgentConfig, error)
 
 type AgentConfigUpdate struct {
+	Images *bool `yaml:"images"`
 	// ReplaceCompaction explicitly replaces the complete runtime compaction policy.
 	ReplaceCompaction *CompactionOverrides  `yaml:"-"`
 	Policy            *sdk.CapabilityPolicy `yaml:"policy"`
@@ -102,6 +107,7 @@ type AgentConfigUpdate struct {
 	Description      *string                       `yaml:"description"`
 	Model            ModelOverrides                `yaml:"model"`
 	SystemPrompt     *string                       `yaml:"system_prompt"`
+	DeferredTools    *[]string                     `yaml:"deferred_tools"`
 	Tools            *[]string                     `yaml:"tools"`
 	Skills           *[]string                     `yaml:"skills"`
 	Subagents        *[]string                     `yaml:"subagents"`
@@ -116,6 +122,9 @@ type AgentConfigUpdate struct {
     provide child prompts.
 
 type Bindings struct {
+	MCP     MCPCatalog
+	Tracing *tracing.Provider
+	Logger  *slog.Logger
 
 	// ManageContext overrides configured compaction. Nil selects the built-in policy.
 	ManageContext sdk.ManageContextCallback
@@ -132,6 +141,8 @@ type Bindings struct {
 	TranscriptDir string
 	QueueLimits   sdk.QueueLimits
 	WorkLimits    sdk.WorkLimits
+	Docs          fs.FS
+	Skills        []skill.Definition
 	Tools         []tool.Tool
 	Messaging     messaging.Broker
 	RootOverrides AgentConfigUpdate
@@ -157,6 +168,7 @@ type ClientDefinition struct {
     settings.
 
 type CompactionOverrides struct {
+	Images                   *bool          `yaml:"images"`
 	Enabled                  *bool          `yaml:"enabled"`
 	InputWindowTokens        *int64         `yaml:"input_window_tokens"`
 	TargetTokens             *int64         `yaml:"target_tokens"`
@@ -178,6 +190,7 @@ type CompactionSettings struct {
 }
 
 type Config struct {
+	MCP      MCPConfig
 	Session  SessionSettings
 	Defaults AgentConfigUpdate
 	Root     AgentConfigUpdate
@@ -219,6 +232,31 @@ type LimitsOverrides struct {
 }
     LimitsOverrides supplies individual execution limits. Durations use Go
     syntax.
+
+type MCPCatalog interface {
+	Tools() []tool.Tool
+	Descriptions() map[string]string
+}
+    MCPCatalog is a connected host-owned catalog. Close it after dependent
+    sessions finish.
+
+type MCPConfig struct {
+	Servers map[string]MCPServerConfig `yaml:"servers"`
+}
+    MCPConfig contains construction-time server configuration; reload does not
+    reconnect it.
+
+type MCPServerConfig struct {
+	Command     string            `yaml:"command"`
+	Args        []string          `yaml:"args"`
+	Env         map[string]string `yaml:"env"`
+	Cwd         string            `yaml:"cwd"`
+	URL         string            `yaml:"url"`
+	Headers     map[string]string `yaml:"headers"`
+	Description string            `yaml:"description"`
+}
+    MCPServerConfig describes an external server without importing an MCP
+    adapter.
 
 type ModelDefinition struct {
 	ReasoningEffort          string

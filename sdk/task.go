@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"errors"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"slices"
 	"sync"
 
@@ -37,20 +38,22 @@ const (
 // Cancel requests stopping; Done/Wait establish that execution has fully stopped.
 // Do not copy a Task.
 type Task struct {
-	deleteOnEnd bool
-	ctx         context.Context
-	owner       *Session
-	info        work.Info
-	id          string
-	ancestors   []string
-	agentID     string
-	sessionID   string
-	cancel      context.CancelFunc
-	done        chan struct{}
-	mu          sync.Mutex
-	status      TaskStatus
-	result      TaskResult
-	err         error
+	traceReady    chan struct{}
+	traceIdentity tracing.SpanContext
+	deleteOnEnd   bool
+	ctx           context.Context
+	owner         *Session
+	info          work.Info
+	id            string
+	ancestors     []string
+	agentID       string
+	sessionID     string
+	cancel        context.CancelFunc
+	done          chan struct{}
+	mu            sync.Mutex
+	status        TaskStatus
+	result        TaskResult
+	err           error
 }
 
 func (r *Task) ID() string { return r.id }

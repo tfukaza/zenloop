@@ -85,46 +85,46 @@ func TestTopLevelReasoningConfiguration(t *testing.T) {
 							case "openai":
 								cfg := openai.ModelConfig{Model: "test", ReasoningEffort: effort, Options: openai.Options{Reasoning: &openai.ReasoningOptions{Summary: "auto"}, ExtraBody: extra}}
 								if viaHarness {
-									m, err = code.BindModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, ReasoningEffort: cfg.ReasoningEffort, Options: cfg.Options}, bindings.Clients)
+									m, err = code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, ReasoningEffort: cfg.ReasoningEffort, Options: cfg.Options}, bindings.Clients)
 								} else {
 									client, clientErr := openai.NewClient(openai.ClientConfig{Connection: connection, BaseURL: server.URL})
 									if clientErr != nil {
 										t.Fatal(clientErr)
 									}
-									m, err = client.BindModel(cfg)
+									m, err = client.SelectModel(cfg)
 								}
 							case "anthropic":
 								cfg := anthropic.ModelConfig{Model: "test", Effort: effort, Options: anthropic.Options{Thinking: &anthropic.ThinkingOptions{Type: "adaptive"}, OutputConfig: &anthropic.OutputOptions{Format: &anthropic.JSONFormat{Type: "json_schema", Schema: map[string]any{"type": "object"}}}, ExtraBody: extra}}
 								if viaHarness {
-									m, err = code.BindModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, Effort: cfg.Effort, Options: cfg.Options}, bindings.Clients)
+									m, err = code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, Effort: cfg.Effort, Options: cfg.Options}, bindings.Clients)
 								} else {
 									client, clientErr := anthropic.NewClient(anthropic.ClientConfig{Connection: connection, BaseURL: server.URL})
 									if clientErr != nil {
 										t.Fatal(clientErr)
 									}
-									m, err = client.BindModel(cfg)
+									m, err = client.SelectModel(cfg)
 								}
 							case "google":
 								cfg := google.ModelConfig{Model: "test", ThinkingLevel: effort, Options: google.Options{ThinkingSummaries: "auto", ExtraBody: extra}}
 								if viaHarness {
-									m, err = code.BindModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, ThinkingLevel: cfg.ThinkingLevel, Options: cfg.Options}, bindings.Clients)
+									m, err = code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, ThinkingLevel: cfg.ThinkingLevel, Options: cfg.Options}, bindings.Clients)
 								} else {
 									client, clientErr := google.NewClient(google.ClientConfig{Connection: connection, BaseURL: server.URL})
 									if clientErr != nil {
 										t.Fatal(clientErr)
 									}
-									m, err = client.BindModel(cfg)
+									m, err = client.SelectModel(cfg)
 								}
 							case "inception":
 								cfg := inception.ModelConfig{Model: "test", ReasoningEffort: effort, Options: inception.Options{ReasoningSummary: new(true), ExtraBody: extra}}
 								if viaHarness {
-									m, err = code.BindModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, ReasoningEffort: cfg.ReasoningEffort, Options: cfg.Options}, bindings.Clients)
+									m, err = code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: cfg.Model, ReasoningEffort: cfg.ReasoningEffort, Options: cfg.Options}, bindings.Clients)
 								} else {
 									client, clientErr := inception.NewClient(inception.ClientConfig{Connection: connection, BaseURL: server.URL})
 									if clientErr != nil {
 										t.Fatal(clientErr)
 									}
-									m, err = client.BindModel(cfg)
+									m, err = client.SelectModel(cfg)
 								}
 							}
 							if effort != "" && conflict {

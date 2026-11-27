@@ -18,6 +18,10 @@ type functionTool struct {
 // input builds the shared generation/counting fields without SDK marshalers.
 // Native assistant items remain raw; all other fields use ordinary JSON values.
 func (m *Model) input(req model.Request) (map[string]any, error) {
+	if err := providerutil.ValidateImages(m, req); err != nil {
+		return nil, err
+	}
+
 	compatible := func(native model.Replay) bool {
 		return native.Provider() == "openai" && native.Model() == m.name && native.Endpoint() == m.client.BaseURL
 	}
@@ -30,7 +34,11 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 	for _, msg := range history {
 		switch msg.Role() {
 		case model.User:
-			input = append(input, map[string]any{"role": "user", "content": msg.PreparedText()})
+			content := any(msg.PreparedText())
+			if providerutil.HasImages(msg.Content()) {
+				content = providerutil.ImageParts(msg.Content(), "openai")
+			}
+			input = append(input, map[string]any{"role": "user", "content": content})
 		case model.Assistant:
 			if native := msg.Replay(); compatible(native) {
 				for _, item := range native.Blocks().All() {
@@ -46,7 +54,10 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 			}
 		case model.Tool:
 			for _, r := range msg.ToolResults().All() {
-				text := r.PreparedEnvelope()
+				text := any(r.PreparedEnvelope())
+				if providerutil.HasImages(r.Content()) {
+					text = providerutil.ToolImageParts(r, "openai")
+				}
 				input = append(input, map[string]any{"type": "function_call_output", "call_id": providerutil.ResultID(r), "output": text})
 			}
 		default:
@@ -65,4 +76,9 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 		fields["tools"] = tools
 	}
 	return fields, nil
+}
+
+// ImageInputFormats reports image formats supported by this adapter.
+func (m *Model) ImageInputFormats() []string {
+	return []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
 }

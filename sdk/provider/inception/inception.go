@@ -35,8 +35,8 @@ type Model struct {
 	options                  map[string]json.RawMessage
 }
 
-// BindModel validates and snapshots typed model settings without I/O.
-func (c *Client) BindModel(config model.Config) (model.Model, error) {
+// SelectModel validates and snapshots typed model settings without I/O.
+func (c *Client) SelectModel(config model.Config) (model.Model, error) {
 	cfg, ok := config.(ModelConfig)
 	if !ok {
 		return nil, fmt.Errorf("inception: invalid model configuration %T", config)
@@ -85,6 +85,10 @@ type functionTool struct {
 }
 
 func (m *Model) input(req model.Request) (map[string]any, error) {
+	if err := providerutil.ValidateImages(m, req); err != nil {
+		return nil, err
+	}
+
 	compatible := func(native model.Replay) bool {
 		return native.Provider() == "inception" && native.Model() == m.name && native.Endpoint() == m.client.BaseURL
 	}
@@ -324,3 +328,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 // ConnectionConfig returns an owned connection snapshot without retrieving credentials.
 func (c *Client) ConnectionConfig() provider.ConnectionConfig { return c.config.Connection.Clone() }
+
+// ProviderID identifies the model adapter without reading credentials.
+func (m *Model) ProviderID() string { return "inception" }
+
+// ImageInputFormats reports image formats supported by this adapter.
+func (m *Model) ImageInputFormats() []string { return nil }

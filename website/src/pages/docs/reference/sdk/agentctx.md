@@ -44,6 +44,7 @@ func (a *Agent) Clone() *Agent
 
 type AgentParameters struct {
 	// DeleteOnTaskEnd removes the agent and its descendants after any terminal outcome.
+	Images             bool
 	DeleteOnTaskEnd    bool
 	SubagentLifetime   work.Lifetime
 	Model              model.Model

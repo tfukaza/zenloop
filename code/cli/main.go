@@ -7,7 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/telemetry/jsontrace"
+	"github.com/tfukaza/zenloop/sdk/telemetry/oteladapter"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -101,7 +105,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var sandboxTools listFlag
 	flags.Var(&sandboxTools, "sandbox-tool", "Expose read, write, edit, search, or glob to scripts; repeat; none by default")
 	clientName := flags.String("client", "", "Root client (inferred if exactly one is configured)")
-	modelID := flags.String("model", "", "Root model ID (overrides .agent/config.yaml)")
+	modelID := flags.String("model", "", "Root model ID (overrides .zenloop/config.yaml)")
 	prompt := flags.String("prompt", "", "User prompt; reads stdin when omitted")
 	flags.StringVar(prompt, "p", "", "User prompt (alias for --prompt)")
 	cwdFlag := flags.String("cwd", ".", "Session working directory; defaults to the process current directory")
@@ -245,7 +249,44 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		clientSet = bindings.Clients
 	}
+	processors := []tracing.Processor{jsontrace.NewProcessor(stderr, jsontrace.WithStarts(*verbose))}
+	level := slog.LevelInfo
+	if *verbose {
+		level = slog.LevelDebug
+	}
+	logHandler := slog.Handler(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: level}))
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") != "" {
+		processor, err := oteladapter.NewProcessor(ctx, oteladapter.Config{ServiceName: "zenloop-code"})
+		if err != nil {
+			return err
+		}
+		processors = append(processors, processor)
+		logHandler = slog.NewMultiHandler(logHandler, processor.LogHandler())
+	}
+	logger := slog.New(logHandler)
+	traces, err := tracing.NewProvider(tracing.Config{Processors: processors, Logger: logger})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := traces.Shutdown(cleanup); err != nil {
+			logger.Error("tracing shutdown failed")
+		}
+	}()
+	mcpConfiguration, err := codeyaml.LoadMCPConfig(ctx, *cwdFlag)
+	if err != nil {
+		return err
+	}
+	mcpCatalog, closeMCP, err := openMCP(ctx, mcpConfiguration, *cwdFlag)
+	if err != nil {
+		return err
+	}
+	defer closeMCP()
 	sessionConfig, err := codeyaml.LoadSession(ctx, codeyaml.SessionConfig{
+		MCP:     mcpCatalog,
+		Tracing: traces, Logger: logger, CompactionLogger: logger,
 		Clients:       clientSet,
 		Sandbox:       executor,
 		WorkingDir:    *cwdFlag,
@@ -257,18 +298,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if err != nil {
 		return err
 	}
-	setup := sessionConfig.Root
 
-	if *verbose {
-		setup.Callbacks.OnEvent = []sdk.EventCallback{func(ctx sdk.EventContext) {
-			e := ctx.Event
-			fmt.Fprintf(stderr, "%s model_call=%d tool=%s call_id=%s duration=%s", e.Kind, e.ModelCall, e.ToolName, e.CallID, e.Duration.Round(time.Millisecond))
-			if e.Err != nil {
-				fmt.Fprintf(stderr, " error=%v", e.Err)
-			}
-			fmt.Fprintln(stderr)
-		}}
-	}
 	session, err := sdk.NewSession(ctx, sessionConfig.Root, sessionConfig.Config)
 	if err != nil {
 		return err

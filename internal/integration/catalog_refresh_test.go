@@ -24,13 +24,13 @@ func TestWrittenCatalogsCanBeRefreshedAndInvoked(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	for _, directory := range []string{".agent/subagent", ".agent/skills/review"} {
+	for _, directory := range []string{".zenloop/agents", ".agents/skills/review"} {
 		if err := os.MkdirAll(filepath.Join(dir, directory), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	config := "model: {id: test}\ncompaction: {enabled: false}\ntools: [write, refresh_catalogs, wait_agent]\n"
-	if err := os.WriteFile(filepath.Join(dir, ".agent/config.yaml"), []byte(testfixture.RootYAML(config)), 0600); err != nil {
+	config := "model: {id: test}\ncompaction: {enabled: false}\ntools: [write, reload, wait_agent]\n"
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(testfixture.RootYAML(config)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	const agentFile = "---\nname: reviewer\ndescription: File reviewer\ntools: []\nskills: []\nsubagents: []\n---\nReturn CHILD-FROM-FILE."
@@ -70,21 +70,22 @@ func TestWrittenCatalogsCanBeRefreshedAndInvoked(t *testing.T) {
 		switch step {
 		case 1:
 			return batch(
-				call("agent-file", "write", map[string]string{"path": ".agent/subagent/reviewer.md", "content": agentFile}),
-				call("skill-file", "write", map[string]string{"path": ".agent/skills/review/SKILL.md", "content": skillFile}),
+				call("agent-file", "write", map[string]string{"path": ".zenloop/agents/reviewer.md", "content": agentFile}),
+				call("skill-file", "write", map[string]string{"path": ".agents/skills/review/SKILL.md", "content": skillFile}),
+				call("config-file", "write", map[string]string{"path": ".zenloop/config.yaml", "content": testfixture.RootYAML(config + "subagents: [reviewer]\n")}),
 			), nil
 		case 2:
-			if r.Messages().At(r.Messages().Len()-1).ToolResults().Len() != 2 {
+			if r.Messages().At(r.Messages().Len()-1).ToolResults().Len() != 3 {
 				return model.Response{}, errors.New("missing actual write results")
 			}
-			return batch(call("refresh", "refresh_catalogs", map[string]any{"subagents": []string{"reviewer"}, "skills": []string{"review"}, "urgency": "urgent"})), nil
+			return batch(call("refresh", "reload", map[string]any{})), nil
 		case 3:
 			for _, want := range []string{`<subagent action="added">reviewer</subagent>`, `<skill action="added">review</skill>`} {
 				if !strings.Contains(reminder, want) {
 					return model.Response{}, fmt.Errorf("missing applied change %s", want)
 				}
 			}
-			if !strings.Contains(r.SystemPrompt(), "File review guidance") || strings.Contains(r.SystemPrompt(), "SKILL-FROM-FILE") {
+			if !strings.Contains(r.SystemPrompt(), "skills://") || strings.Contains(r.SystemPrompt(), "SKILL-FROM-FILE") {
 				return model.Response{}, errors.New("skill was not progressively loaded")
 			}
 			return batch(call("spawn", "spawn_agent", map[string]string{"name": "reviewer", "instruction": "Review"}), call("skill", "load_skill", map[string]string{"name": "review"})), nil

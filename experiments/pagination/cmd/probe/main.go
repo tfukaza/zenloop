@@ -283,7 +283,7 @@ func run() error {
 			if err != nil {
 				return err
 			}
-			m, err = client.BindModel(openai.ModelConfig{Model: "pagination-local"})
+			m, err = client.SelectModel(openai.ModelConfig{Model: "pagination-local"})
 			if err != nil {
 				return err
 			}

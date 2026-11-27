@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ import (
 
 func writeGatewayConfig(t *testing.T, dir, text string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, ".agent"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, rootConfigPath), []byte(testfixture.RootYAML(text)), 0600); err != nil {
@@ -121,7 +122,7 @@ func TestGatewayBindingAndSessionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close(context.Background())
-	op, err := ReloadSession(t.Context(), session, SessionConfig{WorkingDir: dir})
+	op, err := reloadForTest(t.Context(), session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,22 +138,22 @@ func TestGatewayBindingAndSessionPolicy(t *testing.T) {
 	if _, err := session.Wait(waitCtx); err != nil {
 		t.Fatal(err)
 	}
-	refreshed, err := (refreshCatalogsTool{}).loadSubagents(tool.Context{Context: t.Context(), Files: session.Files()}, loaded.Root, []string{"child"}, nil)
+	refreshed, err := reloadSubagentsForTest(tool.Context{Context: t.Context(), Files: session.Files()}, loaded.Root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	generate(refreshed[0].Parameters.Model)
 	t.Setenv("GATEWAY_TEST_KEY", "gateway-B")
 	generate(loaded.Root.Parameters.Model)
-	changed := provider.ConnectionConfig{Gateway: &provider.GatewayConfig{URL: server.URL + "/different", Credential: credential.Config{Source: credential.Environment, Variable: "GATEWAY_TEST_KEY"}}}
-	if _, err := ReloadSession(t.Context(), session, SessionConfig{WorkingDir: dir, Clients: testClientSet(t, changed, "")}); err == nil {
+	writeGatewayConfig(t, dir, strings.Replace(config, server.URL, server.URL+"/different", 1))
+	if _, err := reloadForTest(t.Context(), session); err == nil {
 		t.Fatal("reload changed connection policy")
 	}
 	writeGatewayConfig(t, dir, "model: {client: openai, id: fake, input_context_window_tokens: 10000}\nsubagents: [child]\ntools: []\n")
-	if _, err := ReloadSession(t.Context(), session, SessionConfig{WorkingDir: dir}); err == nil {
+	if _, err := reloadForTest(t.Context(), session); err == nil {
 		t.Fatal("reload disabled proxy")
 	}
-	if _, err := (refreshCatalogsTool{}).loadSubagents(tool.Context{Context: t.Context(), Files: session.Files()}, loaded.Root, []string{"child"}, nil); err == nil {
+	if _, err := reloadSubagentsForTest(tool.Context{Context: t.Context(), Files: session.Files()}, loaded.Root); err == nil {
 		t.Fatal("refresh disabled proxy")
 	}
 	writeGatewayConfig(t, dir, config)
@@ -194,7 +195,7 @@ func TestGatewayRejectsBypassingModelConfiguration(t *testing.T) {
 	if _, err := LoadSession(t.Context(), SessionConfig{WorkingDir: dir, Subagents: []*sdk.Agent{{Name: "custom", Description: "helper", Parameters: agentctx.AgentParameters{Model: connectionTestModel{}}}}}); err == nil {
 		t.Fatal("custom compiled subagent accepted")
 	}
-	direct, err := code.BindModel(t.Context(), code.ModelDefinition{Client: "openai", ID: "compiled"}, testClientSet(t, provider.ConnectionConfig{}, ""))
+	direct, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: "openai", ID: "compiled"}, testClientSet(t, provider.ConnectionConfig{}, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func TestDirectConnectionPolicyAcrossCustomRoots(t *testing.T) {
 			}
 			writeGatewayConfig(t, dir, config("DIRECT_KEY_A"))
 			compiledPolicy := provider.ConnectionConfig{Credential: credential.Config{Source: credential.Environment, Variable: "COMPILED_KEY_B"}}
-			compiledModel, err := code.BindModel(t.Context(), code.ModelDefinition{Client: "openai", ID: "compiled"}, testClientSet(t, compiledPolicy, ""))
+			compiledModel, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: "openai", ID: "compiled"}, testClientSet(t, compiledPolicy, ""))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -254,27 +255,18 @@ func TestDirectConnectionPolicyAcrossCustomRoots(t *testing.T) {
 			defer session.Close(context.Background())
 			writeGatewayConfig(t, dir, config("DIRECT_KEY_B"))
 			cfg.Model = connectionTestModel{}
-			if _, err := ReloadSession(t.Context(), session, cfg); err == nil {
+			if _, err := reloadForTest(t.Context(), session); err == nil {
 				t.Fatal("custom root bypassed frozen connection policy")
 			}
-			if _, err := (refreshCatalogsTool{}).loadSubagents(tool.Context{Context: t.Context(), Files: session.Files()}, loaded.Root, []string{"child"}, nil); err == nil {
+			if _, err := reloadSubagentsForTest(tool.Context{Context: t.Context(), Files: session.Files()}, loaded.Root); err == nil {
 				t.Fatal("custom root refresh changed child policy")
 			}
 			writeGatewayConfig(t, dir, config("DIRECT_KEY_A"))
-			op, err := ReloadSession(t.Context(), session, cfg)
+			op, err := reloadForTest(t.Context(), session)
 			if err != nil {
 				t.Fatalf("unchanged connection with application-owned child: %v", err)
 			}
-			waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			task, err := op.Wait(waitCtx)
-			if err == nil && task == nil {
-				err = session.Start("Continue with the updated configuration.")
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := session.Wait(waitCtx); err != nil {
+			if _, err := op.Wait(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			retained := session.Definition().Subagents

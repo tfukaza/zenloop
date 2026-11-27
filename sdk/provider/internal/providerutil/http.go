@@ -136,6 +136,13 @@ func (h *HTTP) apiError(resp *http.Response, body []byte) error {
 			e.Code = fmt.Sprint(*code)
 		}
 	}
+	if e.Message == "" && h.Provider == "typesafe" {
+		detail := DecodeObject(body)["detail"]
+		e.Message = String(detail)
+		if e.Message == "" && len(detail) > 0 && !bytes.Equal(detail, []byte("null")) {
+			e.Message = string(detail)
+		}
+	}
 	if e.Message == "" {
 		e.Message = http.StatusText(resp.StatusCode)
 	}

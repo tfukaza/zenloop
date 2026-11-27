@@ -61,7 +61,7 @@ ZENLOOP_LIVE_TESTS=1 python3 scripts/repository_demo.py \
 The runner first inspects credential metadata. `present` does not prove read
 access or provider authentication; only a successful live request establishes
 those. It then invokes `zlc --json --verbose` with the prompt on stdin.
-The generated `.agent/config.yaml` selects only `read`, `glob`, and `search`, with
+The generated `.zenloop/config.yaml` selects only `read`, `glob`, and `search`, with
 empty skill/subagent lists and compaction disabled for this small task. Budgets:
 at most six model calls, 1,200 output tokens per response, 45 seconds per model
 request, and a 180-second overall runner timeout. These are demo budgets, not SDK

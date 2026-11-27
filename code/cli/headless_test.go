@@ -66,8 +66,43 @@ func TestHeadlessPromptSources(t *testing.T) {
 			} else if out.String() != "done\n" {
 				t.Fatalf("stdout=%q", out.String())
 			}
-			if diagnostics.Len() != 0 {
-				t.Fatalf("stderr=%s", diagnostics.String())
+			for _, sensitive := range []string{strings.TrimSpace(tc.want), "You are Zenloop", `"done"`} {
+				if strings.Contains(diagnostics.String(), sensitive) {
+					t.Errorf("default diagnostics leaked content %q", sensitive)
+				}
+			}
+			completed := map[string]int{}
+			decoder := json.NewDecoder(&diagnostics)
+			for {
+				var record struct {
+					Kind string `json:"kind"`
+					Data struct {
+						Operation struct {
+							Kind string `json:"kind"`
+						} `json:"operation"`
+						Context struct {
+							TraceID string `json:"trace_id"`
+							SpanID  string `json:"span_id"`
+						} `json:"context"`
+						Result struct {
+							Outcome string `json:"outcome"`
+						} `json:"result"`
+					} `json:"data"`
+				}
+				if err := decoder.Decode(&record); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatalf("invalid JSON diagnostic: %v", err)
+				}
+				if record.Kind == "span.completed" {
+					completed[record.Data.Operation.Kind]++
+					if record.Data.Context.TraceID == "" || record.Data.Context.SpanID == "" || record.Data.Result.Outcome != "success" {
+						t.Errorf("incomplete successful span diagnostic: %+v", record)
+					}
+				}
+			}
+			if completed["task"] != 1 || completed["model"] != 1 {
+				t.Fatalf("completed diagnostic spans=%v", completed)
 			}
 		})
 	}

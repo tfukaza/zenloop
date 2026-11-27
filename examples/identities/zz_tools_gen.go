@@ -14,7 +14,11 @@ func (t exampleTool1) Definition() tool.Definition {
 	d := tool.Definition{Name: "inspect", Description: "Report this invocation's identity.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{}, "required": []any{}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "type": "object"}}
 	return d
 }
-func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	data, err := t.executeObject(ctx, raw)
+	return tool.Result{Data: data}, err
+}
+func (t exampleTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var input struct{}
 	if err := tool.DecodeArguments(raw, &input); err != nil {
 		return nil, err

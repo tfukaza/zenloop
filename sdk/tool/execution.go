@@ -64,6 +64,11 @@ func (r *Registry) PrepareCall(call model.ToolCall) (PreparedCall, error) {
 		return PreparedCall{}, err
 	}
 	t, _ := r.Lookup(call.Name())
+	if resolver, ok := Implementation(t).(interface {
+		PrepareInvocation(json.RawMessage) (PreparedCall, error)
+	}); ok {
+		return resolver.PrepareInvocation(json.RawMessage(call.Arguments().String()))
+	}
 	args, bg, err := PrepareArguments(t, json.RawMessage(call.Arguments().String()))
 	if err != nil {
 		return PreparedCall{}, err
@@ -93,6 +98,11 @@ func WithExecution(t Tool, options ExecutionOptions) (Tool, error) {
 	}
 	if options.Mode < ForegroundOnly || options.Mode > ModelChoice || options.Lifetime < work.SessionLifetime || options.Lifetime > work.TaskLifetime || options.Timeout < 0 {
 		return nil, fmt.Errorf("invalid execution options")
+	}
+	if custom, ok := Implementation(t).(interface {
+		WithExecution(ExecutionOptions) (Tool, error)
+	}); ok {
+		return custom.WithExecution(options)
 	}
 	required := requiresForeground(t)
 	if wrapped, ok := t.(interface{ ExecutionBase() Tool }); ok {
@@ -135,7 +145,7 @@ func WithExecution(t Tool, options ExecutionOptions) (Tool, error) {
 func (t executionTool) Definition() Definition {
 	return cloneDefinition(t.spec)
 }
-func (t executionTool) Execute(ctx Context, args json.RawMessage) (json.RawMessage, error) {
+func (t executionTool) Execute(ctx Context, args json.RawMessage) (Result, error) {
 	return t.inner.Execute(ctx, args)
 }
 func (t executionTool) RequiresForeground() bool             { return t.foreground || requiresForeground(t.inner) }
@@ -185,7 +195,7 @@ type executionBaseTool struct {
 func (t executionBaseTool) Definition() Definition {
 	return cloneDefinition(t.spec)
 }
-func (t executionBaseTool) Execute(ctx Context, args json.RawMessage) (json.RawMessage, error) {
+func (t executionBaseTool) Execute(ctx Context, args json.RawMessage) (Result, error) {
 	return t.inner.Execute(ctx, args)
 }
 func (t executionBaseTool) RequiresForeground() bool {

@@ -120,3 +120,5 @@ environment interference using requests, events, process output, and race report
 Add tests for meaningful gaps, not implementation details or documentation wording.
 Stop after relevant checks pass unless new changes or unresolved concerns warrant
 more validation. Report pre-existing failures and platform limitations separately.
+
+For key agent-facing design choices, use [design-agentic-tests](../design-agentic-tests/SKILL.md) to define controlled success, cost, token, and latency evidence. Routine refactors do not require live experiments.

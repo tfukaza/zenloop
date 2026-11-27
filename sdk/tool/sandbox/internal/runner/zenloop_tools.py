@@ -3,16 +3,17 @@ import json
 import os
 import socket
 
-_LIMIT = 8 * 1024 * 1024
+_LIMIT = int(os.environ.get("ZENLOOP_FRAME_LIMIT", 8 * 1024 * 1024))
 
 class ToolError(Exception):
     """A tool failed; data contains optional structured partial output."""
-    def __init__(self, message, data=None):
+    def __init__(self, message, data=None, content=None):
         super().__init__(message)
         self.data = data
+        self.content = content
 
 class _Tools:
-    def _request(self, value):
+    def _request(self, value, full=False):
         request = json.dumps(value, ensure_ascii=False).encode() + b"\n"
         if len(request) > _LIMIT:
             raise ToolError("tool request is too large")
@@ -25,11 +26,21 @@ class _Tools:
             raise ToolError("invalid tool response")
         result = json.loads(response)
         if result.get("error"):
-            raise ToolError(result["error"]["message"], result.get("data"))
-        return result.get("data")
+            raise ToolError(result["error"]["message"], result.get("data"), result.get("content"))
+        return {"data": result.get("data"), "content": result.get("content")} if full else result.get("data")
+
+    def emit_image(self, part):
+        """Explicitly forward an image content part to the model."""
+        return self._request({"type": "emit_image", "content": [part]})
 
     def list(self):
         return self._request({"type": "list"})
+
+    def describe(self, name):
+        return self._request({"type": "describe", "name": name})
+
+    def call_result(self, name, arguments):
+        return self._request({"type": "call", "name": name, "arguments": arguments}, full=True)
 
     def call(self, name, arguments):
         return self._request({"type": "call", "name": name, "arguments": arguments})

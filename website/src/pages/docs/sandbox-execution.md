@@ -277,10 +277,10 @@ Every tool definition requires object-valued `Parameters` and `OutputSchema` JSO
 schemas. Agents see both in their capability roster; scripts see them in
 `tools.list()`. Registry schemas and results are independently owned snapshots.
 
-Define tools as structs with metadata constants with typed `Run` methods and register them directly. Generated adapters derive schemas and handle JSON encoding. JSON tags control names and omission; `description` tags explain fields. Explicit schema files and runtime hooks are optional. See [tool authoring and generation](/docs/sdk/tool-generation/). Nullable collections retain encoding/json's nil behavior; nil root results are invalid on success.
+Define tools as structs with metadata constants with typed `Run` methods and register them directly. Generated adapters derive schemas and handle JSON encoding. JSON tags control names and omission; `description` tags explain fields. Explicit Go schema overrides and runtime hooks are optional. See [tool authoring and generation](/docs/sdk/tool-generation/). Nullable collections retain encoding/json's nil behavior; nil root results are invalid on success.
 
-The low-level `Execute` signature is `(json.RawMessage, error)`. Results must be
-single JSON objects conforming to the declared schema. `tool.Text("hello")`
+The low-level `Execute` signature is `(tool.Result, error)`. The `Data` field must contain
+a single JSON object conforming to the declared schema. `tool.Text("hello")`
 encodes `{"text":"hello"}`; `tool.TextSchema()` declares that convention. Prefer
 named fields for results scripts will inspect. Output validation failures discard
 invalid data and become tool errors. Panic values and stack traces are not returned.
@@ -299,8 +299,11 @@ A failure can preserve valid partial data:
 
 Python receives `data` directly, and raises `ToolError` with `.data` on failure.
 A background admission receipt carries `work` metadata with null data; the eventual
-tool output follows its output schema. `ToolRun.Wait` returns owned JSON bytes and
-the original Go error. This replaces the previous string-returning tool API.
+tool output follows its output schema. `ToolRun.Wait` returns an owned `tool.Result` and the original Go error. Its
+`Data` is object JSON; optional ordered `Content` controls model-visible text.
+Nil content retains JSON-envelope rendering; explicit empty content suppresses it.
+Python `tools.call` returns business data. `tools.call_result` returns both `data`
+and `content`; `tools.describe(name)` inspects one permitted definition.
 
 ## Validation
 

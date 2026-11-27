@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -126,6 +127,7 @@ type ToolResultInput struct {
 	ProviderID string
 	Name       string
 	Data       json.RawMessage
+	Content    []ContentPart
 	Error      *ToolError
 	Work       *work.Info
 }
@@ -135,6 +137,8 @@ type ToolResult struct {
 	callID, providerID, name string
 	data                     JSON
 	dataLen                  int
+	content                  *frozenContent
+	hasContent               bool
 	envelope                 PreparedText
 	failure                  ToolError
 	failed                   bool
@@ -145,6 +149,10 @@ type ToolResult struct {
 // NewToolResult freezes result bytes and execution metadata.
 func NewToolResult(in ToolResultInput) ToolResult {
 	r := ToolResult{callID: in.CallID, providerID: in.ProviderID, name: in.Name, data: NewJSON(in.Data), dataLen: len(in.Data)}
+	if in.Content != nil {
+		r.content = &frozenContent{parts: slices.Clone(in.Content)}
+		r.hasContent = true
+	}
 	if in.Error != nil {
 		r.failure = *in.Error
 		r.failed = true
@@ -154,7 +162,7 @@ func NewToolResult(in ToolResultInput) ToolResult {
 		r.hasWork = true
 	}
 	encoded, err := json.Marshal(in.Data)
-	if err == nil && in.Data != nil && utf8.Valid(in.Data) && bytes.Equal(encoded, in.Data) {
+	if !r.hasContent && err == nil && in.Data != nil && utf8.Valid(in.Data) && bytes.Equal(encoded, in.Data) {
 		r.envelope = NewPreparedText(r.encodeEnvelope())
 		r.data = JSON{}
 	}
@@ -187,13 +195,21 @@ func (r ToolResult) Data() JSON {
 
 // Equal compares result values, including transport correlation and execution metadata.
 func (r ToolResult) Equal(other ToolResult) bool {
-	if r.callID != other.callID || r.providerID != other.providerID || r.name != other.name || r.failure != other.failure || r.failed != other.failed || r.work != other.work || r.hasWork != other.hasWork {
+	if r.callID != other.callID || r.providerID != other.providerID || r.name != other.name || r.failure != other.failure || r.failed != other.failed || r.work != other.work || r.hasWork != other.hasWork || !slices.Equal(r.Content(), other.Content()) || r.hasContent != other.hasContent {
 		return false
 	}
 	if !r.envelope.Empty() && !other.envelope.Empty() {
 		return r.envelope.Equal(other.envelope)
 	}
 	return r.Data().Equal(other.Data())
+}
+
+// Content returns independently owned ordered parts; nil means JSON rendering.
+func (r ToolResult) Content() []ContentPart {
+	if !r.hasContent {
+		return nil
+	}
+	return slices.Clone(r.contentParts())
 }
 
 // Error returns immutable error.
@@ -210,7 +226,7 @@ func (r ToolResult) HasWork() bool { return r.hasWork }
 
 // Input returns an independently editable construction value.
 func (r ToolResult) Input() ToolResultInput {
-	in := ToolResultInput{CallID: r.callID, ProviderID: r.providerID, Name: r.name, Data: r.Data().input()}
+	in := ToolResultInput{CallID: r.callID, ProviderID: r.providerID, Name: r.name, Data: r.Data().input(), Content: r.Content()}
 	if r.failed {
 		v := r.failure
 		in.Error = &v
@@ -226,16 +242,20 @@ func (r ToolResult) Input() ToolResultInput {
 func (r ToolResult) MarshalJSON() ([]byte, error) {
 	failure, background := r.metadata()
 	return json.Marshal(struct {
-		CallID string     `json:"call_id"`
-		Name   string     `json:"name"`
-		Data   JSON       `json:"data"`
-		Error  *ToolError `json:"error"`
-		Work   *work.Info `json:"work,omitempty"`
-	}{r.callID, r.name, r.Data(), failure, background})
+		CallID  string         `json:"call_id"`
+		Name    string         `json:"name"`
+		Data    JSON           `json:"data"`
+		Content *[]ContentPart `json:"content,omitempty"`
+		Error   *ToolError     `json:"error"`
+		Work    *work.Info     `json:"work,omitempty"`
+	}{r.callID, r.name, r.Data(), r.contentPointer(), failure, background})
 }
 
 // Envelope returns provider-visible data and status. Prepared results decode on demand.
 func (r ToolResult) Envelope() string {
+	if r.hasContent {
+		return r.projectContent()
+	}
 	if !r.envelope.Empty() {
 		return r.envelope.String()
 	}
@@ -245,6 +265,9 @@ func (r ToolResult) Envelope() string {
 // PreparedEnvelope returns reusable JSON-string storage for the provider envelope.
 // Noncanonical or invalid input retains exact raw data and is encoded on demand.
 func (r ToolResult) PreparedEnvelope() PreparedText {
+	if r.hasContent {
+		return NewPreparedText(r.projectContent())
+	}
 	if !r.envelope.Empty() {
 		return r.envelope
 	}
@@ -301,16 +324,17 @@ func (c *ToolCall) UnmarshalJSON(raw []byte) error {
 // UnmarshalJSON replaces this result with a newly frozen construction value.
 func (r *ToolResult) UnmarshalJSON(raw []byte) error {
 	var in struct {
-		CallID string          `json:"call_id"`
-		Name   string          `json:"name"`
-		Data   json.RawMessage `json:"data"`
-		Error  *ToolError      `json:"error"`
-		Work   *work.Info      `json:"work"`
+		CallID  string          `json:"call_id"`
+		Name    string          `json:"name"`
+		Data    json.RawMessage `json:"data"`
+		Content []ContentPart   `json:"content"`
+		Error   *ToolError      `json:"error"`
+		Work    *work.Info      `json:"work"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return err
 	}
-	*r = NewToolResult(ToolResultInput{CallID: in.CallID, Name: in.Name, Data: in.Data, Error: in.Error, Work: in.Work})
+	*r = NewToolResult(ToolResultInput{CallID: in.CallID, Name: in.Name, Data: in.Data, Content: in.Content, Error: in.Error, Work: in.Work})
 	return nil
 }
 
@@ -359,4 +383,41 @@ func (d *ToolDefinition) UnmarshalJSON(raw []byte) error {
 	}
 	*d = frozen
 	return nil
+}
+
+func (r ToolResult) contentPointer() *[]ContentPart {
+	if !r.hasContent {
+		return nil
+	}
+	v := r.Content()
+	return &v
+}
+func (r ToolResult) projectContent() string {
+	var out strings.Builder
+	for i, p := range r.Content() {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(ContentText([]ContentPart{p}))
+	}
+	if r.failed || r.hasWork {
+		failure, background := r.metadata()
+		b, _ := json.Marshal(struct {
+			CallID string     `json:"call_id"`
+			Error  *ToolError `json:"error,omitempty"`
+			Work   *work.Info `json:"work,omitempty"`
+		}{r.callID, failure, background})
+		out.WriteByte('\n')
+		out.Write(b)
+	}
+	return out.String()
+}
+
+type frozenContent struct{ parts []ContentPart }
+
+func (r ToolResult) contentParts() []ContentPart {
+	if r.content == nil {
+		return nil
+	}
+	return r.content.parts
 }

@@ -22,7 +22,7 @@ func (Reverse) Definition() tool.Definition { return tool.Definition{} }
 	assertFilesEqual(t, before, goFiles(t, dir))
 }
 
-func TestAnnotatedLocalDependencyBootstrapsWithoutOutput(t *testing.T) {
+func TestLocalToolDependencyBootstrapsWithoutOutput(t *testing.T) {
 	dependency := strings.Replace(secondToolFixture, "package fixture", "package dependency", 1)
 	dir := fixture(t, map[string]string{
 		"dependency/tool.go": dependency,
@@ -34,7 +34,7 @@ import (
 func Tools() []tool.Tool { return []tool.Tool{dependency.Reverse{}} }
 `,
 	})
-	// Only select the consumer: its annotated local dependency must be discovered too.
+	// Only select the consumer: its local tool dependency must be discovered too.
 	requireGenerate(t, dir, "./consumer")
 	testFixture(t, dir)
 	requireGenerate(t, dir, "-check", "./consumer")
@@ -125,17 +125,6 @@ func (ExternalOnly) Run(ctx tool.Context,input struct{})(struct{},error){return 
 	requireGenerate(t, dir, "-check", "./...")
 }
 
-func TestSchemaSidecarRejectsTrailingJSON(t *testing.T) {
-	source := strings.Replace(rawToolFixture, "type Raw struct", "// zenloop:input-schema input.json\n// zenloop:output-schema output.json\ntype Raw struct", 1)
-	object := `{"type":"object"}`
-	dir := fixture(t, map[string]string{"tool.go": source, "input.json": object + ` {"type":"object"}`, "output.json": object})
-	before := goFiles(t, dir)
-	if output, err := runToolgen(t, dir, "./..."); err == nil {
-		t.Fatalf("trailing sidecar JSON accepted: %s", output)
-	}
-	assertFilesEqual(t, before, goFiles(t, dir))
-}
-
 func TestConstraintsCannotContradictGoWireTypes(t *testing.T) {
 	for name, field := range map[string]string{
 		"string numeric constraint": `string ` + "`schema:\"minimum=1\"`",
@@ -213,7 +202,7 @@ func TestConstraintOrder(t *testing.T) {
    call:=model.NewToolCall(model.ToolCallInput{Name:name,Arguments:json.RawMessage("{\"value\":"+value.raw+"}")})
    data,err:=registry.Invoke(tool.Context{Context:t.Context()},call)
    if value.valid&&err!=nil{t.Fatalf("%s rejected %s: %v",name,value.raw,err)}
-   if !value.valid&&err==nil{t.Fatalf("%s accepted invalid %s: %s",name,value.raw,data)}
+   if !value.valid&&err==nil{t.Fatalf("%v accepted invalid %v: %v",name,value.raw,data)}
   }
  }
 }

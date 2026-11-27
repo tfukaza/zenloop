@@ -371,7 +371,6 @@ func TestTurnConfigurationPinsCallbacksAndCounting(t *testing.T) {
 				}
 				return err
 			}},
-			OnEvent: []sdk.EventCallback{func(c sdk.EventContext) { check(c.Agent) }},
 		}
 	}
 	for name, client := range clients {
@@ -417,7 +416,7 @@ func TestTurnConfigurationPinsCallbacksAndCounting(t *testing.T) {
 	var selected model.Model = next
 	nextCallbacks := callbacks("next")
 	nextTools := []tool.Tool{tooltest.Fixture{Spec: spec("next")}}
-	queued, err := session.Update(ctx, sdk.AgentUpdate{Name: &name, Parameters: sdk.AgentParametersUpdate{Model: &selected, SystemPrompt: &name}, Tools: &nextTools, Callbacks: sdk.AgentCallbacksUpdate{Configure: &nextCallbacks.Configure, PrepareContext: &nextCallbacks.PrepareContext, SystemPrompt: &nextCallbacks.SystemPrompt, SystemMetadata: &nextCallbacks.SystemMetadata, BeforeModel: &nextCallbacks.BeforeModel, OnEvent: &nextCallbacks.OnEvent}})
+	queued, err := session.Update(ctx, sdk.AgentUpdate{Name: &name, Parameters: sdk.AgentParametersUpdate{Model: &selected, SystemPrompt: &name}, Tools: &nextTools, Callbacks: sdk.AgentCallbacksUpdate{Configure: &nextCallbacks.Configure, PrepareContext: &nextCallbacks.PrepareContext, SystemPrompt: &nextCallbacks.SystemPrompt, SystemMetadata: &nextCallbacks.SystemMetadata, BeforeModel: &nextCallbacks.BeforeModel}})
 	if err != nil {
 		t.Fatal(err)
 	}

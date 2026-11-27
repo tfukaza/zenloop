@@ -42,10 +42,10 @@ func TestProjectCredentialsBindRootAndChild(t *testing.T) {
 	}))
 	defer server.Close()
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".agent/subagent"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".zenloop/agents"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".agent/subagent/child.md"), []byte("---\nname: child\ndescription: helper\nsubagents: []\n---\nHelp."), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/agents/child.md"), []byte("---\nname: child\ndescription: helper\nsubagents: []\n---\nHelp."), 0600); err != nil {
 		t.Fatal(err)
 	}
 	writeConfig := func(variable string) {
@@ -81,7 +81,7 @@ func TestProjectCredentialsBindRootAndChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	refreshed, err := (refreshCatalogsTool{}).loadSubagents(tool.Context{Context: t.Context(), Files: files}, loaded.Root, []string{"child"}, nil)
+	refreshed, err := reloadSubagentsForTest(tool.Context{Context: t.Context(), Files: files}, loaded.Root)
 	if err == nil {
 		t.Fatal("refresh changed retained connection")
 	}
@@ -147,7 +147,7 @@ func TestStandaloneCompactionUsesProjectCredentials(t *testing.T) {
 			t.Setenv("PROJECT_SUMMARY_KEY", "summary-key")
 			t.Setenv("PROJECT_SUMMARY_HOST_KEY", "host-summary")
 			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, ".agent"), 0700); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			text := "defaults:\n  compaction:\n    model: {client: openai, id: summary}\n    input_window_tokens: 8000\n    summary_input_window_tokens: 10000\nsession:\n  clients: {openai: {provider: openai, connection: {credential: {source: env, variable: PROJECT_SUMMARY_KEY}}}}\n"

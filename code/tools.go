@@ -15,11 +15,12 @@ type builtinTool struct {
 }
 
 var builtinTools = map[string]builtinTool{
-	"read":   {build: func(Bindings) (tool.Tool, error) { return builtin.ReadFile{}, nil }},
-	"write":  {build: func(Bindings) (tool.Tool, error) { return builtin.WriteFile{}, nil }},
-	"edit":   {build: func(Bindings) (tool.Tool, error) { return builtin.EditFile{}, nil }},
-	"search": {build: func(Bindings) (tool.Tool, error) { return builtin.Search{}, nil }},
-	"glob":   {build: func(Bindings) (tool.Tool, error) { return builtin.Glob{}, nil }},
+	"view_image": {build: func(Bindings) (tool.Tool, error) { return builtin.ViewImage{}, nil }},
+	"read":       {build: func(Bindings) (tool.Tool, error) { return builtin.ReadFile{}, nil }},
+	"write":      {build: func(Bindings) (tool.Tool, error) { return builtin.WriteFile{}, nil }},
+	"edit":       {build: func(Bindings) (tool.Tool, error) { return builtin.EditFile{}, nil }},
+	"search":     {build: func(Bindings) (tool.Tool, error) { return builtin.Search{}, nil }},
+	"glob":       {build: func(Bindings) (tool.Tool, error) { return builtin.Glob{}, nil }},
 	"bash": {build: func(cfg Bindings) (tool.Tool, error) {
 		if cfg.Sandbox != nil {
 			return cfg.Sandbox.ShellTool(), nil
@@ -60,3 +61,6 @@ func BuildTool(name string, cfg Bindings) (tool.Tool, error) {
 	}
 	return entry.build(cfg)
 }
+
+// defaultViewImage marks the harness-owned default selection across parameter updates.
+type defaultViewImage struct{ builtin.ViewImage }

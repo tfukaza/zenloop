@@ -14,8 +14,8 @@ func (t Fixture) Definition() tool.Definition {
 	t.ConfigureDefinition(&d)
 	return d
 }
-func (t Fixture) Execute(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t Fixture) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }

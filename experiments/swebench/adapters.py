@@ -32,7 +32,7 @@ def configure(home, workspace, harness, endpoint=None):
         model = {'provider': 'anthropic', 'id': MODEL, 'max_output_tokens': MAX_OUTPUT_TOKENS}
         if endpoint:
             model['base_url'] = endpoint
-        _write(workspace / '.agent/config.yaml', {
+        _write(workspace / '.zenloop/config.yaml', {
             'session': {'credentials': {'anthropic': {'source': 'env', 'variable': 'ANTHROPIC_API_KEY'}}},
             'defaults': {
                 'model': model, 'tools': ['read', 'write', 'edit', 'bash', 'search', 'glob'],

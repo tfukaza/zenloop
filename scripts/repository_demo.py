@@ -35,7 +35,7 @@ def prepare(output, model, *, source="keychain", base_url=None):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     workspace = output / "workspace"
     shutil.copytree(FIXTURE, workspace)
-    (workspace / ".agent").mkdir()
+    (workspace / ".zenloop").mkdir()
     credentials = {"source": source}
     if source == "env":
         credentials["variable"] = "ZENLOOP_DEMO_TEST_KEY"
@@ -51,7 +51,7 @@ def prepare(output, model, *, source="keychain", base_url=None):
         config["clients"]["anthropic"]["base_url"] = base_url
     # JSON is a YAML subset: this avoids a Python YAML dependency.
     clients = config.pop("clients")
-    write_json(workspace / ".agent/config.yaml", {"session": {"clients": clients}, "defaults": config})
+    write_json(workspace / ".zenloop/config.yaml", {"session": {"clients": clients}, "defaults": config})
     (output / "prompt.txt").write_text(PROMPT, encoding="utf-8")
     return workspace
 
@@ -66,7 +66,7 @@ def snapshot(directory):
     for path in directory.rglob("*"):
         if path.is_symlink():
             raise ValueError("unexpected symlink in repository")
-        if path.is_file() and path.relative_to(directory).as_posix() != ".agent/config.yaml":
+        if path.is_file() and path.relative_to(directory).as_posix() != ".zenloop/config.yaml":
             files[path.relative_to(directory).as_posix()] = path.read_bytes()
     return files
 

@@ -35,7 +35,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if start.Type != "start" || (start.Mode != "python" && start.Mode != "shell") || len(start.Source) > wire.MaxPayload {
+	if start.Protocol != 3 || start.MaxPayloadBytes < 1 || start.MaxPayloadBytes > (1<<31)-1-(64<<10) || start.Type != "start" || (start.Mode != "python" && start.Mode != "shell") || len(start.Source) > wire.MaxPayload {
 		return fmt.Errorf("invalid execution request")
 	}
 	if start.Catalog == nil {
@@ -56,7 +56,10 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 		return err
 	}
 	defer listener.Close()
-	writer := &wire.Writer{W: output}
+	frameLimit := wire.FrameLimit(start.MaxPayloadBytes)
+	writer := &wire.Writer{W: output, Limit: frameLimit}
+	var emitted []model.ContentPart
+	emittedBytes := 0
 	var mu sync.Mutex
 	var sendMu sync.Mutex
 	pending := map[uint64]chan wire.Frame{}
@@ -67,7 +70,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 		defer close(transportDone)
 		defer cancel()
 		for {
-			f, err := wire.Read(input)
+			f, err := wire.ReadLimit(input, frameLimit)
 			if err != nil {
 				return
 			}
@@ -107,20 +110,58 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 				defer conn.Close()
 				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 				defer stop()
-				reader := bufio.NewReader(io.LimitReader(conn, wire.MaxFrame+1))
+				reader := bufio.NewReader(io.LimitReader(conn, int64(frameLimit)+1))
 				b, err := reader.ReadBytes('\n')
-				if err != nil || len(b) > wire.MaxFrame {
+				if err != nil || len(b) > frameLimit {
 					return
 				}
 				var request wire.Frame
 				if json.Unmarshal(b, &request) != nil {
+					_ = json.NewEncoder(conn).Encode(map[string]any{"error": map[string]string{"message": "invalid tool request content"}})
+					return
+				}
+				if request.Type == "emit_image" {
+					var failure string
+					if len(request.Content) != 1 || request.Content[0].Image.Empty() {
+						failure = "emit_image requires one image part"
+					} else {
+						mu.Lock()
+						encodedPart, _ := json.Marshal(request.Content[0])
+						if emittedBytes+len(encodedPart)+1 > start.MaxPayloadBytes {
+							failure = "emitted images exceed sandbox payload limit"
+						} else {
+							emitted = append(emitted, request.Content[0])
+							emittedBytes += len(encodedPart) + 1
+						}
+						mu.Unlock()
+					}
+					if failure != "" {
+						_ = json.NewEncoder(conn).Encode(map[string]any{"error": map[string]string{"message": failure}})
+					} else {
+						_ = json.NewEncoder(conn).Encode(map[string]any{"data": map[string]any{}})
+					}
 					return
 				}
 				if request.Type == "list" {
 					_ = json.NewEncoder(conn).Encode(map[string]any{"data": start.Catalog, "error": nil})
 					return
 				}
-				if request.Type != "call" || len(request.Arguments) > wire.MaxPayload {
+				if request.Type == "describe" {
+					var found any
+					for _, d := range start.Catalog {
+						if d.Name() == request.Name {
+							found = d
+							break
+						}
+					}
+					if found == nil {
+						_ = json.NewEncoder(conn).Encode(map[string]any{"error": map[string]string{"message": "tool is unavailable"}})
+					} else {
+						_ = json.NewEncoder(conn).Encode(map[string]any{"data": found})
+					}
+					return
+				}
+				if request.Type != "call" || len(request.Arguments) > start.MaxPayloadBytes {
 					return
 				}
 				ch := make(chan wire.Frame, 1)
@@ -151,7 +192,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 	} else {
 		command = exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-c", start.Source)
 	}
-	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8", "PYTHONPATH=" + dir, "PYTHONDONTWRITEBYTECODE=1", "ZENLOOP_TOOL_SOCKET=" + filepath.Join(dir, "tools.sock")}
+	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8", "PYTHONPATH=" + dir, "PYTHONDONTWRITEBYTECODE=1", "ZENLOOP_FRAME_LIMIT=" + fmt.Sprint(frameLimit), "ZENLOOP_TOOL_SOCKET=" + filepath.Join(dir, "tools.sock")}
 	stdout, stderr := &capture{}, &capture{}
 	command.Stdout = stdout
 	command.Stderr = stderr
@@ -172,7 +213,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 	_ = listener.Close()
 	<-acceptDone
 	workers.Wait()
-	err = writer.Write(wire.Frame{Type: "exit", Output: &out, Error: publicError})
+	err = writer.Write(wire.Frame{Type: "exit", Output: &out, Error: publicError, Content: emitted})
 	_ = input.Close()
 	<-transportDone
 	return err

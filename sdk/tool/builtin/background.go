@@ -18,8 +18,6 @@ const (
 	WaitToolDescription = "Wait for a background tool. Its output is delivered automatically in a background-result message. Canceling the wait does not cancel the tool."
 )
 
-// zenloop:input-schema schemas/wait_tool.input.json
-// zenloop:output-schema schemas/wait_tool.output.json
 type WaitTool struct{}
 
 func (WaitTool) Run(ctx tool.Context, args json.RawMessage) (json.RawMessage, error) {
@@ -31,8 +29,6 @@ const (
 	WaitAgentDescription = "Wait for a directly spawned agent task. Its result is delivered automatically. Canceling the wait does not cancel the agent."
 )
 
-// zenloop:input-schema schemas/wait_agent.input.json
-// zenloop:output-schema schemas/wait_agent.output.json
 type WaitAgent struct{}
 
 func (WaitAgent) Run(ctx tool.Context, args json.RawMessage) (json.RawMessage, error) {
@@ -44,8 +40,6 @@ const (
 	ListBackgroundDescription = "List directly invoked background tools and agent tasks with their retained statuses."
 )
 
-// zenloop:input-schema schemas/list_background.input.json
-// zenloop:output-schema schemas/list_background.output.json
 type ListBackground struct{}
 
 type ListBackgroundInput struct{}
@@ -63,8 +57,6 @@ const (
 	CancelBackgroundDescription = "Request cancellation of directly invoked background work by ID."
 )
 
-// zenloop:input-schema schemas/cancel_background.input.json
-// zenloop:output-schema schemas/cancel_background.output.json
 type CancelBackground struct{}
 
 type CancelBackgroundInput struct {

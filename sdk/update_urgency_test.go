@@ -113,7 +113,7 @@ func TestCatalogRemindersDescribeAppliedUpdatesAndExpire(t *testing.T) {
 					return model.Response{}, fmt.Errorf("missing application-time diff %s: %s", want, notices)
 				}
 			}
-			if !strings.Contains(r.SystemPrompt(), "Final &lt;description&gt;") {
+			if !strings.Contains(r.SystemPrompt(), "skills://") {
 				return model.Response{}, errors.New("catalog and reminder disagree")
 			}
 		} else if notices != "" {

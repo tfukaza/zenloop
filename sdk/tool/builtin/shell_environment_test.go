@@ -16,7 +16,7 @@ func TestShellInheritsProcessEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out builtin.ShellOutput
-	if err := json.Unmarshal(result, &out); err != nil {
+	if err := json.Unmarshal(result.Data, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.Stdout != "visible-marker|fixture-key" {

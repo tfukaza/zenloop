@@ -221,7 +221,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_live_workspace_explicitly_selects_keychain_and_read_tools(self):
         workspace = demo.prepare(self.output, "chosen-model")
-        config = json.loads((workspace / ".agent/config.yaml").read_text())
+        config = json.loads((workspace / ".zenloop/config.yaml").read_text())
         self.assertEqual(config["session"]["clients"]["anthropic"]["connection"]["credential"], {"source": "keychain"})
         self.assertEqual(config["defaults"]["model"]["id"], "chosen-model")
         self.assertEqual(set(config["defaults"]["tools"]), {"read", "glob", "search"})

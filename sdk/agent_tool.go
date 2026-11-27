@@ -19,17 +19,19 @@ func findAgentTool(t tool.Tool) (AgentTool, bool) {
 
 func (a *Session) bindAgentTools(recipe *Agent) (bool, error) {
 	changed := false
-	for i, original := range recipe.Tools {
-		binder, ok := findAgentTool(original)
-		if !ok {
-			continue
+	for _, list := range []*[]tool.Tool{&recipe.Tools, &recipe.DeferredTools} {
+		for i, original := range *list {
+			binder, ok := findAgentTool(original)
+			if !ok {
+				continue
+			}
+			bound, err := tool.Rebind(original, binder.BindAgent(a))
+			if err != nil {
+				return false, err
+			}
+			(*list)[i] = bound
+			changed = true
 		}
-		bound, err := tool.Rebind(original, binder.BindAgent(a))
-		if err != nil {
-			return false, err
-		}
-		recipe.Tools[i] = bound
-		changed = true
 	}
 	return changed, nil
 }
@@ -43,7 +45,9 @@ func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, er
 	}
 	a.mu.Unlock()
 	recipe := d.catalogDefinition()
+	recipe.discoveryAgent = a
 	bound, err := a.bindAgentTools(recipe)
+	bound = bound || len(recipe.DeferredTools) > 0
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +68,7 @@ func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, er
 	if err != nil {
 		return nil, err
 	}
+	next.resources = d.resources
 	next.subagents = d.subagents
 	next.catalogSubagents = d.catalogSubagents
 	a.mu.Lock()

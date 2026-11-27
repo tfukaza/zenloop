@@ -22,8 +22,8 @@ func Providers() []string {
 	return names
 }
 
-// BindModel binds a model through the session registry without inference.
-func BindModel(ctx context.Context, selected ModelDefinition, clients *model.ClientSet) (model.Model, error) {
+// SelectModel selects a model through the session registry without inference.
+func SelectModel(ctx context.Context, selected ModelDefinition, clients *model.ClientSet) (model.Model, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("context is required")
 	}
@@ -52,7 +52,7 @@ func BindModel(ctx context.Context, selected ModelDefinition, clients *model.Cli
 	if err != nil {
 		return nil, err
 	}
-	bound, err := clients.Select(selected.Client, config)
+	bound, err := clients.SelectModel(selected.Client, config)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func BindModel(ctx context.Context, selected ModelDefinition, clients *model.Cli
 }
 
 // NewModelOptions returns an empty provider-specific options value for a compiled
-// adapter. File adapters may populate it before passing it to BindModel.
+// adapter. File adapters may populate it before passing it to SelectModel.
 func NewModelOptions(provider string) (any, error) {
 	factory, ok := modelOptions[provider]
 	if !ok {
@@ -89,7 +89,7 @@ func typedModelOptions[T any](value any) (T, error) {
 
 // validateReasoning rejects controls belonging to a different provider.
 func (d ModelDefinition) validateReasoningFor(selected string) error {
-	if d.ReasoningEffort != "" && selected != "openai" && selected != "inception" {
+	if d.ReasoningEffort != "" && selected != "openai" && selected != "inception" && selected != "openrouter" {
 		return fmt.Errorf("model.reasoning_effort is not supported by provider %q", selected)
 	}
 	if d.Effort != "" && selected != "anthropic" {

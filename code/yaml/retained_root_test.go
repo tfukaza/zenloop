@@ -21,7 +21,7 @@ func TestReloadUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 	defer cancel()
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "workspace")
-	writeHarnessFile(t, dir, ".agent/config.yaml", "name: initial\ntools: []\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "name: initial\ntools: []\ncompaction: {enabled: false}\n")
 	calls := 0
 	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
 		calls++
@@ -39,9 +39,9 @@ func TestReloadUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 	if err := os.Rename(dir, moved); err != nil {
 		t.Fatal(err)
 	}
-	writeHarnessFile(t, moved, ".agent/config.yaml", "name: retained\nsystem_prompt: Retained guidance\ntools: []\ncompaction: {enabled: false}\n")
-	writeHarnessFile(t, dir, ".agent/config.yaml", "name: replacement\nsystem_prompt: Replacement guidance\ntools: []\ncompaction: {enabled: false}\n")
-	op, err := codeyaml.ReloadSession(ctx, s, cfg)
+	writeHarnessFile(t, moved, ".zenloop/config.yaml", "name: retained\nsystem_prompt: Retained guidance\ntools: []\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "name: replacement\nsystem_prompt: Replacement guidance\ntools: []\ncompaction: {enabled: false}\n")
+	op, err := reloadForTest(ctx, s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,10 +65,10 @@ func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 	defer cancel()
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "workspace")
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: test}\ntools: [refresh_catalogs]\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
 	writeCatalog := func(root, source string) {
-		writeHarnessFile(t, root, ".agent/subagent/reviewer.md", "---\nname: reviewer\ndescription: "+source+" reviewer\nsubagents: []\nskills: []\ntools: []\n---\n"+source+" guidance")
-		writeHarnessFile(t, root, ".agent/skills/conventions/SKILL.md", "---\nname: conventions\ndescription: "+source+" conventions\n---\nBody")
+		writeHarnessFile(t, root, ".zenloop/agents/reviewer.md", "---\nname: reviewer\ndescription: "+source+" reviewer\nsubagents: []\nskills: []\ntools: []\n---\n"+source+" guidance")
+		writeHarnessFile(t, root, ".agents/skills/conventions/SKILL.md", "---\nname: conventions\ndescription: "+source+" conventions\n---\nBody")
 	}
 	writeCatalog(dir, "Initial")
 	calls := 0
@@ -76,9 +76,9 @@ func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 		calls++
 		switch calls {
 		case 1:
-			return model.Response{StopReason: model.ToolCalls, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "refresh", Name: "refresh_catalogs", Arguments: json.RawMessage(`{"subagents":["reviewer"],"skills":["conventions"],"urgency":"urgent"}`)})}})}, nil
+			return model.Response{StopReason: model.ToolCalls, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "refresh", Name: "reload", Arguments: json.RawMessage(`{}`)})}})}, nil
 		case 2:
-			if !strings.Contains(r.SystemPrompt(), "Replacement reviewer") || !strings.Contains(r.SystemPrompt(), "Replacement conventions") || strings.Contains(r.SystemPrompt(), "Retained reviewer") || strings.Contains(r.SystemPrompt(), "Retained conventions") {
+			if !strings.Contains(r.SystemPrompt(), "Replacement reviewer") || !strings.Contains(r.SystemPrompt(), "skills://") || strings.Contains(r.SystemPrompt(), "Retained reviewer") || strings.Contains(r.SystemPrompt(), "Retained conventions") {
 				return model.Response{}, fmt.Errorf("refresh read another root: %s", r.SystemPrompt())
 			}
 			results := 0
@@ -86,7 +86,7 @@ func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 				for _, result := range message.ToolResults().All() {
 					var acknowledgment struct{ Status, Urgency string }
 					err := result.Data().Decode(&acknowledgment)
-					if !strings.HasPrefix(result.CallID(), "refresh_catalogs-") || result.Name() != "refresh_catalogs" || result.HasError() || err != nil || acknowledgment.Status != "queued" || acknowledgment.Urgency != "urgent" {
+					if !strings.HasPrefix(result.CallID(), "reload-") || result.Name() != "reload" || result.HasError() || err != nil || acknowledgment.Status != "queued" {
 						return model.Response{}, fmt.Errorf("unexpected tool result: %+v", result)
 					}
 					results++
@@ -111,7 +111,7 @@ func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCatalog(moved, "Retained")
-	writeHarnessFile(t, dir, ".agent/config.yaml", "model: {id: test}\ntools: [refresh_catalogs]\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
 	writeCatalog(dir, "Replacement")
 	err = s.Start("Refresh the available catalogs.")
 	if err != nil {

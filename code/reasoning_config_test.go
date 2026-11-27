@@ -17,7 +17,7 @@ func TestReasoningFieldsMergeAndClear(t *testing.T) {
 	if err != nil || switched.Model.ReasoningEffort != "" || switched.Model.ThinkingLevel != "low" || switched.Model.MaxOutputTokens != 4096 || switched.Model.InputContextWindowTokens != 10000 {
 		t.Fatalf("switch: %+v %v", switched.Model, err)
 	}
-	for _, m := range []ModelDefinition{{Client: "openai", ThinkingLevel: "high"}, {Client: "google", ReasoningEffort: "high"}, {Client: "anthropic", ReasoningEffort: "high"}, {Client: "inception", Effort: "high"}} {
+	for _, m := range []ModelDefinition{{Client: "openai", ThinkingLevel: "high"}, {Client: "google", ReasoningEffort: "high"}, {Client: "anthropic", ReasoningEffort: "high"}, {Client: "inception", Effort: "high"}, {Client: "openrouter", ThinkingLevel: "high"}} {
 		m.ID = "test"
 		m.MaxOutputTokens = 4096
 		base.Model = m
@@ -25,7 +25,7 @@ func TestReasoningFieldsMergeAndClear(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := BindModel(t.Context(), base.Model, bindings.Clients); err == nil {
+		if _, err := SelectModel(t.Context(), base.Model, bindings.Clients); err == nil {
 			t.Fatalf("wrong-provider settings accepted: %+v", m)
 		}
 	}
@@ -39,6 +39,7 @@ func TestNativeReasoningFieldsInheritAndClear(t *testing.T) {
 		read     func(ModelDefinition) string
 	}{
 		{"openai", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
+		{"openrouter", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
 		{"inception", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
 		{"anthropic", func(m *ModelDefinition) { m.Effort = "high" }, ModelOverrides{Effort: new("")}, func(m ModelDefinition) string { return m.Effort }},
 		{"google", func(m *ModelDefinition) { m.ThinkingLevel = "high" }, ModelOverrides{ThinkingLevel: new("")}, func(m ModelDefinition) string { return m.ThinkingLevel }},
@@ -69,7 +70,7 @@ func TestNativeReasoningInfersSingleCompiledProvider(t *testing.T) {
 	base := DefaultAgentConfig()
 	base.Model.ID = "test"
 	switch names[0] {
-	case "openai", "inception":
+	case "openai", "inception", "openrouter":
 		base.Model.ReasoningEffort = "high"
 	case "anthropic":
 		base.Model.Effort = "high"
@@ -83,7 +84,7 @@ func TestNativeReasoningInfersSingleCompiledProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := BindModel(t.Context(), base.Model, bindings.Clients); err != nil {
+	if _, err := SelectModel(t.Context(), base.Model, bindings.Clients); err != nil {
 		t.Fatal(err)
 	}
 }

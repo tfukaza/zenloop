@@ -2,6 +2,7 @@
 package api
 
 import "encoding/json"
+import "github.com/tfukaza/zenloop/sdk/model"
 
 const Version = 1
 
@@ -17,8 +18,9 @@ type Error struct {
 	Error string `json:"error"`
 }
 type MessageInput struct {
-	Text    string `json:"text"`
-	Urgency string `json:"urgency,omitempty"`
+	Content []model.ContentPart `json:"content,omitempty"`
+	Text    string              `json:"text"`
+	Urgency string              `json:"urgency,omitempty"`
 }
 type Agent struct {
 	ID           string `json:"id"`
@@ -57,9 +59,10 @@ type ContextMessage struct {
 	Message json.RawMessage `json:"message"`
 }
 type QueuedMessage struct {
-	ID      string `json:"id"`
-	Text    string `json:"text"`
-	Urgency string `json:"urgency"`
+	Content []model.ContentPart `json:"content,omitempty"`
+	ID      string              `json:"id"`
+	Text    string              `json:"text"`
+	Urgency string              `json:"urgency"`
 }
 type AgentDetail struct {
 	Agent          Agent            `json:"agent"`

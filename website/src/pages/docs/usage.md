@@ -16,16 +16,12 @@ func example(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -75,7 +71,6 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
@@ -86,16 +81,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	clients, err := model.NewClientSet(map[string]model.Client{"openai": client})
-	if err != nil {
-		return err
-	}
-	m, err := clients.Select("openai", openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{Clients: clients,
+	root := &sdk.Agent{
 		Name: "assistant",
 		Parameters: agentctx.AgentParameters{
 			Model:        m,
@@ -252,7 +243,7 @@ Bare `zenloop` continues to show usage; agent tasks do not display the banner.
 ### Task a prompt
 
 Set a provider environment variable such as `OPENAI_API_KEY`, or explicitly
-configure an optional keychain source. Named clients in `.agent/config.yaml`
+configure an optional keychain source. Named clients in `.zenloop/config.yaml`
 select direct credentials or a gateway. Environment credentials never fall back
 to a keychain. Go clients also support credential and request-authentication
 callbacks. Command helpers, direct key files, and automatic `.env` loading are
@@ -306,7 +297,7 @@ client, err := openai.NewClient(openai.ClientConfig{})
 if err != nil {
     return err
 }
-m, err := client.BindModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
 if err != nil {
     return err
 }
@@ -349,8 +340,9 @@ They retain native reasoning/continuation data in memory, perform no automatic
 retries, and use client-managed history. OpenAI and Gemini use `store=false`.
 `ClientConfig` owns the endpoint, HTTP client, and typed
 `provider.ConnectionConfig`. `ModelConfig` owns the model ID, output limit,
-context metadata, and typed in-memory options. Register clients with
-`model.NewClientSet` and select models by name; see
+context metadata, and typed in-memory options. For the common case, select one
+model with `client.SelectModel` and pass it to `Agent.Parameters.Model`. Multiple-model
+and named-client setups are covered in
 [advanced authentication](/docs/advanced/authentication/). See [provider configuration and reasoning
 replay](/docs/sdk/models/) for controls, diagnostics, and token accounting.
 OpenAI and Mercury base URLs include `/v1`; Anthropic and Gemini use service roots.
@@ -372,7 +364,7 @@ Use `Session.Submit` to enqueue input while busy. Urgent messages enter between
 turns. Configuration updates also default to the next turn boundary; explicit
 normal-priority operations wait for a completion attempt. Configuration-only
 updates on an idle agent apply without inference. Messages and background
-completions may independently wake an idle agent. `Session.Update` and `codeyaml.ReloadSession` return operation handles; waiting for
+completions may independently wake an idle agent. `Session.Update` and `Session.Reload` return operation handles; waiting for
 application is separate from waiting for the consuming task to finish.
 See [runtime operations and configuration](/docs/sdk/configuration/).
 
@@ -389,10 +381,8 @@ alone does not end the session.
 `session.Close(ctx)` requests shutdown and joins cleanup. Backend cancellation
 also starts cleanup. Waiter cancellation does not stop work. See [agent lifetime](/docs/sdk/lifecycle/).
 
-For UI progress, explicitly register `OnEvent` and observe model, tool, work,
-`TurnEnd`, and `TaskEnd` events. Progress hooks are nil by default in the SDK and
-coding harness. See [callback contracts](/docs/sdk/callbacks/) for ordering and [the
-persistent-host example](https://github.com/tfukaza/zenloop/blob/main/examples/docs/progress/main.go) for a real-model program.
+For UI progress, register native tracing processors through `SessionConfig.Tracing`.
+See [tracing and telemetry](/docs/advanced/tracing/) for event kinds, recording destinations, and lifecycle ownership.
 
 ### Background work
 
@@ -416,7 +406,7 @@ ambiguous targets. See [edit formats, callback descriptions, and OpenCode credit
 
 ### Custom tools and coordination
 
-Define a Go struct with metadata constants with `Run(tool.Context, Input) (Output, error)` and register its value directly. The generator supplies `tool.Tool` methods and derives object schemas from the argument/result types. Optional field constraints, explicit schema files, and runtime hooks cover contracts that require them. See [tool authoring and generation](/docs/sdk/tool-generation/). Results remain validated JSON objects, and errors remain separate from valid partial data.
+Define a Go struct with metadata constants with `Run(tool.Context, Input) (Output, error)` and register its value directly. The generator supplies `tool.Tool` methods and derives object schemas from the argument/result types. Optional field constraints, explicit Go schema overrides, and runtime hooks cover contracts that require them. See [tool authoring and generation](/docs/sdk/tool-generation/). Results remain validated JSON objects, and errors remain separate from valid partial data.
 `tool.Definition.DescriptionCallback` optionally renders guidance from an owned
 agent snapshot before each model request. The same resolved descriptions appear
 in the tool/skill system prompt and provider-native roster. `model.ToolDefinition`
@@ -480,7 +470,7 @@ tool execution, behavior callbacks, or skill-body reads. It creates only the roo
 runtime agent. Model/tool implementations and captured application state remain
 shared under their existing contracts.
 
-The coding harness also provides an opt-in [`refresh_catalogs` tool](/docs/harness/reload/)
+The coding harness also provides opt-in [per-agent reload tools](/docs/harness/reload/)
 for selecting newly written file-based subagents and skills during a session.
 
 `agent.Subagents()` returns direct-child `[]agentctx.SubagentInfo` names and
@@ -493,7 +483,7 @@ the asynchronous `spawn_agent` tool within the existing tools section. See
 
 ### Skills
 
-The harness discovers `.agent/skills/*/SKILL.md` beneath the session directory.
+The harness discovers `.agents/skills/*/SKILL.md` beneath the session directory.
 Its baseline `skills` list selects names; discovered skills are not all enabled.
 Selected metadata is supplied before SDK construction, and the SDK automatically
 registers `load_skill` for a nonempty selected list. File-defined subagents inherit
@@ -638,16 +628,12 @@ composed prompt is sent separately from conversation history through OpenAI's
 system-role message. It is never appended as regular user input or retained in
 history. `BeforeModel` and token counting inspect that complete frozen request.
 
-`AgentCallbacks.OnEvent` is a slice of `EventCallback` functions receiving
-`EventContext`. Each function
-observes model/tool/task activity through `ctx.Event` and carries session, agent,
-and task identity in its context. Final events still arrive after cancellation. Events are synchronous and
-serialized per agent; shared callbacks
-must synchronize themselves and must not panic. Callbacks run without state locks
-and may inspect snapshots or request cancellation, but must not wait for their
-own task or call a blocking session close. The agent stays busy through `TaskEnd`.
-Model-completion events expose readable reasoning summaries and provider
-diagnostics; opaque signatures remain private replay data.
+`SessionConfig.Tracing` selects application-owned processors that observe native
+traces, spans, and events. Snapshots contain metadata rather than runtime handles.
+Payload capture is explicitly enabled and filtered. Final records still arrive
+after cancellation; processors must be thread-safe and return promptly. See
+[tracing and telemetry](/docs/advanced/tracing/).
+
 
 This refactor replaces `New(Config)`, `agent.NewSession()`, and synchronous
 `session.Run()` with `NewSession`, `session.Start()`, and `session.Wait()`.
@@ -655,7 +641,7 @@ This refactor replaces `New(Config)`, `agent.NewSession()`, and synchronous
 `--system-prompt` instead of `--instructions`.
 
 [Context compaction](/docs/sdk/context/) defaults on in the coding harness at 80% of
-the model's usable input window. Override or disable it in `.agent/config.yaml`.
+the model's usable input window. Override or disable it in `.zenloop/config.yaml`.
 The SDK keeps it opt-in through `AgentCallbacks.ManageContext`; the imported helper
 owns summarization, budgets, and logging. Custom models/endpoints require explicit
 input-window metadata or a fixed compaction threshold.
@@ -805,7 +791,7 @@ The harness automatically discovers this layout beneath `--cwd` or
             SKILL.md
 ```
 
-`.agent/config.yaml` separates construction-time `session` settings, inherited
+`.zenloop/config.yaml` separates construction-time `session` settings, inherited
 agent `defaults`, and `root` overrides. Each file-defined child overlays its
 own settings on `defaults`, not on its parent or the root CLI overrides.
 Names and descriptions identify each agent independently.
@@ -824,7 +810,7 @@ root:
   subagents: [reviewer]
 ```
 
-`.agent/subagent/reviewer.md` uses YAML frontmatter and a Markdown prompt body:
+`.zenloop/agents/reviewer.md` uses YAML frontmatter and a Markdown prompt body:
 
 ```markdown
 ---

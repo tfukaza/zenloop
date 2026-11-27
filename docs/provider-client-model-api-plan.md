@@ -7,7 +7,7 @@ Status: implemented and validated, November 14, 2026. Supersedes the alternative
 
 Configure authentication and transport once on reusable provider clients. Give
 agents a named collection of available clients, and select models through
-`Clients().Select(name, typedConfig)`. Model settings remain provider-specific Go
+`Clients().SelectModel(name, typedConfig)`. Model settings remain provider-specific Go
 structures. Switching models does not require capturing original client objects.
 
 This change includes SDK APIs, coding-harness Go/YAML configuration, consumers,
@@ -40,7 +40,7 @@ type Config interface {
 
 type Client interface {
     ProviderID() string
-    BindModel(Config) (Model, error)
+    SelectModel(Config) (Model, error)
 }
 
 func NewClientSet(clients map[string]Client) (*ClientSet, error)
@@ -50,7 +50,7 @@ func (s *ClientSet) All() map[string]Client
 
 Each adapter's typed `ModelConfig` implements `model.Config`. Its client checks
 the concrete configuration type, validates supported structural settings, and
-snapshots the configuration in `BindModel`. `ClientSet.Select` validates the name
+snapshots the configuration in `SelectModel`. `ClientSet.Select` validates the name
 and configuration and delegates binding to that client. It never reads secrets
 or performs inference. Custom adapters may implement these interfaces. `ClientSet.Owns(model)` checks
 registry binding provenance for harness gateway validation; the binding metadata
@@ -99,7 +99,7 @@ clients, err := model.NewClientSet(map[string]model.Client{
 if err != nil {
     return err
 }
-initial, err := clients.Select("company", openai.ModelConfig{
+initial, err := clients.SelectModel("company", openai.ModelConfig{
     Model: "gpt-6.1-sol",
     ReasoningEffort: "high",
 })
@@ -116,7 +116,7 @@ agent := &sdk.Agent{
 Persistent changes use existing `Session.Update`:
 
 ```go
-next, err := session.Clients().Select("company", openai.ModelConfig{
+next, err := session.Clients().SelectModel("company", openai.ModelConfig{
     Model: "another-model",
     ReasoningEffort: "low",
 })
@@ -140,7 +140,7 @@ settings from the previous provider. Invalid selections/updates leave existing
 state intact. Apply updates at existing safe turn boundaries; pin the model for
 an in-flight call. Keep native history and existing cross-provider replay rules.
 
-Automatic routing uses existing `Configure`; its `c.Clients().Select(...)` result
+Automatic routing uses existing `Configure`; its `c.Clients().SelectModel(...)` result
 is returned as an `AgentParametersUpdate.Model` override for that turn. It does
 not alter the persistent baseline. Add no second model-selection callback.
 

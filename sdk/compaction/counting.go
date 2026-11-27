@@ -121,6 +121,7 @@ func messageBytes(messages model.List[model.Message]) int64 {
 	var size int64
 	for _, m := range messages.All() {
 		size += int64(len(m.Role())+m.PreparedText().Len()) + 32
+		size += imageEstimateBytes(m.Content())
 		for _, reasoning := range m.Reasoning().All() {
 			size += int64(len(reasoning)) + 8
 		}
@@ -128,7 +129,12 @@ func messageBytes(messages model.List[model.Message]) int64 {
 			size += int64(len(call.ID())+len(call.Name())+call.Arguments().Len()) + 32
 		}
 		for _, result := range m.ToolResults().All() {
-			size += int64(2*len(result.CallID())+len(result.Name())+result.DataLen()) + 80
+			visibleBytes := result.DataLen()
+			if result.Content() != nil {
+				visibleBytes = len(model.ContentText(result.Content()))
+			}
+			size += int64(2*len(result.CallID())+len(result.Name())+visibleBytes) + 80
+			size += imageEstimateBytes(result.Content())
 			if result.HasError() {
 				size += int64(len(result.Error().Message)) + 16
 			}
@@ -139,4 +145,16 @@ func messageBytes(messages model.List[model.Message]) int64 {
 		}
 	}
 	return size
+}
+
+// imageEstimateBytes adds a deliberately approximate dimension-based image allowance.
+// The byte-equivalent feeds the existing estimated /4 counter, never base64 text.
+func imageEstimateBytes(parts []model.ContentPart) int64 {
+	var n int64
+	for _, p := range parts {
+		if !p.Image.Empty() {
+			n += 4 * (4096 + 4*int64((p.Image.Width()+31)/32)*int64((p.Image.Height()+31)/32))
+		}
+	}
+	return n
 }

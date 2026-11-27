@@ -1,7 +1,6 @@
 package yaml
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -9,12 +8,9 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/workspace"
-	yamlv3 "go.yaml.in/yaml/v3"
 )
 
 const maxFrontmatterBytes = 64 << 10
@@ -82,51 +78,7 @@ func DiscoverSkills(ctx context.Context, files *workspace.FS, roots []string) ([
 }
 
 func parseSkillMetadata(r io.Reader, path string) (skill.Definition, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 4096), maxFrontmatterBytes)
-	if !scanner.Scan() || scanner.Text() != "---" {
-		return skill.Definition{}, fmt.Errorf("SKILL.md must start with YAML frontmatter")
-	}
-	var front strings.Builder
-	closed := false
-	for scanner.Scan() {
-		if scanner.Text() == "---" {
-			closed = true
-			break
-		}
-		front.WriteString(scanner.Text())
-		front.WriteByte('\n')
-		if front.Len() > maxFrontmatterBytes {
-			return skill.Definition{}, fmt.Errorf("frontmatter exceeds %d bytes", maxFrontmatterBytes)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return skill.Definition{}, err
-	}
-	if !closed {
-		return skill.Definition{}, fmt.Errorf("unclosed YAML frontmatter")
-	}
-	var metadata struct {
-		Name          string `yaml:"name"`
-		Description   string `yaml:"description"`
-		Compatibility string `yaml:"compatibility"`
-	}
-	if err := yamlv3.Unmarshal([]byte(front.String()), &metadata); err != nil {
-		return skill.Definition{}, err
-	}
-	if len(metadata.Name) > 64 || !skillName.MatchString(metadata.Name) {
-		return skill.Definition{}, fmt.Errorf("invalid skill name %q", metadata.Name)
-	}
-	if metadata.Name != filepath.Base(filepath.Dir(path)) {
-		return skill.Definition{}, fmt.Errorf("name %q must match directory name", metadata.Name)
-	}
-	if strings.TrimSpace(metadata.Description) == "" || utf8.RuneCountInString(metadata.Description) > 1024 {
-		return skill.Definition{}, fmt.Errorf("description must contain 1–1024 characters")
-	}
-	if utf8.RuneCountInString(metadata.Compatibility) > 500 {
-		return skill.Definition{}, fmt.Errorf("compatibility exceeds 500 characters")
-	}
-	return skill.Definition{Name: metadata.Name, Description: metadata.Description, Path: path}, nil
+	return skill.ParseMetadata(r, path)
 }
 
 func discoverSkillIndex(ctx context.Context, files *workspace.FS) (map[string]skill.Definition, error) {

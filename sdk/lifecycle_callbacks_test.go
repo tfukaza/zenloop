@@ -294,8 +294,8 @@ func TestToolLifecycleGateAndOwnedArguments(t *testing.T) {
 				if (c.Err != nil) != (mode != "success") {
 					t.Errorf("error=%v", c.Err)
 				}
-				if len(c.Result) > 0 {
-					c.Result[0] = '!'
+				if len(c.Result.Data) > 0 {
+					c.Result.Data[0] = '!'
 				}
 			}}}
 			s := mustSession(t, sdk.Agent{Tools: []tool.Tool{specTool}, Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {

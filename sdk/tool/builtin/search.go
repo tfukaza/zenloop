@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/resource"
 	"path"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,18 @@ func compareSearchPaths(a, b string) int {
 
 // searchPath joins without cleaning symlink/.. components before OS resolution.
 func searchPath(base, name string) string {
+	if resource.IsURI(name) {
+		return name
+	}
+	if resource.IsURI(base) {
+		if name == "." || name == "" {
+			return base
+		}
+		if strings.HasSuffix(base, "://") {
+			return base + name
+		}
+		return strings.TrimRight(base, "/") + "/" + name
+	}
 	if filepath.IsAbs(name) {
 		return name
 	}

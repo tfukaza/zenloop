@@ -1,4 +1,4 @@
-//go:build zenloop_anthropic || zenloop_all || (!zenloop_openai && !zenloop_anthropic && !zenloop_google && !zenloop_inception)
+//go:build zenloop_anthropic || zenloop_all || (!zenloop_openai && !zenloop_anthropic && !zenloop_google && !zenloop_inception && !zenloop_openrouter)
 
 package code
 

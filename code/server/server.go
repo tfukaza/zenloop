@@ -24,6 +24,8 @@ import (
 )
 
 type Config struct {
+	// MaxRequestBytes bounds encoded HTTP bodies; zero selects 4 MiB.
+	MaxRequestBytes   int64
 	WorkingDir, Token string
 	// NewSession constructs a hosted session using the server-owned broker.
 	NewSession func(context.Context, messaging.Broker) (*sdk.Session, error)
@@ -50,6 +52,12 @@ type Server struct {
 func New(ctx context.Context, cfg Config) (*Server, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("backend context required")
+	}
+	if cfg.MaxRequestBytes < 0 {
+		return nil, fmt.Errorf("request body limit must be positive")
+	}
+	if cfg.MaxRequestBytes == 0 {
+		cfg.MaxRequestBytes = 4 << 20
 	}
 	if cfg.Token == "" {
 		return nil, fmt.Errorf("worker token required")
@@ -125,8 +133,9 @@ func write(w http.ResponseWriter, status int, v any) {
 func failure(w http.ResponseWriter, status int, err error) {
 	write(w, status, api.Error{Code: http.StatusText(status), Error: err.Error()})
 }
-func decode(w http.ResponseWriter, r *http.Request, v any) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+func decode(w http.ResponseWriter, r *http.Request, v any) error { return decodeLimit(w, r, v, 4<<20) }
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		return err
@@ -296,7 +305,7 @@ func (s *Server) agent(w http.ResponseWriter, r *http.Request) {
 		if v.Urgency == messaging.Urgent {
 			urgency = "urgent"
 		}
-		out.QueuedMessages = append(out.QueuedMessages, api.QueuedMessage{ID: string(v.ID), Text: v.Text, Urgency: urgency})
+		out.QueuedMessages = append(out.QueuedMessages, api.QueuedMessage{ID: string(v.ID), Text: v.Text, Content: v.Content, Urgency: urgency})
 	}
 	write(w, 200, out)
 }
@@ -311,8 +320,12 @@ func (s *Server) input(w http.ResponseWriter, r *http.Request) (*hosted, *sdk.Se
 		return nil, nil, api.MessageInput{}, false
 	}
 	var in api.MessageInput
-	if err := decode(w, r, &in); err != nil {
+	if err := decodeLimit(w, r, &in, s.cfg.MaxRequestBytes); err != nil {
 		failure(w, 400, err)
+		return nil, nil, in, false
+	}
+	if in.Content != nil && in.Text != "" {
+		failure(w, 400, fmt.Errorf("text and content are mutually exclusive"))
 		return nil, nil, in, false
 	}
 	if in.Urgency != "" && in.Urgency != "normal" && in.Urgency != "urgent" {
@@ -330,7 +343,12 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 	if in.Urgency == "urgent" {
 		urgency = messaging.Urgent
 	}
-	op, err := a.Submit(r.Context(), sdk.Operation{Message: &in.Text, Urgency: urgency})
+	operation := sdk.Operation{Message: &in.Text, Urgency: urgency}
+	if in.Content != nil {
+		operation.Message = nil
+		operation.Input = &sdk.UserMessage{Content: in.Content}
+	}
+	op, err := a.Submit(r.Context(), operation)
 	if err != nil {
 		status := 409
 		if errors.Is(err, messaging.ErrFull) || errors.Is(err, sdk.ErrWorkCapacity) {
@@ -378,7 +396,12 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	for _, task := range a.Tasks() {
 		priorTasks[task.ID()] = true
 	}
-	err := a.Start(in.Text)
+	var err error
+	if in.Content != nil {
+		err = a.StartInput(sdk.UserMessage{Content: in.Content})
+	} else {
+		err = a.Start(in.Text)
+	}
 	if err != nil {
 		status := 409
 		if errors.Is(err, messaging.ErrFull) || errors.Is(err, sdk.ErrWorkCapacity) {
@@ -440,7 +463,9 @@ func (s *Server) work(w http.ResponseWriter, r *http.Request) {
 		switch v := v.(type) {
 		case *sdk.ToolRun:
 			var err error
-			out.Output, err = v.Wait(r.Context())
+			value, waitErr := v.Wait(r.Context())
+			err = waitErr
+			out.Output, _ = json.Marshal(value)
 			if err != nil {
 				out.Error = err.Error()
 			}

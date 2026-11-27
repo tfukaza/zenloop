@@ -18,8 +18,6 @@ const (
 	PublishDescription = "Publish to an inbox or channel. Success confirms admission, not recipient processing. Sender identity is your own agent."
 )
 
-// zenloop:input-schema schemas/publish.input.json
-// zenloop:output-schema schemas/publish.output.json
 type Publish struct{ agent *sdk.Session }
 
 func (t Publish) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -54,8 +52,6 @@ const (
 	SubscribeDescription = "Join a named channel, creating it if missing. The first subscriber owns it; incompatible explicit options are rejected."
 )
 
-// zenloop:input-schema schemas/subscribe.input.json
-// zenloop:output-schema schemas/subscribe.output.json
 type Subscribe struct{ agent *sdk.Session }
 
 func (t Subscribe) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -88,8 +84,6 @@ const (
 	UnsubscribeDescription = "Leave a channel and discard your unread copies of its messages. Other subscribers are unaffected."
 )
 
-// zenloop:input-schema schemas/unsubscribe.input.json
-// zenloop:output-schema schemas/unsubscribe.output.json
 type Unsubscribe struct{ agent *sdk.Session }
 
 func (t Unsubscribe) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -113,8 +107,6 @@ const (
 	ListQueuesDescription = "List named channels visible to you, including channels currently closing."
 )
 
-// zenloop:input-schema schemas/list_queues.input.json
-// zenloop:output-schema schemas/list_queues.output.json
 type ListQueues struct{ agent *sdk.Session }
 
 func (t ListQueues) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -142,8 +134,6 @@ const (
 	PeekMessagesDescription = "Inspect your pending inbox without draining it. Supply positive message and body-byte budgets within the host's delivery limits. urgent_only excludes normal messages."
 )
 
-// zenloop:input-schema schemas/peek_messages.input.json
-// zenloop:output-schema schemas/peek_messages.output.json
 type PeekMessages struct{ agent *sdk.Session }
 
 func (t PeekMessages) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
@@ -176,8 +166,6 @@ const (
 	DeleteQueueDescription = "Delete a channel under agent authorization, normally owner-only. Unread messages prevent deletion unless discard is explicitly true. Private inboxes cannot be deleted."
 )
 
-// zenloop:input-schema schemas/delete_queue.input.json
-// zenloop:output-schema schemas/delete_queue.output.json
 type DeleteQueue struct{ agent *sdk.Session }
 
 func (t DeleteQueue) Run(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
