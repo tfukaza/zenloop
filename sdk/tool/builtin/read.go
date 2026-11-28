@@ -59,35 +59,37 @@ func (r ReadFile) Run(c tool.Context, args ReadFileInput) (*ReadFileOutput, erro
 	if args.Cursor != nil && (args.Start != nil || args.End != nil) {
 		return nil, fmt.Errorf("cursor cannot be combined with start_line or end_line")
 	}
-	if c.Files == nil {
-		return nil, fmt.Errorf("read requires a session working directory")
-	}
-	resolved, err := c.Files.Resolve(args.Path)
-	if !resource.IsURI(args.Path) {
-		if info, err := c.Files.Stat(args.Path); err == nil && info.IsDir() {
-			return readResourceDirectory(c, args, maxBytes)
-		}
-	}
+	var resolved string
 	if resource.IsURI(args.Path) {
 		if c.Resources == nil {
 			return nil, fmt.Errorf("resource catalog unavailable")
 		}
-		info, statErr := c.Resources.Stat(args.Path)
-		if args.Path == "skills://" || args.Path == "docs://" || statErr == nil && info.IsDir() {
+		info, err := c.Resources.Stat(args.Path)
+		if args.Path == "skills://" || args.Path == "docs://" || err == nil && info.IsDir() {
 			return readResourceDirectory(c, args, maxBytes)
 		}
-		if statErr != nil {
-			return nil, statErr
+		if err != nil {
+			return nil, err
 		}
 		resolved = args.Path + resourceVersion(c)
+	} else {
+		if c.Files == nil {
+			return nil, fmt.Errorf("read requires a session working directory")
+		}
+		var err error
+		resolved, err = c.Files.Resolve(args.Path)
+		if err != nil {
+			return nil, err
+		}
+		if info, err := c.Files.Stat(args.Path); err == nil && info.IsDir() {
+			return readResourceDirectory(c, args, maxBytes)
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
+
 	key, err := pageQueryKey("read", struct {
 		Path, Resolved, WorkingDir string
 		MaxBytes                   int64
-	}{args.Path, resolved, c.Files.WorkingDir(), maxBytes})
+	}{args.Path, resolved, c.Files.WorkingDir() + paginationVersion(c), maxBytes})
 	if err != nil {
 		return nil, err
 	}

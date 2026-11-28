@@ -3,6 +3,7 @@ package yaml_test
 import (
 	"context"
 	"encoding/json"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,7 +82,7 @@ func TestHarnessUpfrontModelAndReload(t *testing.T) {
 		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 	})
 	helper := &sdk.Agent{Name: "compiled", Description: "Compiled helper", Parameters: agentctx.AgentParameters{Model: client}}
-	config := codeyaml.SessionConfig{WorkingDir: dir, Model: client, Subagents: []*sdk.Agent{helper}, RootOverrides: code.AgentConfigUpdate{Limits: code.LimitsOverrides{MaxConcurrentTools: new(7)}}}
+	config := codeyaml.SessionConfig{WorkingDir: dir, Model: client, Subagents: []*sdk.Agent{helper}, RootOverrides: agentrecipe.AgentConfigUpdate{Limits: agentrecipe.LimitsOverrides{MaxConcurrentTools: new(7)}}}
 	loaded, err := codeyaml.LoadSession(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)

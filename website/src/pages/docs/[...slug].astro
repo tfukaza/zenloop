@@ -1,0 +1,14 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { docPaths, renderDoc } from '../../lib/docs.mjs';
+
+export function getStaticPaths() {
+  return docPaths();
+}
+
+const { page, packages } = Astro.props;
+const { html, headings, navigation } = await renderDoc(page, packages);
+---
+<Docs {page} {headings} {navigation}>
+  <Fragment set:html={html} />
+</Docs>

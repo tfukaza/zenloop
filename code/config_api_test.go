@@ -3,14 +3,18 @@ package code_test
 import (
 	"context"
 	"errors"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/sdk"
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/skill"
 )
 
 type apiModel struct {
@@ -33,7 +37,7 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 		t.Fatal(err)
 	}
 	m := &apiModel{}
-	setup, err := code.BindSession(t.Context(), code.Config{Root: code.AgentConfigUpdate{Compaction: code.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: dir, Model: m})
+	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: dir, Model: m})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +53,7 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 		t.Fatal("startup invoked model")
 	}
 	for _, enabled := range []bool{false, true} {
-		op, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": enabled}}}, code.Bindings{})
+		op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": enabled}}}, code.Bindings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +66,7 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 		}
 	}
 	before := s.Name()
-	op, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Name: new("must-not-apply"), Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"unknown": true}}}, code.Bindings{})
+	op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Name: new("must-not-apply"), Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"unknown": true}}}, code.Bindings{})
 	if err == nil {
 		_, err = op.Wait(t.Context())
 	}
@@ -87,7 +91,7 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 func TestTypedModelReplacementIsComplete(t *testing.T) {
 	m := &apiModel{}
 	initialOptions := struct{ Tag string }{Tag: "initial-only"}
-	setup, err := code.BindSession(t.Context(), code.Config{Root: code.AgentConfigUpdate{Model: code.ModelOverrides{Client: new("initial"), ID: new("initial-model"), Options: initialOptions}, Compaction: code.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), ResolveModel: func(_ context.Context, d code.ModelDefinition) (model.Model, error) {
+	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{Client: new("initial"), ID: new("initial-model"), Options: initialOptions}, Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), ResolveModel: func(_ context.Context, d code.ModelDefinition) (model.Model, error) {
 		if !reflect.DeepEqual(d.Options, initialOptions) {
 			t.Fatalf("initial options lost: %+v", d)
 		}
@@ -109,10 +113,10 @@ func TestTypedModelReplacementIsComplete(t *testing.T) {
 		}
 		return m, nil
 	}}
-	if _, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Model: code.ModelOverrides{ID: new("incomplete")}}, bindings); err == nil || called != 0 {
+	if _, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ID: new("incomplete")}}, bindings); err == nil || called != 0 {
 		t.Fatal("incomplete model reached resolver")
 	}
-	op, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Model: code.ModelOverrides{Client: new("next"), ID: new("replacement")}}, bindings)
+	op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{Client: new("next"), ID: new("replacement")}}, bindings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +130,7 @@ func TestTypedModelReplacementIsComplete(t *testing.T) {
 
 func TestRuntimeExecutionPreservesSelectionsAndCompactionReplacementIsExplicit(t *testing.T) {
 	m := &apiModel{}
-	setup, err := code.BindSession(t.Context(), code.Config{Root: code.AgentConfigUpdate{Compaction: code.CompactionOverrides{Enabled: new(false)}, Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": false}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m})
+	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}, Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": false}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +140,7 @@ func TestRuntimeExecutionPreservesSelectionsAndCompactionReplacementIsExplicit(t
 		t.Fatal(err)
 	}
 	defer s.Close(context.Background())
-	op, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Execution: map[string]code.ExecutionOverrides{"bash": {Mode: new("foreground-only")}}}, code.Bindings{})
+	op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Execution: map[string]agentrecipe.ExecutionOverrides{"bash": {Mode: new("foreground-only")}}}, code.Bindings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,10 +150,10 @@ func TestRuntimeExecutionPreservesSelectionsAndCompactionReplacementIsExplicit(t
 	if s.Capabilities().Tools["bash"] || m.calls != 0 {
 		t.Fatal("execution edit re-enabled tool or performed inference")
 	}
-	if _, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Compaction: code.CompactionOverrides{Enabled: new(false)}}, code.Bindings{}); err == nil {
+	if _, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}, code.Bindings{}); err == nil {
 		t.Fatal("implicit partial runtime compaction accepted")
 	}
-	op, err = code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{ReplaceCompaction: &code.CompactionOverrides{Enabled: new(false)}}, code.Bindings{})
+	op, err = code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{ReplaceCompaction: &agentrecipe.CompactionOverrides{Enabled: new(false)}}, code.Bindings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +168,102 @@ func TestRuntimeExecutionPreservesSelectionsAndCompactionReplacementIsExplicit(t
 func TestBindingCancellationReturnsNoUsableSetup(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	setup, err := code.BindSession(ctx, code.Config{Root: code.AgentConfigUpdate{Model: code.ModelOverrides{Client: new("openai"), ID: new("test")}, Compaction: code.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { cancel(); return &apiModel{}, nil }})
+	setup, err := code.BindSession(ctx, code.Config{Root: agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{Client: new("openai"), ID: new("test")}, Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { cancel(); return &apiModel{}, nil }})
 	if !errors.Is(err, context.Canceled) || setup.Root != nil || setup.Config.WorkingDir != "" {
 		t.Fatalf("setup=%+v err=%v", setup, err)
+	}
+}
+
+func TestCodeSkillSelectionsRequireAssignmentsAndRespectPolicy(t *testing.T) {
+	skillDefinitions := []skill.Definition{
+		{Name: "assigned", Description: "Assigned", Instructions: "Assigned"},
+		{Name: "other", Description: "Other", Instructions: "Other"},
+	}
+	for _, tc := range []struct {
+		name      string
+		skills    []string
+		overrides map[string]bool
+		denied    []string
+		want      bool
+		wantError bool
+	}{
+		{name: "explicit default", skills: []string{"assigned"}, want: true},
+		{name: "cleared"},
+		{name: "override denies", skills: []string{"assigned"}, overrides: map[string]bool{"assigned": false}},
+		{name: "session denies", skills: []string{"assigned"}, denied: []string{"assigned"}},
+		{name: "override outside list", skills: []string{"assigned"}, overrides: map[string]bool{"other": true}, wantError: true},
+		{name: "override exceeds session policy", skills: []string{"assigned"}, overrides: map[string]bool{"assigned": true}, denied: []string{"assigned"}, wantError: true},
+		{name: "unknown skill", skills: []string{"missing"}, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setup, err := code.BindSession(t.Context(), code.Config{
+				Skills:  skillDefinitions,
+				Session: code.SessionSettings{Policy: sdk.CapabilityPolicy{Skills: sdk.NameRules{Deny: tc.denied}}},
+				Root: agentrecipe.AgentConfigUpdate{
+					Skills:       &tc.skills,
+					Capabilities: sdk.CapabilityUpdate{Skills: tc.overrides},
+				},
+			}, code.Bindings{Model: &apiModel{}})
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("invalid skill selection was bound")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			selections := setup.Root.Capabilities.Skills
+			if len(setup.Root.Skills) != 2 || selections["assigned"] != tc.want || selections["other"] {
+				t.Fatalf("unexpected skill registrations or selections: %+v", selections)
+			}
+		})
+	}
+}
+
+func TestQueuedCodeSkillListClearsGrantsAddedByEarlierReload(t *testing.T) {
+	m := &apiModel{}
+	initial := []skill.Definition{{Name: "first", Description: "First", Instructions: "First"}}
+	newSkill := skill.Definition{Name: "second", Description: "Second", Instructions: "Second"}
+	started, release := make(chan struct{}), make(chan struct{})
+	a := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: initial}
+	a.Callbacks.ReloadConfig = func(ctx context.Context, _ *sdk.Agent) (sdk.AgentUpdate, error) {
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return sdk.AgentUpdate{}, ctx.Err()
+		}
+		definitions := []skill.Definition{initial[0], newSkill}
+		return sdk.AgentUpdate{Skills: &definitions}, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, err := sdk.NewSession(ctx, a, sdk.SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	reload, err := s.Reload(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	update, err := code.ApplyAgentConfig(ctx, s, agentrecipe.AgentConfigUpdate{Skills: new([]string)}, code.Bindings{})
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []*sdk.OperationHandle{reload, update} {
+		if _, err := operation.Wait(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.EffectiveDefinition().Skills) != 0 || len(s.Definition().Skills) != 2 {
+		t.Fatalf("queued clear did not preserve registrations and clear selection: %+v", s.Capabilities().Skills)
 	}
 }

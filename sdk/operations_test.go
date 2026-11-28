@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -380,7 +380,7 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitSignal(t, entered, "model entry")
-	skills := []skill.Definition{{Name: "new-skill", Description: "skill", Path: "new/SKILL.md"}}
+	skills := []skill.Definition{{Name: "new-skill", Description: "skill", Instructions: "Read the instructions."}}
 	child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: m}}
 	child.Subagents = []*sdk.Agent{child}
 	children := []*sdk.Agent{child}

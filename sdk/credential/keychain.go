@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
-const keychainService = "com.zenloop.api-keys"
+// KeychainStore selects the service namespace in the native credential store.
+type KeychainStore string
 
 // KeychainState describes credential metadata without exposing the credential.
 type KeychainState string
@@ -56,8 +58,8 @@ const (
 // keychainBackend is replaced only by serial package tests, never application code.
 var keychainBackend = platformKeychain
 
-func readKeychain(ctx context.Context, provider string) (string, error) {
-	key, state, err := callKeychain(ctx, keychainRead, provider, "")
+func (s KeychainStore) read(ctx context.Context, provider string) (string, error) {
+	key, state, err := s.call(ctx, keychainRead, provider, "")
 	if err != nil {
 		return "", err
 	}
@@ -67,15 +69,15 @@ func readKeychain(ctx context.Context, provider string) (string, error) {
 	return Validate(key)
 }
 
-// AuthorizeKeychain verifies read access to an existing provider entry. On macOS
+// Authorize verifies read access to an existing provider entry. On macOS
 // it permits an approval dialog, then verifies access again without prompting.
 // Linux only checks existing access. It never unlocks the store, replaces a key,
 // returns secret bytes, or changes permissions without the user's OS approval.
 // Use a caller deadline appropriate for user interaction; a displayed synchronous
 // macOS dialog cannot be interrupted by context cancellation. Embedders must
 // coordinate with other users of Security.framework's process-wide UI policy.
-func AuthorizeKeychain(ctx context.Context, provider string) error {
-	value, state, err := callKeychain(ctx, keychainAuthorize, provider, "")
+func (s KeychainStore) Authorize(ctx context.Context, provider string) error {
+	value, state, err := s.call(ctx, keychainAuthorize, provider, "")
 	if err != nil {
 		return err
 	}
@@ -85,18 +87,18 @@ func AuthorizeKeychain(ctx context.Context, provider string) error {
 	if _, err := Validate(value); err != nil {
 		return err
 	}
-	_, err = readKeychain(ctx, provider)
+	_, err = s.read(ctx, provider)
 	return err
 }
 
-// StoreKeychain replaces the provider's local entry in the unlocked OS store.
+// Store replaces the provider's local entry in the unlocked OS store.
 // It never changes the OS store's lock state or persists a plaintext fallback.
-func StoreKeychain(ctx context.Context, provider, key string) error {
+func (s KeychainStore) Store(ctx context.Context, provider, key string) error {
 	normalized, err := Validate(key)
 	if err != nil {
 		return err
 	}
-	_, state, err := callKeychain(ctx, keychainStore, provider, normalized)
+	_, state, err := s.call(ctx, keychainStore, provider, normalized)
 	if err != nil {
 		return err
 	}
@@ -106,10 +108,10 @@ func StoreKeychain(ctx context.Context, provider, key string) error {
 	return nil
 }
 
-// DeleteKeychain removes only the provider's local entry. A missing entry succeeds;
+// Delete removes only the provider's local entry. A missing entry succeeds;
 // removal does not revoke the provider key or change an external helper's store.
-func DeleteKeychain(ctx context.Context, provider string) error {
-	_, state, err := callKeychain(ctx, keychainDelete, provider, "")
+func (s KeychainStore) Delete(ctx context.Context, provider string) error {
+	_, state, err := s.call(ctx, keychainDelete, provider, "")
 	if err != nil {
 		return err
 	}
@@ -119,19 +121,22 @@ func DeleteKeychain(ctx context.Context, provider string) error {
 	return nil
 }
 
-// InspectKeychain reads entry metadata only; it never retrieves credential bytes.
+// Inspect reads entry metadata only; it never retrieves credential bytes.
 // Missing, locked, denied, and unavailable stores are returned as states, not errors.
-func InspectKeychain(ctx context.Context, provider string) (KeychainState, error) {
-	_, state, err := callKeychain(ctx, keychainInspect, provider, "")
+func (s KeychainStore) Inspect(ctx context.Context, provider string) (KeychainState, error) {
+	_, state, err := s.call(ctx, keychainInspect, provider, "")
 	return state, err
 }
 
-// callKeychain bounds D-Bus operations and checks cancellation around synchronous
+// call bounds D-Bus operations and checks cancellation around synchronous
 // native macOS calls. Authorization retains the caller's deadline for the OS
 // dialog. Ordinary calls use a ten-second limit and never permit UI.
-func callKeychain(ctx context.Context, op keychainOperation, provider, key string) (string, KeychainState, error) {
+func (s KeychainStore) call(ctx context.Context, op keychainOperation, provider, key string) (string, KeychainState, error) {
 	if err := checkContext(ctx); err != nil {
 		return "", KeychainUnavailable, err
+	}
+	if s == "" || strings.ContainsRune(string(s), 0) {
+		return "", KeychainUnavailable, fmt.Errorf("invalid keychain service")
 	}
 	if !validProvider(provider) {
 		return "", KeychainUnavailable, fmt.Errorf("invalid keychain provider")
@@ -141,7 +146,7 @@ func callKeychain(ctx context.Context, op keychainOperation, provider, key strin
 		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 	}
-	value, state, err := keychainBackend(ctx, op, provider, key)
+	value, state, err := keychainBackend(ctx, op, string(s), provider, key)
 	if ctx.Err() != nil {
 		return "", KeychainUnavailable, ctx.Err()
 	}

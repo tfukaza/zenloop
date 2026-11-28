@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -19,15 +20,22 @@ import (
 // AgentUpdate patches configuration. Nil pointers preserve fields; supplied lists
 // replace selections. Parameters and Callbacks merge individually.
 type AgentUpdate struct {
+	// CheckpointBinding replaces the host recipe when a patch is applied.
+	CheckpointBinding json.RawMessage
+	SourcePath        *string
+	SourceTarget      *string
+	HostInputs        *[]string
 	// PreserveSubagentSelections retains live selections for surviving catalog names.
 	// Explicit Capabilities entries take precedence.
 	PreserveSubagentSelections bool
-	Docs                       *fs.FS
-	Execution                  map[string]ToolExecutionUpdate
-	Capabilities               CapabilityUpdate
-	Policy                     *CapabilityPolicy
-	Name                       *string
-	Description                *string
+	// ReplaceSkillSelections disables registered skills omitted from Capabilities.Skills.
+	ReplaceSkillSelections bool
+	Docs                   *fs.FS
+	Execution              map[string]ToolExecutionUpdate
+	Capabilities           CapabilityUpdate
+	Policy                 *CapabilityPolicy
+	Name                   *string
+	Description            *string
 	// OutputSchema preserves the schema when omitted and clears it when pointing
 	// to a nil map. A nonnil map replaces the complete schema.
 	OutputSchema  *map[string]any
@@ -100,6 +108,14 @@ func assign[T any](dst *T, value *T) {
 }
 
 func (u AgentUpdate) apply(d *Agent) {
+	assign(&d.SourcePath, u.SourcePath)
+	assign(&d.SourceTarget, u.SourceTarget)
+	if u.HostInputs != nil {
+		d.HostInputs = slices.Clone(*u.HostInputs)
+	}
+	if u.CheckpointBinding != nil {
+		d.CheckpointBinding = slices.Clone(u.CheckpointBinding)
+	}
 	assign(&d.Docs, u.Docs)
 	mergeCapabilities(&d.Capabilities, u.Capabilities)
 	if u.Policy != nil {
@@ -187,7 +203,7 @@ func (d *preparedDefinition) snapshotDefinition(catalog, effectiveSelections boo
 
 // rootDefinition snapshots this recipe without traversing its subagent graph.
 func (d *preparedDefinition) rootDefinition() *Agent {
-	v := &Agent{promptSkills: d.promptSkills, Docs: d.docs, Clients: d.clients, Policy: d.policy.clone(), Capabilities: d.capabilities.clone(), CatalogKey: d.catalogKey, Name: d.name, Description: d.description, Parameters: d.parameters, Callbacks: d.callbacks.clone(), Skills: cloneSkills(d.skills), OutputSchema: jsonsnapshot.Object(d.outputSchema)}
+	v := &Agent{SourcePath: d.sourcePath, SourceTarget: d.sourceTarget, HostInputs: slices.Clone(d.hostInputs), Docs: d.docs, Clients: d.clients, Policy: d.policy.clone(), Capabilities: d.capabilities.clone(), CatalogKey: d.catalogKey, CheckpointBinding: slices.Clone(d.checkpointBinding), Name: d.name, Description: d.description, Parameters: d.parameters, Callbacks: d.callbacks.clone(), Skills: cloneSkills(d.skills), OutputSchema: jsonsnapshot.Object(d.outputSchema)}
 	for _, name := range d.tools.Names() {
 		if d.outputSchema != nil && name == submitResultName || name == "load_skill" && len(d.skills) > 0 || len(d.deferredNames) > 0 && (name == "search_tools" || name == "load_tools") {
 			continue
@@ -223,7 +239,7 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if patch.Docs != nil || len(patch.Execution) > 0 || patch.Tools != nil || patch.DeferredTools != nil || patch.Skills != nil || patch.Subagents != nil || patch.OutputSchema != nil || patch.Policy != nil || !patch.Capabilities.empty() {
+	if patch.SourcePath != nil || patch.SourceTarget != nil || patch.HostInputs != nil || patch.Docs != nil || len(patch.Execution) > 0 || patch.Tools != nil || patch.DeferredTools != nil || patch.changesSkills() || patch.Subagents != nil || patch.OutputSchema != nil || !patch.Capabilities.empty() {
 		recipe := base.catalogDefinition()
 		if patch.Tools != nil {
 			for _, t := range recipe.Tools {
@@ -252,6 +268,13 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 			}
 		}
 		patch.apply(recipe)
+		if patch.ReplaceSkillSelections {
+			recipe.Capabilities.Skills = make(map[string]bool, len(recipe.Skills))
+			for _, def := range recipe.Skills {
+				recipe.Capabilities.Skills[def.Name] = false
+			}
+			mergeCapabilities(&recipe.Capabilities, CapabilityUpdate{Skills: patch.Capabilities.Skills})
+		}
 		if len(recipe.DeferredTools) == 0 && len(base.deferredNames) > 0 {
 			for _, name := range []string{"search_tools", "load_tools"} {
 				registered := false
@@ -330,17 +353,21 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 		}
 		return prepareDefinitionsWithPolicy(ctx, recipe, base.ceiling)
 	}
-	if patch.Docs == nil && patch.Policy == nil && patch.Capabilities.empty() && patch.Name == nil && patch.Description == nil && patch.OutputSchema == nil && patch.Tools == nil && patch.DeferredTools == nil && patch.Skills == nil && patch.Subagents == nil && patch.Parameters == (AgentParametersUpdate{}) && patch.Callbacks == (AgentCallbacksUpdate{}) {
+	if patch.CheckpointBinding == nil && patch.Docs == nil && patch.Policy == nil && patch.Capabilities.empty() && patch.Name == nil && patch.Description == nil && patch.OutputSchema == nil && patch.Tools == nil && patch.DeferredTools == nil && patch.Skills == nil && patch.Subagents == nil && patch.Parameters == (AgentParametersUpdate{}) && patch.Callbacks == (AgentCallbacksUpdate{}) {
 		return base, ctx.Err()
 	}
 	// Capability changes need new validated bindings; other updates reuse them.
-	d := Agent{Clients: base.clients, Name: base.name, Description: base.description, OutputSchema: base.outputSchema, Parameters: base.parameters, Callbacks: base.callbacks}
+	d := Agent{Clients: base.clients, CheckpointBinding: base.checkpointBinding, Name: base.name, Description: base.description, OutputSchema: base.outputSchema, Parameters: base.parameters, Callbacks: base.callbacks}
 	patch.apply(&d)
 	parameters, err := resolveParameters(d.Parameters)
 	if err != nil {
 		return nil, err
 	}
 	next := *base
+	if len(d.CheckpointBinding) > 0 && !json.Valid(d.CheckpointBinding) {
+		return nil, fmt.Errorf("invalid checkpoint binding")
+	}
+	next.checkpointBinding = d.CheckpointBinding
 	next.name = d.Name
 	next.description = d.Description
 	next.parameters = parameters
@@ -348,33 +375,7 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 		return nil, err
 	}
 	next.callbacks = d.Callbacks.clone()
-	// Remap recursive root edges without rebuilding unchanged registries.
-	seen := map[*preparedDefinition]*preparedDefinition{base: &next}
-	var visit func(*preparedDefinition) *preparedDefinition
-	visit = func(p *preparedDefinition) *preparedDefinition {
-		if v := seen[p]; v != nil {
-			return v
-		}
-		v := *p
-		seen[p] = &v
-		v.subagents = nil
-		v.catalogSubagents = nil
-		for _, c := range p.catalogSubagents {
-			v.catalogSubagents = append(v.catalogSubagents, visit(c))
-		}
-		for _, c := range p.subagents {
-			v.subagents = append(v.subagents, visit(c))
-		}
-		return &v
-	}
-	next.subagents = nil
-	next.catalogSubagents = nil
-	for _, child := range base.catalogSubagents {
-		next.catalogSubagents = append(next.catalogSubagents, visit(child))
-	}
-	for _, child := range base.subagents {
-		next.subagents = append(next.subagents, visit(child))
-	}
+	seen := cloneDefinitionEdges(base, &next)
 	for _, p := range seen {
 		names := make(map[string]bool, len(p.subagents))
 		for _, child := range p.subagents {
@@ -406,6 +407,14 @@ func copyPointer[T any](p *T) *T {
 }
 
 func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.AgentParameters) (AgentUpdate, error) {
+	u.SourcePath = copyPointer(u.SourcePath)
+	u.SourceTarget = copyPointer(u.SourceTarget)
+	if u.HostInputs != nil {
+		paths := slices.Clone(*u.HostInputs)
+		u.HostInputs = &paths
+	}
+
+	u.CheckpointBinding = slices.Clone(u.CheckpointBinding)
 	u.Docs = copyPointer(u.Docs)
 	u.Execution = snapshotExecutionUpdates(u.Execution)
 	u.Capabilities = u.Capabilities.clone()
@@ -506,21 +515,71 @@ func (a *Session) configureTurn(ctx context.Context, run *Task, call int) (*prep
 	if c.Configure != nil || c.BeforeTask != nil || c.AfterTask != nil || c.BeforeDelivery != nil || c.AfterDelivery != nil || c.ShouldDeliver != nil || c.ShouldWake != nil || c.FormatDelivery != nil {
 		return nil, fmt.Errorf("configure callback: task, delivery, and Configure callbacks require Session.Update")
 	}
-	if err := a.enrichSubagentPatch(ctx, &patch); err != nil {
-		return nil, fmt.Errorf("configure subagents: %w", err)
-	}
-	next, err := prepareUpdate(ctx, base, patch)
+	next, err := a.prepareUpdateWithResources(ctx, base, patch, false, false)
 	if err != nil {
 		return nil, fmt.Errorf("configure callback: %w", err)
 	}
-	if patch.Skills != nil || patch.Policy != nil || len(patch.Capabilities.Skills) > 0 || patch.Docs != nil {
-		next.resources, err = a.refreshResources(ctx, next, base.resources, patch.Skills != nil || patch.Policy != nil || len(patch.Capabilities.Skills) > 0, patch.Docs != nil)
-	} else if next != base {
-		next.resources = base.resources
+	return next, nil
+}
+
+// cloneDefinitionEdges copies the graph and remaps cycles to the new root.
+func cloneDefinitionEdges(base, next *preparedDefinition) map[*preparedDefinition]*preparedDefinition {
+	seen := map[*preparedDefinition]*preparedDefinition{base: next}
+	var visit func(*preparedDefinition) *preparedDefinition
+	visit = func(p *preparedDefinition) *preparedDefinition {
+		if v := seen[p]; v != nil {
+			return v
+		}
+		v := *p
+		seen[p] = &v
+		v.subagents = nil
+		v.catalogSubagents = nil
+		for _, c := range p.catalogSubagents {
+			v.catalogSubagents = append(v.catalogSubagents, visit(c))
+		}
+		for _, c := range p.subagents {
+			v.subagents = append(v.subagents, visit(c))
+		}
+		return &v
 	}
+	next.subagents = nil
+	next.catalogSubagents = nil
+	for _, child := range base.catalogSubagents {
+		next.catalogSubagents = append(next.catalogSubagents, visit(child))
+	}
+	for _, child := range base.subagents {
+		next.subagents = append(next.subagents, visit(child))
+	}
+	return seen
+}
+
+func (u AgentUpdate) changesSkills() bool {
+	return u.Skills != nil || u.ReplaceSkillSelections || u.Policy != nil || len(u.Capabilities.Skills) > 0
+}
+
+func (a *Session) prepareUpdateWithResources(ctx context.Context, base *preparedDefinition, patch AgentUpdate, skills, docs bool) (*preparedDefinition, error) {
+	next, err := prepareUpdate(ctx, base, patch)
 	if err != nil {
-		return nil, fmt.Errorf("configure resources: %w", err)
+		return nil, err
 	}
+	skills = skills || patch.changesSkills()
+	docs = docs || patch.Docs != nil
+	if !skills && !docs {
+		if next != base {
+			next.resources = base.resources
+		}
+		return next, nil
+	}
+	resources, err := a.refreshResources(ctx, next, base.resources, skills, docs)
+	if err != nil {
+		return nil, err
+	}
+	if next == base {
+		owned := *base
+		next = &owned
+		cloneDefinitionEdges(base, next)
+	}
+	next.resources = resources
 	return next, nil
 }
 

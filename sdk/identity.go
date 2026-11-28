@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/tfukaza/zenloop/sdk/wordid"
 )
 
 // NewID allocates a readable identifier in the session's identity namespace.
-// A messaging session uses its broker's authority. Allocation may perform I/O;
+// A messaging session without durable IDs uses its broker's authority. Allocation may perform I/O;
 // cancellation or authority failure returns an error, never a local fallback.
 func (s *sessionRuntime) NewID(ctx context.Context, prefix string) (string, error) {
 	if ctx == nil {
@@ -25,6 +27,12 @@ func (s *sessionRuntime) NewID(ctx context.Context, prefix string) (string, erro
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer cancel()
 	defer stop()
+	if s.durableIDs {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return wordid.Prefix(prefix, newInternalID()), nil
+	}
 	id, err := s.ids.Next(ctx, prefix)
 	if err != nil {
 		return "", fmt.Errorf("allocate identity: %w", err)

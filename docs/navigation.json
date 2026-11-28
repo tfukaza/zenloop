@@ -1,0 +1,474 @@
+{
+  "sections": {
+    "adk": {
+      "title": "Zenloop ADK",
+      "start": "sdk/first-agent",
+      "items": [
+        {
+          "label": "Architecture",
+          "children": [
+            {
+              "slug": "sdk/architecture/agents",
+              "file": "sdk/architecture/agents.md"
+            },
+            {
+              "slug": "sdk/tools",
+              "file": "sdk/tools.md",
+              "api": "sdk/tool"
+            },
+            {
+              "slug": "sdk/architecture/skills",
+              "file": "sdk/architecture/skills.md"
+            },
+            {
+              "slug": "sdk/architecture/models",
+              "file": "sdk/architecture/models.md"
+            },
+            {
+              "label": "Session execution",
+              "children": [
+                {
+                  "slug": "sdk/architecture/sessions",
+                  "file": "sdk/architecture/sessions.md"
+                },
+                {
+                  "slug": "sdk/architecture/history",
+                  "file": "sdk/architecture/history.md"
+                },
+                {
+                  "slug": "sdk/architecture/background",
+                  "file": "sdk/architecture/background.md"
+                }
+              ]
+            },
+            {
+              "label": "Agent teams",
+              "children": [
+                {
+                  "slug": "sdk/subagents",
+                  "file": "sdk/subagents.md",
+                  "api": "sdk"
+                },
+                {
+                  "slug": "sdk/architecture/messaging",
+                  "file": "sdk/architecture/messaging.md"
+                }
+              ]
+            },
+            {
+              "slug": "sdk/architecture/tracing",
+              "file": "sdk/architecture/tracing.md"
+            },
+            {
+              "slug": "sdk/architecture/workers",
+              "file": "sdk/architecture/workers.md"
+            }
+          ]
+        },
+        {
+          "label": "Guides",
+          "children": [
+            {
+              "slug": "sdk/first-agent",
+              "file": "sdk/first-agent.md",
+              "api": "sdk"
+            },
+            {
+              "slug": "sdk/tool-assistant",
+              "file": "sdk/tool-assistant.md",
+              "api": "sdk/tool"
+            },
+            {
+              "slug": "sdk/guides/skills",
+              "file": "sdk/skill-guide.md"
+            },
+            {
+              "slug": "sdk/guides/models",
+              "file": "sdk/model-guide.md"
+            },
+            {
+              "slug": "advanced/authentication",
+              "file": "code/provider-authentication.md",
+              "api": "sdk/model"
+            },
+            {
+              "slug": "sdk/guides/sessions",
+              "file": "sdk/session-guide.md"
+            },
+            {
+              "slug": "sdk/agent-team",
+              "file": "sdk/agent-team.md",
+              "api": "sdk"
+            },
+            {
+              "slug": "advanced/orchestration",
+              "file": "sdk/orchestration.md",
+              "api": "sdk"
+            },
+            {
+              "slug": "sdk/worker-deployment",
+              "file": "sdk/tool-worker-deployment.md",
+              "api": "sdk/toolworker"
+            }
+          ]
+        },
+        {
+          "label": "Reference",
+          "children": [
+            {
+              "slug": "sdk/api",
+              "file": "sdk/README.md",
+              "packageIndex": true
+            },
+            {
+              "label": "Capabilities",
+              "children": [
+                {
+                  "slug": "sdk/tool-generation",
+                  "file": "sdk/tool-generation.md",
+                  "api": "sdk/tool"
+                },
+                {
+                  "slug": "sdk/reference/deferred-tools",
+                  "file": "sdk/deferred-tools.md",
+                  "api": "sdk/tool"
+                },
+                {
+                  "slug": "edit-tool",
+                  "file": "sdk/edit-tool.md"
+                },
+                {
+                  "slug": "sdk/skills",
+                  "file": "sdk/bundled-skills.md",
+                  "api": "sdk/skill"
+                }
+              ]
+            },
+            {
+              "label": "Models",
+              "children": [
+                {
+                  "slug": "sdk/models",
+                  "file": "sdk/reasoning-providers.md",
+                  "api": "sdk/model",
+                  "aliases": [
+                    "reasoning-providers"
+                  ]
+                },
+                {
+                  "slug": "sdk/results",
+                  "file": "sdk/structured-results.md",
+                  "api": "sdk",
+                  "aliases": [
+                    "structured-results"
+                  ]
+                },
+                {
+                  "slug": "decisions",
+                  "file": "sdk/decisions.md",
+                  "api": "sdk/provider/typesafe"
+                },
+                {
+                  "slug": "images",
+                  "file": "sdk/images.md",
+                  "api": "sdk"
+                }
+              ]
+            },
+            {
+              "label": "Runtime",
+              "children": [
+                {
+                  "slug": "sdk/runtime",
+                  "file": "sdk/session-agent-design.md",
+                  "api": "sdk",
+                  "aliases": [
+                    "session-agent-design"
+                  ]
+                },
+                {
+                  "slug": "sdk/lifecycle",
+                  "file": "sdk/agent-lifecycle.md",
+                  "api": "sdk/work",
+                  "aliases": [
+                    "agent-lifecycle"
+                  ]
+                },
+                {
+                  "slug": "sdk/history",
+                  "file": "sdk/immutable-model.md",
+                  "api": "sdk/model",
+                  "aliases": [
+                    "immutable-model"
+                  ]
+                },
+                {
+                  "slug": "sdk/context",
+                  "file": "sdk/compaction.md",
+                  "api": "sdk/compaction",
+                  "aliases": [
+                    "compaction"
+                  ]
+                },
+                {
+                  "slug": "shared-storage",
+                  "file": "sdk/shared-storage.md"
+                },
+                {
+                  "slug": "sdk/resources",
+                  "file": "sdk/identities.md",
+                  "api": "sdk/workspace",
+                  "aliases": [
+                    "identities"
+                  ]
+                },
+                {
+                  "slug": "sdk/background",
+                  "file": "sdk/background-work.md",
+                  "api": "sdk/work",
+                  "aliases": [
+                    "background-work"
+                  ]
+                },
+                {
+                  "slug": "sdk/callbacks",
+                  "file": "sdk/callbacks.md",
+                  "api": "sdk",
+                  "aliases": [
+                    "callbacks"
+                  ]
+                },
+                {
+                  "slug": "sdk/configuration",
+                  "file": "sdk/runtime-configuration.md",
+                  "api": "sdk",
+                  "aliases": [
+                    "runtime-configuration"
+                  ]
+                },
+                {
+                  "slug": "sdk/messaging",
+                  "file": "sdk/messaging.md",
+                  "api": "sdk/messaging",
+                  "aliases": [
+                    "messaging"
+                  ]
+                },
+                {
+                  "slug": "advanced/tracing",
+                  "file": "sdk/tracing.md",
+                  "api": "sdk/tracing"
+                },
+                {
+                  "slug": "advanced/tool-workers",
+                  "file": "sdk/tool-workers.md",
+                  "api": "sdk/toolworker",
+                  "label": "Worker execution"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "code": {
+      "title": "Zenloop Code",
+      "start": "harness/first-task",
+      "items": [
+        {
+          "label": "Architecture",
+          "children": [
+            {
+              "slug": "harness/architecture/agents",
+              "file": "code/architecture/agents.md"
+            },
+            {
+              "slug": "harness/architecture/tools",
+              "file": "code/architecture/tools.md"
+            },
+            {
+              "slug": "harness/architecture/mcp",
+              "file": "code/architecture/mcp.md"
+            },
+            {
+              "slug": "harness/architecture/projects",
+              "file": "code/architecture/projects.md"
+            },
+            {
+              "slug": "harness/architecture/sessions",
+              "file": "code/architecture/sessions.md"
+            },
+            {
+              "label": "Message broker",
+              "children": [
+                {
+                  "slug": "broker/architecture",
+                  "file": "code/broker/architecture.md"
+                },
+                {
+                  "slug": "broker/delivery",
+                  "file": "code/broker/delivery.md",
+                  "api": "sdk/messaging"
+                }
+              ]
+            },
+            {
+              "label": "Isolation",
+              "children": [
+                {
+                  "slug": "harness/architecture/sandbox",
+                  "file": "code/architecture/sandbox.md"
+                },
+                {
+                  "slug": "harness/architecture/containers",
+                  "file": "code/architecture/containers.md"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Guides",
+          "children": [
+            {
+              "slug": "harness/first-task",
+              "file": "code/first-task.md"
+            },
+            {
+              "slug": "harness/tools",
+              "file": "code/builtin-tools.md",
+              "api": "sdk/tool/builtin"
+            },
+            {
+              "slug": "harness/embedding",
+              "file": "code/embedding.md",
+              "api": "code"
+            },
+            {
+              "slug": "harness/mcp-connectors",
+              "file": "code/mcp-connectors.md",
+              "api": "code/toolcontainer",
+              "label": "Gateway-backed connectors"
+            },
+            {
+              "label": "Message broker",
+              "children": [
+                {
+                  "slug": "broker",
+                  "file": "code/broker.md",
+                  "label": "Run the message broker"
+                },
+                {
+                  "slug": "broker/tutorial",
+                  "file": "code/broker/tutorial.md"
+                },
+                {
+                  "slug": "broker/operations",
+                  "file": "code/broker/operations.md"
+                },
+                {
+                  "slug": "deployment-broker",
+                  "file": "code/deployment-broker.md",
+                  "label": "Cross-process messaging demo"
+                }
+              ]
+            },
+            {
+              "label": "Deployment",
+              "children": [
+                {
+                  "slug": "deployment-local",
+                  "file": "code/deployment-local.md",
+                  "label": "Local keychain demo"
+                },
+                {
+                  "slug": "deployment-container",
+                  "file": "code/deployment-container.md",
+                  "api": "code/toolcontainer"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Reference",
+          "children": [
+            {
+              "slug": "harness/api",
+              "file": "code/README.md",
+              "packageIndex": true
+            },
+            {
+              "slug": "harness/cli",
+              "file": "code/usage.md",
+              "aliases": [
+                "usage"
+              ]
+            },
+            {
+              "slug": "harness/configuration",
+              "file": "code/configuration.md",
+              "api": "code/yaml",
+              "aliases": [
+                "configuration"
+              ]
+            },
+            {
+              "slug": "harness/reload",
+              "file": "sdk/catalog-refresh.md",
+              "api": "code/yaml",
+              "aliases": [
+                "catalog-refresh"
+              ]
+            },
+            {
+              "slug": "harness/deployment",
+              "file": "code/credentials.md",
+              "api": "sdk/credential",
+              "aliases": [
+                "credentials"
+              ]
+            },
+            {
+              "slug": "coding-tools",
+              "file": "code/coding-tools.md"
+            },
+            {
+              "slug": "mcp",
+              "file": "code/mcp.md",
+              "api": "sdk/mcp"
+            },
+            {
+              "slug": "harness/sandbox",
+              "file": "code/sandbox-execution.md",
+              "api": "sdk/tool/sandbox",
+              "aliases": [
+                "sandbox-execution"
+              ]
+            },
+            {
+              "label": "Message broker",
+              "children": [
+                {
+                  "slug": "broker/api",
+                  "file": "code/broker/api.md",
+                  "api": "code/broker"
+                },
+                {
+                  "slug": "broker/lifecycle",
+                  "file": "code/broker/lifecycle.md",
+                  "api": "code/broker"
+                },
+                {
+                  "slug": "broker/clients",
+                  "file": "code/broker/clients.md",
+                  "api": "code/brokerclient"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

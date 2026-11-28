@@ -3,11 +3,9 @@ package yaml
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
-	"maps"
-	"path/filepath"
+	"github.com/tfukaza/zenloop/code/internal/projectpaths"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"slices"
 
 	"github.com/tfukaza/zenloop/code"
@@ -19,7 +17,6 @@ import (
 
 const rootConfigPath = ".zenloop/config.yaml"
 const subagentDirectory = ".zenloop/agents"
-const skillDirectory = ".agents/skills"
 
 // SessionConfig supplies host-owned bindings to file configuration.
 type SessionConfig code.Bindings
@@ -42,9 +39,22 @@ func Load(ctx context.Context, workingDir string) (code.Config, error) {
 	return document, err
 }
 func load(ctx context.Context, files *workspace.FS) (code.Config, error) {
-	return loadConfig(ctx, files, true)
+	return loadWithCatalog(ctx, files, newDefinitionCatalog(files))
 }
-func loadConfig(ctx context.Context, files *workspace.FS, discoverSkills bool) (code.Config, error) {
+
+func loadWithCatalog(ctx context.Context, files *workspace.FS, catalog *definitionCatalog) (code.Config, error) {
+	out, err := loadDeclarations(ctx, files, catalog)
+	if err != nil {
+		return code.Config{}, err
+	}
+	out.Skills, err = skill.DiscoverOptional(ctx, files, projectpaths.Skills)
+	if err != nil {
+		return code.Config{}, err
+	}
+	return out, ctx.Err()
+}
+
+func loadDeclarations(ctx context.Context, files *workspace.FS, catalog *definitionCatalog) (code.Config, error) {
 	if err := ctx.Err(); err != nil {
 		return code.Config{}, err
 	}
@@ -52,45 +62,15 @@ func loadConfig(ctx context.Context, files *workspace.FS, discoverSkills bool) (
 	if err != nil {
 		return code.Config{}, err
 	}
-	out := code.Config{MCP: root.MCP, Session: root.Session.settings(), Defaults: root.Defaults, Root: root.Root, Clients: root.clients(), Agents: make(map[string]code.AgentConfigUpdate)}
-	entries, err := files.ReadDir(subagentDirectory)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	out := code.Config{MCP: root.MCP, Session: root.Session.settings(), Defaults: root.Defaults, Root: root.Root, Clients: fileClients(root.Session.Clients), Agents: make(map[string]agentrecipe.AgentConfigUpdate), AgentSources: make(map[string]string), SourceTargets: make(map[string]string)}
+	if err := catalog.addGroup(ctx, subagentDirectory, "Agent"); err != nil {
 		return code.Config{}, err
 	}
-	for _, entry := range entries {
-		ext := filepath.Ext(entry.Name())
-		if entry.IsDir() || (ext != ".md" && ext != ".yaml") {
-			continue
-		}
-		text, err := files.ReadText(ctx, subagentDirectory+"/"+entry.Name(), 0)
-		if err != nil {
-			return code.Config{}, fmt.Errorf("%s/%s: %w", subagentDirectory, entry.Name(), err)
-		}
-		var agent code.AgentConfigUpdate
-		if ext == ".yaml" {
-			agent, err = parseYAMLAgent(text)
-		} else {
-			agent, err = parseAgentFile(text)
-		}
-		if err != nil {
-			return code.Config{}, fmt.Errorf("%s/%s: %w", subagentDirectory, entry.Name(), err)
-		}
-		if _, ok := out.Agents[*agent.Name]; ok {
-			return code.Config{}, fmt.Errorf("duplicate agent %q", *agent.Name)
-		}
-		out.Agents[*agent.Name] = agent
+	for _, file := range catalog.named {
+		out.Agents[file.Name] = *file.agent
+		out.AgentSources[file.Name] = file.sourcePath
+		out.SourceTargets[file.sourcePath] = file.Path
 	}
-	index := map[string]skill.Definition{}
-	if discoverSkills {
-		index, err = discoverSkillIndex(ctx, files)
-	}
-	if err != nil {
-		return code.Config{}, err
-	}
-	for _, name := range slices.Sorted(maps.Keys(index)) {
-		out.Skills = append(out.Skills, index[name])
-	}
-
 	return out, ctx.Err()
 }
 
@@ -102,50 +82,20 @@ func LoadSession(ctx context.Context, cfg SessionConfig) (out code.SessionSetup,
 			err = &sdk.ConfigError{Err: err}
 		}
 	}()
-	if ctx == nil {
-		return out, fmt.Errorf("context is required")
+	out, _, _, err = OpenSession(ctx, cfg, OpenOptions{})
+	return out, err
+}
+
+func bindDocument(ctx context.Context, cfg SessionConfig, document code.Config, retained *model.ClientSet) (code.SessionSetup, error) {
+	bindings := code.Bindings(cfg)
+	if retained != nil {
+		bindings.Clients = retained
 	}
-	files, err := workspace.Open(cfg.WorkingDir)
-	if err != nil {
+	if err := resolveModelOptions(&document, bindings.Clients); err != nil {
 		return code.SessionSetup{}, err
 	}
-	defer files.Close()
-	loaded, err := loadSession(ctx, cfg, files)
-	return loaded.SessionSetup, err
-}
-
-type loadedSession struct {
-	code.SessionSetup
-	clients *model.ClientSet
-}
-
-func loadSession(ctx context.Context, cfg SessionConfig, files *workspace.FS) (loadedSession, error) {
-	document, err := load(ctx, files)
-	if err != nil {
-		return loadedSession{}, err
-	}
-	return bindDocument(ctx, cfg, document, files.WorkingDir(), nil)
-}
-func bindDocument(ctx context.Context, cfg SessionConfig, document code.Config, workingDir string, retained *model.ClientSet) (loadedSession, error) {
-	effective := cfg.Clients
-	if retained != nil {
-		effective = retained
-	}
-	if err := resolveModelOptions(&document, effective); err != nil {
-		return loadedSession{}, err
-	}
-	bindings := code.Bindings(cfg)
-	bindings.Clients = effective
-	bindings.WorkingDir = workingDir
-	bindings.Tools = append(bindings.Tools, sdk.ReloadSkillsTool(), sdk.ReloadDocsTool(), sdk.ReloadTool())
-	setup, err := code.BindSession(ctx, document, bindings)
-
-	if err != nil {
-		return loadedSession{}, err
-	}
-	cfg.WorkingDir = workingDir
-	bindReloadCallbacks(setup.Root, cfg)
-	return loadedSession{SessionSetup: setup, clients: setup.Root.Clients}, nil
+	bindings.Tools = append(slices.Clone(bindings.Tools), sdk.ReloadSkillsTool(), sdk.ReloadDocsTool(), sdk.ReloadTool())
+	return code.BindSession(ctx, document, bindings)
 }
 
 // NewSession explicitly loads file configuration and creates an idle session.
@@ -161,16 +111,16 @@ func loadBaseline(ctx context.Context, files *workspace.FS, clients *model.Clien
 	if err != nil {
 		return code.AgentConfig{}, nil, err
 	}
-	document := code.Config{Defaults: root.Defaults, Root: root.Root, Clients: root.clients()}
+	document := code.Config{Defaults: root.Defaults, Root: root.Root, Clients: fileClients(root.Session.Clients)}
 	if err := resolveModelOptions(&document, clients); err != nil {
 		return code.AgentConfig{}, nil, err
 	}
 	settings, err := code.ResolveAgentConfig(code.DefaultAgentConfig(), document.Defaults, document.Root)
-	return settings, root.clients(), err
+	return settings, fileClients(root.Session.Clients), err
 }
 
-// LoadMCPConfig reads construction-time server configuration without resolving
-// model options or opening connections. The CLI connects before binding agents.
+// LoadMCPConfig inspects construction-time server configuration without opening
+// connections or resolving model options.
 func LoadMCPConfig(ctx context.Context, workingDir string) (code.MCPConfig, error) {
 	if ctx == nil {
 		return code.MCPConfig{}, fmt.Errorf("context is required")

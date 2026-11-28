@@ -3,11 +3,15 @@ package code
 import (
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/sdk/credential"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider"
 )
+
+// CredentialStore is the native keychain identity used by Zenloop Code.
+const CredentialStore = credential.KeychainStore("com.zenloop.api-keys")
 
 // ClientDefinition configures one compiled provider connection without model settings.
 type ClientDefinition struct {
@@ -25,7 +29,7 @@ type projectClient struct {
 func DefaultClientDefinitions() map[string]ClientDefinition {
 	definitions := make(map[string]ClientDefinition)
 	for _, name := range Providers() {
-		definitions[name] = ClientDefinition{Provider: name}
+		definitions[name] = ClientDefinition{Provider: name, Connection: provider.EnvironmentConnection()}
 	}
 	return definitions
 }
@@ -42,7 +46,7 @@ func ConfigureClients(cfg Bindings, project map[string]ClientDefinition) (Bindin
 			if !ok {
 				return cfg, fmt.Errorf("client %q: provider %q is not compiled in", name, d.Provider)
 			}
-			d.Connection = d.Connection.Clone()
+			d.Connection = projectConnection(d.Connection)
 			client, err := constructor(d)
 			if err != nil {
 				return cfg, fmt.Errorf("client %q: %w", name, err)
@@ -121,12 +125,29 @@ func sameClientDefinition(a, b ClientDefinition) bool {
 	if a.Provider != b.Provider || a.BaseURL != b.BaseURL {
 		return false
 	}
-	x, y := a.Connection, b.Connection
-	if x.Authenticate != nil || y.Authenticate != nil || x.Credential.Source != y.Credential.Source || x.Credential.Variable != y.Credential.Variable || x.Credential.Source == "callback" {
+	x, y := projectConnection(a.Connection), projectConnection(b.Connection)
+	if x.Authenticate != nil || y.Authenticate != nil || x.Credential.Source != y.Credential.Source || x.Credential.Variable != y.Credential.Variable || x.Credential.Store != y.Credential.Store || x.Credential.Source == "callback" {
 		return false
 	}
 	if x.Gateway == nil || y.Gateway == nil {
 		return x.Gateway == nil && y.Gateway == nil
 	}
-	return x.Gateway.Authenticate == nil && y.Gateway.Authenticate == nil && x.Gateway.Credential.Source != "callback" && x.Gateway.URL == y.Gateway.URL && x.Gateway.Credential.Source == y.Gateway.Credential.Source && x.Gateway.Credential.Variable == y.Gateway.Credential.Variable
+	return x.Gateway.Authenticate == nil && y.Gateway.Authenticate == nil && x.Gateway.Credential.Source != "callback" && x.Gateway.URL == y.Gateway.URL && x.Gateway.Credential.Source == y.Gateway.Credential.Source && x.Gateway.Credential.Variable == y.Gateway.Credential.Variable && x.Gateway.Credential.Store == y.Gateway.Credential.Store
+}
+
+func projectConnection(c provider.ConnectionConfig) provider.ConnectionConfig {
+	c = c.Clone()
+	if c.Gateway != nil {
+		if c.Gateway.Credential.Source == credential.Keychain && c.Gateway.Credential.Store == "" {
+			c.Gateway.Credential.Store = CredentialStore
+		}
+		return c
+	}
+	if c.Authenticate == nil && c.Credential.IsZero() {
+		return provider.EnvironmentConnection()
+	}
+	if c.Credential.Source == credential.Keychain && c.Credential.Store == "" {
+		c.Credential.Store = CredentialStore
+	}
+	return c
 }

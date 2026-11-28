@@ -10,26 +10,27 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: sdk/go.mod
           cache: true
+          cache-dependency-path: |
+            sdk/go.sum
+            go.sum
       - run: sh scripts/generate-tools.sh -check
-      - run: go test -race ./...
-      - run: go vet ./...
-      - run: go -C garden test -race ./...
-      - run: go -C garden vet ./...
-      - run: go -C garden build ./cli ./examples/... ./evaluation/...
-      - run: go test -tags zenloop_all ./code/cli
+      - run: go test -race ./sdk/... ./...
+      - run: go vet ./sdk/... ./...
+      - run: go -C code/broker vet ./...
+      - run: go build ./code/broker/cli ./code/broker/examples/... ./experiments/broker/...
+      - run: go test -tags zenloop_all ./code/cmd/zlc
       - run: sh scripts/check-builds.sh
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install psutil==7.2.2
       - name: Repository deployment demo (no credentials)
-        run: python -m unittest discover -s scripts -p 'test_repository_demo.py' -v
+        run: python -m unittest discover -s code/examples/deployment -p 'test_repository_demo.py' -v
       - name: OpenShell deployment lifecycle tests (no runtime or credentials)
-        run: python3 -m unittest discover -s scripts -p 'test_openshell_demo.py' -v
-      - run: go -C examples/deployment/repository test ./...
-      - run: python -m unittest discover -s garden/evaluation -p 'test_resources*.py'
+        run: python3 -m unittest discover -s code/examples/deployment -p 'test_openshell_demo.py' -v
+      - run: python -m unittest discover -s experiments/broker -p 'test_resources*.py'
       - run: python -m unittest discover -s experiments/search -p 'test_*.py'
       - name: Tool discovery controller tests (offline)
         run: python3 -m unittest discover -s experiments/tool-discovery -p 'test_*.py' -v
@@ -40,7 +41,7 @@ jobs:
           go build -o "$RUNNER_TEMP/search-probe" ./experiments/search
           python experiments/search/measure.py --worker "$RUNNER_TEMP/search-probe" --output "$RUNNER_TEMP/search-resources" --repeats 1
       - name: Deterministic resource checks
-        run: python garden/evaluation/resources.py --suite quick --output "$RUNNER_TEMP/resources-quick"
+        run: python experiments/broker/resources.py --suite quick --output "$RUNNER_TEMP/resources-quick"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -48,16 +49,16 @@ jobs:
           path: |
             ${{ runner.temp }}/resources-quick
             ${{ runner.temp }}/search-resources
-  garden:
+  broker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: garden/go.mod
+          go-version-file: go.mod
           cache-dependency-path: |
+            sdk/go.sum
             go.sum
-            garden/go.sum
       - name: Build pinned Valkey
         run: |
           curl --fail --location https://github.com/valkey-io/valkey/archive/refs/tags/9.1.3.tar.gz --output "$RUNNER_TEMP/valkey.tar.gz"
@@ -65,14 +66,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/valkey.tar.gz" -C "$RUNNER_TEMP"
           make -C "$RUNNER_TEMP/valkey-9.1.3" -j2 MALLOC=libc BUILD_TLS=no
           echo "ZENLOOP_TEST_VALKEY_BINARY=$RUNNER_TEMP/valkey-9.1.3/src/valkey-server" >> "$GITHUB_ENV"
-      - run: python3 -m unittest discover -s garden/scripts -p 'test_*.py'
-      - run: python3 garden/scripts/test-integration.py
+      - run: python3 -m unittest discover -s code/broker/scripts -p 'test_*.py'
+      - run: python3 code/broker/scripts/test-integration.py
+      - run: go test -race ./code/cmd/zlc -run '^TestServeSharedBroker$' -count=1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install psutil==7.2.2
       - name: Deterministic remote resource check
-        run: python garden/evaluation/resources.py --case history-one-remote --valkey "$ZENLOOP_TEST_VALKEY_BINARY" --output "$RUNNER_TEMP/resources-remote"
+        run: python experiments/broker/resources.py --case history-one-remote --valkey "$ZENLOOP_TEST_VALKEY_BINARY" --output "$RUNNER_TEMP/resources-remote"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -84,16 +86,31 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: sdk/go.mod
           cache: true
-      - run: docker build -t zenloop-sandbox:test -f containers/sandbox/Dockerfile .
+          cache-dependency-path: |
+            sdk/go.sum
+            go.sum
+      - run: docker build -t zenloop-sandbox:test -f sdk/tool/sandbox/Dockerfile .
       - run: go test -race ./sdk/tool/sandbox/docker -count=1
         env:
           ZENLOOP_DOCKER_TESTS: '1'
           ZENLOOP_SANDBOX_IMAGE: zenloop-sandbox:test
-      - run: go test -race -tags zenloop_sandbox_docker ./code/cli -run '^(TestCLISandbox.*|TestCLIExplicitDockerAdapter|TestCLIDockerHelpAndMissingImage)$' -count=1
-      - run: go run ./examples/sandbox -image zenloop-sandbox:test
+      - run: go test -race -tags zenloop_sandbox_docker ./code/cmd/zlc -run '^(TestCLISandbox.*|TestCLIExplicitDockerAdapter|TestCLIDockerHelpAndMissingImage)$' -count=1
+      - run: go run ./code/examples/sandbox -image zenloop-sandbox:test
 
+  managed-tool-containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sdk/go.mod
+      - run: docker build -t zenloop-tool-worker:test --target qualification -f code/toolcontainer/Dockerfile .
+      - run: go test -race ./code/toolcontainer ./code/server -run 'Test(DockerExecutesOfflineTools|DockerGatewayConnector|Offline)' -count=1
+        env:
+          ZENLOOP_TOOL_CONTAINER_IMAGE: zenloop-tool-worker:test
+          ZENLOOP_TOOL_CONTAINER_EXTENSIONS: "1"
   container-demo:
     runs-on: ubuntu-latest
     steps:
@@ -101,8 +118,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: docker build -f containers/code/Dockerfile -t zenloop-code:demo .
-      - run: python3 -m unittest discover -s scripts -p 'test_container_demo.py' -v
+      - run: docker build -f code/Dockerfile -t zenloop-code:demo .
+      - run: python3 -m unittest discover -s code/examples/deployment -p 'test_container_demo.py' -v
         env:
           ZENLOOP_DOCKER_TESTS: '1'
           ZENLOOP_CODE_IMAGE: zenloop-code:demo
@@ -114,26 +131,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: docker build -f containers/code/Dockerfile -t zenloop-code:demo .
-      - run: docker build -f examples/deployment/Dockerfile -t zenloop-deployment-example:demo .
+      - run: docker build -f code/Dockerfile -t zenloop-code:demo .
+      - run: docker build -f code/examples/deployment/Dockerfile -t zenloop-deployment-example:demo .
       - name: Pull pinned gateway and synthetic fixture runtime
         run: |
           docker pull cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
           docker pull python:3.12-slim
-      - run: python3 -m unittest discover -s scripts -p 'test_agentgateway_demo.py' -v
+      - run: python3 -m unittest discover -s code/examples/deployment -p 'test_agentgateway_demo.py' -v
+        env:
+          ZENLOOP_DOCKER_TESTS: '1'
+      - run: python3 code/examples/deployment/mcp-connectors/test_gateway.py
         env:
           ZENLOOP_DOCKER_TESTS: '1'
 
-  garden-demo:
+  broker-demo:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: docker build -f containers/garden.Dockerfile -t zenloop-garden:demo .
-      - run: docker build -f examples/deployment/team/Dockerfile -t zenloop-team:demo .
-      - run: python3 -m unittest discover -s scripts -p 'test_garden_demo.py' -v
+      - run: docker build -f code/broker/Dockerfile -t zlc-broker:demo .
+      - run: docker build -f code/examples/deployment/team/Dockerfile -t zenloop-team:demo .
+      - run: python3 -m unittest discover -s code/examples/deployment -p 'test_broker_demo.py' -v
         env:
           ZENLOOP_DOCKER_TESTS: '1'
 
@@ -143,8 +163,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: sdk/go.mod
           cache: true
+          cache-dependency-path: |
+            sdk/go.sum
+            go.sum
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -154,7 +177,7 @@ jobs:
           echo "3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a  $RUNNER_TEMP/protoc.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
           echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
-      - run: sh scripts/generate-worker-protocol.sh -check
-      - run: python3 -m unittest discover -s scripts -p test_toolworker_demo.py -v
+      - run: sh sdk/toolworker/generate-worker-protocol.sh -check
+      - run: python3 -m unittest discover -s sdk/examples/toolworker -p test_toolworker_demo.py -v
       - name: Authenticated two-service SDK tool worker
-        run: python3 scripts/toolworker_demo.py
+        run: python3 sdk/examples/toolworker/toolworker_demo.py

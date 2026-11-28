@@ -1,0 +1,33 @@
+services:
+  bao-agent:
+    image: openbao/openbao:2.7.0@sha256:71156a1c6623a5fa3f5e61b0c6a8ead0faf0df29a778339188443551995d1315
+    entrypoint: [bao, agent, -config=/etc/bao/agent.hcl]
+    user: "${MCP_GATEWAY_UID:?set the unprivileged UID}:${MCP_GATEWAY_GID:?set the group ID}"
+    environment:
+      BAO_ADDR: "${MCP_BAO_ADDR:?set the trusted OpenBao HTTPS address}"
+      BAO_CACERT: /bootstrap/bao-ca.pem
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ./agent.hcl:/etc/bao/agent.hcl:ro
+      - ${MCP_GATEWAY_PRIVATE:?set the private staging directory}/bootstrap:/bootstrap:ro
+      - ${MCP_GATEWAY_PRIVATE:?set the private staging directory}/rendered:/rendered
+    networks: [secret-store]
+  gateway:
+    image: cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+    container_name: "${MCP_GATEWAY_CONTAINER:-zenloop-mcp-gateway}"
+    command: [-f, /gateway/config.json]
+    user: "${MCP_GATEWAY_UID:?set the unprivileged UID}:${MCP_GATEWAY_GID:?set the group ID}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - ${MCP_GATEWAY_PRIVATE:?set the private staging directory}/gateway:/gateway:ro
+      - ${MCP_GATEWAY_PRIVATE:?set the private staging directory}/rendered:/rendered:ro
+    networks: [upstream]
+networks:
+  secret-store:
+  upstream:

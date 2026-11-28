@@ -36,9 +36,9 @@ func readResourceDirectory(c tool.Context, args ReadFileInput, maxBytes int64) (
 	}
 	key, err := pageQueryKey("directory", struct {
 		Path     string
-		Version  uint64
+		Version  string
 		MaxBytes int64
-	}{args.Path, c.Resources.Version(), maxBytes})
+	}{args.Path, paginationVersion(c), maxBytes})
 	if err != nil {
 		return nil, err
 	}
@@ -77,3 +77,7 @@ func readResourceDirectory(c tool.Context, args ReadFileInput, maxBytes int64) (
 }
 
 func resourceVersion(c tool.Context) string { return strconv.FormatUint(c.Resources.Version(), 10) }
+
+func paginationVersion(c tool.Context) string {
+	return ":" + strconv.FormatUint(c.Files.Revision(), 10) + ":" + resourceVersion(c)
+}

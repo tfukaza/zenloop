@@ -1,6 +1,6 @@
 # Phase 1: SDK definitions and package boundaries
 
-Status: implemented. [Plan index](../../tools-subagents-todo.md).
+Status: implemented. [Plan index](../../plans/tools-subagents-todo.md).
 
 ## Outcome and public API
 
@@ -119,4 +119,4 @@ YAML-dependency isolation are required validation for this phase.
 
 This phase introduced no subagent declarations or automatic discovery. Those
 arrived in phases 2 and 3 respectively. Runtime spawning is covered by the later
-[background-work implementation](../../background-work.md).
+[background-work implementation](../../sdk/background-work.md).

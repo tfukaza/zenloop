@@ -65,7 +65,7 @@ func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 	defer cancel()
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "workspace")
-	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nskills: [conventions]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
 	writeCatalog := func(root, source string) {
 		writeHarnessFile(t, root, ".zenloop/agents/reviewer.md", "---\nname: reviewer\ndescription: "+source+" reviewer\nsubagents: []\nskills: []\ntools: []\n---\n"+source+" guidance")
 		writeHarnessFile(t, root, ".agents/skills/conventions/SKILL.md", "---\nname: conventions\ndescription: "+source+" conventions\n---\nBody")
@@ -111,7 +111,7 @@ func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCatalog(moved, "Retained")
-	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nskills: [conventions]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
 	writeCatalog(dir, "Replacement")
 	err = s.Start("Refresh the available catalogs.")
 	if err != nil {
@@ -120,7 +120,7 @@ func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 	if _, err := s.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	d := s.Definition()
+	d := s.EffectiveDefinition()
 	if calls != 2 || len(d.Subagents) != 1 || len(d.Skills) != 1 || d.Subagents[0].Parameters.SystemPrompt != "Replacement guidance" || d.Skills[0].Description != "Replacement conventions" {
 		t.Fatalf("wrong retained catalog: calls=%d subagents=%+v skills=%+v", calls, d.Subagents, d.Skills)
 	}

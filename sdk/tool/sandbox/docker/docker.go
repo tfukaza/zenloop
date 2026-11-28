@@ -23,11 +23,13 @@ import (
 // Config configures the local Docker backend. Image must already exist
 // locally. Zero limits select one CPU, 512 MiB memory, and 64 processes.
 type Config struct {
-	Image       string
-	DockerPath  string
-	CPUs        int
-	MemoryBytes int64
-	PIDs        int
+	Image            string
+	DockerPath       string
+	Endpoint         string
+	DiscoverEndpoint bool
+	CPUs             int
+	MemoryBytes      int64
+	PIDs             int
 }
 
 // Backend starts disposable local containers. Use New to construct
@@ -76,8 +78,11 @@ func (d *Backend) initialize(ctx context.Context, configDir string) error {
 	if d.imageID != "" {
 		return nil
 	}
-	endpoint := os.Getenv("DOCKER_HOST")
-	if endpoint == "" || os.Getenv("DOCKER_CONTEXT") != "" {
+	endpoint := d.config.Endpoint
+	if endpoint == "" && d.config.DiscoverEndpoint {
+		endpoint = os.Getenv("DOCKER_HOST")
+	}
+	if d.config.Endpoint == "" && d.config.DiscoverEndpoint && (endpoint == "" || os.Getenv("DOCKER_CONTEXT") != "") {
 		cmd := exec.CommandContext(ctx, d.config.DockerPath, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
 		b, err := cmd.Output()
 		if err != nil {

@@ -19,3 +19,7 @@ func open(name string, flag int, perm os.FileMode) (*os.File, error) {
 	}
 	return os.OpenFile(name, flag, perm)
 }
+
+func openRoot(root *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
+	return root.OpenFile(name, flag, perm)
+}

@@ -4,20 +4,23 @@ package code
 import (
 	"context"
 	"fmt"
+	"github.com/tfukaza/zenloop/code/internal/projectpaths"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
 	"github.com/tfukaza/zenloop/sdk/tool/sandbox"
+	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
 // ResolveModelCallback optionally overrides harness model selection without inference.
@@ -28,10 +31,12 @@ type ResolveModelCallback func(context.Context, ModelDefinition) (model.Model, e
 // Bindings supplies host-owned implementations without reading configuration files.
 // RootOverrides affect only the root; named children inherit Config.Defaults.
 type Bindings struct {
-	MCP           MCPCatalog
-	Tracing       *tracing.Provider
-	Logger        *slog.Logger
-	sessionPolicy sdk.CapabilityPolicy
+	MCP              MCPCatalog
+	Tracing          *tracing.Provider
+	Logger           *slog.Logger
+	sessionPolicy    sdk.CapabilityPolicy
+	ModelRuns        *ModelRunTools
+	ModelRunRootRole ModelRunRole
 	// ManageContext overrides configured compaction. Nil selects the built-in policy.
 	ManageContext sdk.ManageContextCallback
 	// CompactionLogger routes the built-in helper's logs; nil uses slog.Default().
@@ -42,49 +47,89 @@ type Bindings struct {
 
 	// Sandbox selects host-owned command isolation, shared across definitions
 	// and reloads. Nil keeps host shell execution; Zenloop itself stays in-process.
-	Sandbox       *sandbox.Executor
-	WorkingDir    string
-	TranscriptDir string
-	QueueLimits   sdk.QueueLimits
-	WorkLimits    sdk.WorkLimits
-	Docs          fs.FS
-	Skills        []skill.Definition
-	Tools         []tool.Tool
-	Messaging     messaging.Broker
-	RootOverrides AgentConfigUpdate
-	Model         model.Model          // Optional Go override for the root model.
-	ResolveModel  ResolveModelCallback // Nil selects the compiled provider adapters.
-	Subagents     []*sdk.Agent         // Compiled root helpers, retained on reload.
+	Sandbox         *sandbox.Executor
+	RootedWorkspace bool
+	WorkingDir      string
+	TranscriptDir   string
+	QueueLimits     sdk.QueueLimits
+	WorkLimits      sdk.WorkLimits
+	Docs            fs.FS
+	Skills          []skill.Definition
+	Tools           []tool.Tool
+	Messaging       messaging.Broker
+	RootOverrides   agentrecipe.AgentConfigUpdate
+	Model           model.Model          // Optional Go override for the root model.
+	ResolveModel    ResolveModelCallback // Nil selects the compiled provider adapters.
+	Subagents       []*sdk.Agent         // Compiled root helpers, retained on reload.
 }
 
 // Config is a file-independent coding-session recipe. BindSession snapshots it.
 type Config struct {
-	MCP      MCPConfig
-	Session  SessionSettings
-	Defaults AgentConfigUpdate
-	Root     AgentConfigUpdate
-	Agents   map[string]AgentConfigUpdate
-	Skills   []skill.Definition
-	Clients  map[string]ClientDefinition
+	RootSource    string            `yaml:"root_source,omitempty"`
+	AgentSources  map[string]string `yaml:"agent_sources,omitempty"`
+	SourceTargets map[string]string `yaml:"source_targets,omitempty"`
+	HostInputs    []string          `yaml:"host_inputs,omitempty"`
+	MCP           MCPConfig
+	Session       SessionSettings
+	Defaults      agentrecipe.AgentConfigUpdate
+	Root          agentrecipe.AgentConfigUpdate
+	Agents        map[string]agentrecipe.AgentConfigUpdate
+	Skills        []skill.Definition
+	Clients       map[string]ClientDefinition
 }
 
 // SessionSettings contains construction-time resource settings.
 type SessionSettings struct {
-	Policy      sdk.CapabilityPolicy
-	QueueLimits sdk.QueueLimits
-	WorkLimits  sdk.WorkLimits
-	Delivery    sdk.DeliveryConfig
+	ModelRuns          ModelRunGrants
+	IdleHibernateAfter time.Duration
+	Policy             sdk.CapabilityPolicy
+	QueueLimits        sdk.QueueLimits
+	WorkLimits         sdk.WorkLimits
+	Delivery           sdk.DeliveryConfig
 }
 
 type fileAgent struct {
+	root     bool
 	path     string
 	settings AgentConfig
 }
 
 // SessionSetup separates the bound root definition from session-wide settings.
 type SessionSetup struct {
-	Config sdk.SessionConfig
-	Root   *sdk.Agent
+	InitialChildren []sdk.SpawnRequest
+	Config          sdk.SessionConfig
+	Root            *sdk.Agent
+}
+
+// AgentSettings contains the inherited settings before model and tool binding.
+type AgentSettings struct {
+	Defaults AgentConfig
+	Root     AgentConfig
+	Children map[string]AgentConfig
+}
+
+// ResolveAgents resolves root and child declarations with their shared defaults.
+func (document Config) ResolveAgents(rootOverrides agentrecipe.AgentConfigUpdate) (AgentSettings, error) {
+	baseline, err := ResolveAgentConfig(DefaultAgentConfig(), document.Defaults)
+	if err != nil {
+		return AgentSettings{}, fmt.Errorf("defaults: %w", err)
+	}
+	root, err := ResolveAgentConfig(baseline, document.Root, rootOverrides)
+	if err != nil {
+		return AgentSettings{}, fmt.Errorf("root: %w", err)
+	}
+	children := make(map[string]AgentConfig, len(document.Agents))
+	childDefaults := baseline
+	childDefaults.OutputSchema = nil
+	for name, override := range document.Agents {
+		override.Name = &name
+		child, err := ResolveAgentConfig(childDefaults, override)
+		if err != nil {
+			return AgentSettings{}, fmt.Errorf("agent %s: %w", name, err)
+		}
+		children[name] = child
+	}
+	return AgentSettings{Defaults: baseline, Root: root, Children: children}, nil
 }
 
 // BindSession validates and binds Go configuration without reading files or inference.
@@ -107,24 +152,14 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 	if _, err := tool.NewRegistry(cfg.Tools); err != nil {
 		return SessionSetup{}, err
 	}
-	baseline, err := ResolveAgentConfig(DefaultAgentConfig(), document.Defaults)
+	resolved, err := document.ResolveAgents(cfg.RootOverrides)
 	if err != nil {
 		return SessionSetup{}, err
 	}
-	rootSettings, err := ResolveAgentConfig(baseline, document.Root, cfg.RootOverrides)
-	if err != nil {
-		return SessionSetup{}, err
-	}
+	rootSettings := resolved.Root
 	mcpAgentDefaults(&rootSettings, cfg)
-	agents := make(map[string]fileAgent, len(document.Agents))
-	for name, override := range document.Agents {
-		override.Name = &name
-		childDefaults := baseline
-		childDefaults.OutputSchema = nil
-		settings, err := ResolveAgentConfig(childDefaults, override)
-		if err != nil {
-			return SessionSetup{}, fmt.Errorf("agent %s: %w", name, err)
-		}
+	agents := make(map[string]fileAgent, len(resolved.Children))
+	for name, settings := range resolved.Children {
 		mcpAgentDefaults(&settings, cfg)
 		agents[name] = fileAgent{path: name, settings: settings}
 	}
@@ -150,7 +185,22 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 			return SessionSetup{}, err
 		}
 	}
-	binder := newGraphBinder(cfg, agents, skills)
+	if cfg.ModelRuns != nil {
+		known := make(map[string]bool, len(document.AgentSources)+1)
+		known[document.RootSource] = true
+		known[document.SourceTargets[document.RootSource]] = true
+		for _, path := range document.AgentSources {
+			known[path] = true
+			known[document.SourceTargets[path]] = true
+		}
+		document.HostInputs = slices.Clone(document.HostInputs)
+		for _, path := range cfg.ModelRuns.DefinitionInputs {
+			if !known[path] {
+				document.HostInputs = append(document.HostInputs, path)
+			}
+		}
+	}
+	binder := newGraphBinder(cfg, document, agents, skills)
 	root, err := binder.bindRoot(ctx, rootSettings)
 	if err != nil {
 		return SessionSetup{}, err
@@ -177,7 +227,10 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 	if err := ctx.Err(); err != nil {
 		return SessionSetup{}, err
 	}
-	return SessionSetup{Root: root, Config: sdk.SessionConfig{Tracing: cfg.Tracing, Logger: cfg.Logger, WorkingDir: cfg.WorkingDir, TranscriptDir: transcripts, QueueLimits: document.Session.QueueLimits, WorkLimits: document.Session.WorkLimits, Delivery: document.Session.Delivery, Policy: document.Session.Policy, Messaging: cfg.Messaging}}, nil
+	if cfg.WorkingDir == "" {
+		cfg.WorkingDir = "."
+	}
+	return SessionSetup{Root: root, Config: sdk.SessionConfig{Tracing: cfg.Tracing, Logger: cfg.Logger, WorkingDir: cfg.WorkingDir, DocsRoot: projectpaths.Docs, ManagedPaths: []workspace.Rule{{Path: projectpaths.Skills, Tree: true, Container: true}, {Path: ".zenloop/agents", Tree: true, Container: true}, {Path: ".zenloop/config.yaml"}, {Path: ".zenloop/team", Tree: true}, {Path: ".zenloop/workflows", Tree: true}}, RootedWorkspace: cfg.RootedWorkspace, TranscriptDir: transcripts, Hibernation: sdk.HibernationConfig{IdleTimeout: document.Session.IdleHibernateAfter}, QueueLimits: document.Session.QueueLimits, WorkLimits: document.Session.WorkLimits, Delivery: document.Session.Delivery, Policy: document.Session.Policy, Messaging: cfg.Messaging}}, nil
 }
 func validateReferences(settings AgentConfig, agents map[string]fileAgent, skills map[string]skill.Definition) error {
 	for _, name := range settings.Skills {
@@ -193,8 +246,25 @@ func validateReferences(settings AgentConfig, agents map[string]fileAgent, skill
 	return nil
 }
 
+func selectSkills(assigned []string, overrides map[string]bool) (map[string]bool, error) {
+	selected := make(map[string]bool, len(assigned)+len(overrides))
+	for _, name := range assigned {
+		if selected[name] {
+			return nil, fmt.Errorf("duplicate skill %q", name)
+		}
+		selected[name] = true
+	}
+	for name, enabled := range overrides {
+		if enabled && !selected[name] {
+			return nil, fmt.Errorf("skill %q is outside the skills list", name)
+		}
+		selected[name] = enabled
+	}
+	return selected, nil
+}
+
 // ApplyAgentConfig binds a typed patch and queues it without reading files.
-func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfigUpdate, bindings Bindings) (*sdk.OperationHandle, error) {
+func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch agentrecipe.AgentConfigUpdate, bindings Bindings) (*sdk.OperationHandle, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("context is required")
 	}
@@ -247,8 +317,8 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 	if _, explicit := patch.Capabilities.Tools["view_image"]; explicit && patch.Tools == nil && patch.DeferredTools == nil {
 		next := slices.Clone(current.Tools)
 		for i, t := range next {
-			if _, ok := tool.Implementation(t).(defaultViewImage); ok {
-				replacement, err := tool.Rebind(t, builtin.ViewImage{})
+			if image, ok := tool.Implementation(t).(defaultViewImage); ok {
+				replacement, err := tool.Rebind(t, image.Tool)
 				if err != nil {
 					return nil, err
 				}
@@ -288,12 +358,9 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 		*selections = next
 		return nil
 	}
-	var tools, skills, children []string
+	var tools, children []string
 	for _, t := range append(slices.Clone(current.Tools), current.DeferredTools...) {
 		tools = append(tools, t.Definition().Name)
-	}
-	for _, s := range current.Skills {
-		skills = append(skills, s.Name)
 	}
 	for _, c := range current.Subagents {
 		children = append(children, c.Name)
@@ -303,8 +370,13 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 			return nil, err
 		}
 	}
-	if err := selectNames(patch.Skills, skills, &update.Capabilities.Skills); err != nil {
-		return nil, err
+	if patch.Skills != nil {
+		selected, err := selectSkills(*patch.Skills, patch.Capabilities.Skills)
+		if err != nil {
+			return nil, err
+		}
+		update.ReplaceSkillSelections = true
+		update.Capabilities.Skills = selected
 	}
 	if err := selectNames(patch.Subagents, children, &update.Capabilities.Subagents); err != nil {
 		return nil, err
@@ -341,7 +413,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch AgentConfig
 		}
 		update.Parameters.SubagentLifetime = &value
 	}
-	if patch.Compaction != (CompactionOverrides{}) {
+	if patch.Compaction != (agentrecipe.CompactionOverrides{}) {
 		return nil, fmt.Errorf("runtime compaction changes require ReplaceCompaction, a complete policy replacement")
 	}
 	if patch.ReplaceCompaction != nil {

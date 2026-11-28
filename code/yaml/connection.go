@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/tfukaza/zenloop/code/internal/projectpaths"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"io/fs"
 	"slices"
+	"time"
 
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/sdk"
@@ -32,8 +35,10 @@ type clientDefinition struct {
 }
 
 type sessionDocument struct {
-	Policy      sdk.CapabilityPolicy `yaml:"policy"`
-	QueueLimits struct {
+	ModelRuns          code.ModelRunGrants  `yaml:"model_runs"`
+	IdleHibernateAfter time.Duration        `yaml:"idle_hibernate_after"`
+	Policy             sdk.CapabilityPolicy `yaml:"policy"`
+	QueueLimits        struct {
 		MaxPending int `yaml:"max_pending"`
 		MaxBytes   int `yaml:"max_bytes"`
 		BatchSize  int `yaml:"batch_size"`
@@ -54,29 +59,37 @@ type sessionDocument struct {
 }
 
 func (s sessionDocument) settings() code.SessionSettings {
-	return code.SessionSettings{Policy: s.Policy, QueueLimits: sdk.QueueLimits{MaxPending: s.QueueLimits.MaxPending, MaxBytes: s.QueueLimits.MaxBytes, BatchSize: s.QueueLimits.BatchSize}, WorkLimits: sdk.WorkLimits{MaxBackgroundTools: s.WorkLimits.MaxBackgroundTools, MaxSubagentTasks: s.WorkLimits.MaxSubagentTasks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: s.Delivery.DisableIdleWakeup, Limits: sdk.DeliveryLimits{MaxMessages: s.Delivery.Limits.MaxMessages, MaxBytes: s.Delivery.Limits.MaxBytes, MaxRenderedBytes: s.Delivery.Limits.MaxRenderedBytes}}}
+	return code.SessionSettings{ModelRuns: s.ModelRuns, IdleHibernateAfter: s.IdleHibernateAfter, Policy: s.Policy, QueueLimits: sdk.QueueLimits{MaxPending: s.QueueLimits.MaxPending, MaxBytes: s.QueueLimits.MaxBytes, BatchSize: s.QueueLimits.BatchSize}, WorkLimits: sdk.WorkLimits{MaxBackgroundTools: s.WorkLimits.MaxBackgroundTools, MaxSubagentTasks: s.WorkLimits.MaxSubagentTasks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: s.Delivery.DisableIdleWakeup, Limits: sdk.DeliveryLimits{MaxMessages: s.Delivery.Limits.MaxMessages, MaxBytes: s.Delivery.Limits.MaxBytes, MaxRenderedBytes: s.Delivery.Limits.MaxRenderedBytes}}}
 }
 
 type rootConfig struct {
-	MCP      code.MCPConfig         `yaml:"mcp"`
-	Session  sessionDocument        `yaml:"session"`
-	Defaults code.AgentConfigUpdate `yaml:"defaults"`
-	Root     code.AgentConfigUpdate `yaml:"root"`
+	MCP      code.MCPConfig                `yaml:"mcp"`
+	Session  sessionDocument               `yaml:"session"`
+	Defaults agentrecipe.AgentConfigUpdate `yaml:"defaults"`
+	Root     agentrecipe.AgentConfigUpdate `yaml:"root"`
 }
 
-func (r rootConfig) clients() map[string]code.ClientDefinition {
-	if r.Session.Clients == nil {
+func fileClients(definitions map[string]clientDefinition) map[string]code.ClientDefinition {
+	if definitions == nil {
 		return nil
 	}
-	out := make(map[string]code.ClientDefinition, len(r.Session.Clients))
-	for name, d := range r.Session.Clients {
-		c := provider.ConnectionConfig{Credential: credential.Config{Source: credential.Source(d.Connection.Credential.Source), Variable: variableValue(d.Connection.Credential.Variable)}}
+	out := make(map[string]code.ClientDefinition, len(definitions))
+	for name, d := range definitions {
+		c := provider.ConnectionConfig{Credential: fileCredential(d.Connection.Credential)}
 		if g := d.Connection.Gateway; g != nil {
-			c.Gateway = &provider.GatewayConfig{URL: g.URL, Credential: credential.Config{Source: credential.Source(g.Credential.Source), Variable: variableValue(g.Credential.Variable)}}
+			c.Gateway = &provider.GatewayConfig{URL: g.URL, Credential: fileCredential(g.Credential)}
 		}
 		out[name] = code.ClientDefinition{Provider: d.Provider, BaseURL: d.BaseURL, Connection: c}
 	}
 	return out
+}
+
+func fileCredential(d credentialDefinition) credential.Config {
+	c := credential.Config{Source: credential.Source(d.Source), Variable: variableValue(d.Variable)}
+	if c.Source == credential.Keychain {
+		c.Store = code.CredentialStore
+	}
+	return c
 }
 
 func variableValue(value *string) string {
@@ -90,8 +103,8 @@ func readRootConfig(ctx context.Context, files *workspace.FS) (rootConfig, error
 	for _, move := range [][2]string{
 		{".agent/config.yaml", rootConfigPath},
 		{".agent/subagent", subagentDirectory},
-		{".agent/docs", ".zenloop/docs"},
-		{".agent/skills", skillDirectory},
+		{".agent/docs", projectpaths.Docs},
+		{".agent/skills", projectpaths.Skills},
 	} {
 		if _, err := files.Stat(move[0]); err == nil {
 			return rootConfig{}, fmt.Errorf("legacy Zenloop configuration at %s: migrate to %s", move[0], move[1])
@@ -118,7 +131,7 @@ func readRootConfig(ctx context.Context, files *workspace.FS) (rootConfig, error
 			return rootConfig{}, errors.New("only env credentials accept variable")
 		}
 	}
-	for name, d := range out.clients() {
+	for name, d := range fileClients(out.Session.Clients) {
 		if !slices.Contains(code.Providers(), d.Provider) {
 			return rootConfig{}, fmt.Errorf("client %q: provider is not compiled in", name)
 		}
@@ -150,5 +163,5 @@ func LoadClientDefinitions(ctx context.Context, workingDir string) (connection m
 	if err != nil {
 		return connection, err
 	}
-	return root.clients(), nil
+	return fileClients(root.Session.Clients), nil
 }

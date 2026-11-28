@@ -34,8 +34,8 @@ Search tests and production tools require no external search executable.
 The permanent fresh-process controller requires the existing `psutil` dependency:
 
 ```sh
-bench/.venv/bin/python experiments/search/measure.py --worker bin/search-probe --output bin/search-resources --repeats 3
-bench/.venv/bin/python -m unittest discover -s experiments/search -p test_measure.py
+experiments/bench/.venv/bin/python experiments/search/measure.py --worker bin/search-probe --output bin/search-resources --repeats 3
+experiments/bench/.venv/bin/python -m unittest discover -s experiments/search -p test_measure.py
 ```
 
 Output must be a new directory. The controller creates fixtures outside the

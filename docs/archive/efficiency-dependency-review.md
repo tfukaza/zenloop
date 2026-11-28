@@ -2,7 +2,7 @@
 
 Reviewed October 30, 2026, using Go 1.27.3 on darwin/arm64. The review covers
 the core agent loop, context snapshots and lifetimes, provider serialization,
-tools, skills, and the main module's dependencies. The separate `bench/` project
+tools, skills, and the main module's dependencies. The separate `experiments/bench/` project
 and concurrent CLI banner work were not changed. All measurements use local
 fixtures; no paid inference was run.
 

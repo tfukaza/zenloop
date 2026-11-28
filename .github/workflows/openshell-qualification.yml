@@ -8,11 +8,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build trusted workload images
         run: |
-          docker build -f containers/code/Dockerfile -t zenloop-code:demo .
-          docker build -f examples/deployment/Dockerfile -t zenloop-deployment-example:demo .
+          docker build -f code/Dockerfile -t zenloop-code:demo .
+          docker build -f code/examples/deployment/Dockerfile -t zenloop-deployment-example:demo .
       - name: Qualify an isolated synthetic OpenShell deployment
         run: >-
-          python3 scripts/qualify_openshell.py
+          python3 code/examples/deployment/qualify_openshell.py
           --openshell "$(command -v openshell)"
           --gateway-binary "$(command -v openshell-gateway)"
           --openssl "$(command -v openssl)"

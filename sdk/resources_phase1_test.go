@@ -14,18 +14,18 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 func phase1Session(t *testing.T, dir string, a *sdk.Agent) *sdk.Session {
 	t.Helper()
-	s, err := sdk.NewSession(t.Context(), a, sdk.SessionConfig{WorkingDir: dir})
+	s, err := sdk.NewSession(t.Context(), a, sdk.SessionConfig{WorkingDir: dir, DocsRoot: ".zenloop/docs"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,48 +367,53 @@ func TestPhase1CompiledBackgroundScriptSharesWaitCancelAndHookIdentity(t *testin
 	}
 }
 
-func TestPhase1SkillsReloadIsPerAgentAndPreservesCompiledRegistrations(t *testing.T) {
+func TestSkillRefreshRemountsOnlyAssignedResourcesForInvokingAgent(t *testing.T) {
 	dir := t.TempDir()
-	phase1File(t, dir, ".agents/skills/old/SKILL.md", "---\nname: old\ndescription: Old\n---\nPRIVATE OLD BODY")
-	m := modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })
-	compiled := skill.Definition{Name: "compiled", Description: "Compiled", Instructions: "Compiled instructions"}
-	root := phase1Session(t, dir, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{compiled}, Subagents: []*sdk.Agent{{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{compiled}}}})
-	children, err := root.Spawn(sdk.SpawnRequest{Name: "child", Instruction: "task"})
+	const path = ".agents/skills/disk/SKILL.md"
+	phase1File(t, dir, path, "---\nname: disk\ndescription: Disk\n---\nDisk body")
+	skills := []skill.Definition{
+		{Name: "disk", Description: "Disk", Path: path},
+		{Name: "compiled", Description: "Compiled", Instructions: "Compiled instructions"},
+	}
+	reader := phase1ReadModel()
+	childRecipe := &sdk.Agent{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: reader}, Tools: []tool.Tool{builtin.ReadFile{}}, Skills: skills}
+	root := phase1Session(t, dir, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: reader}, Subagents: []*sdk.Agent{childRecipe}})
+	first, firstTask, err := sdk.SpawnForTest(root, "child", "first", sdk.SpawnOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := children[0]
-	phase1File(t, dir, ".agents/skills/new/SKILL.md", "---\nname: new\ndescription: New\n---\nPRIVATE NEW BODY")
-	names := func(s *sdk.Session) map[string]bool {
-		out := map[string]bool{}
-		for _, def := range s.EffectiveDefinition().Skills {
-			out[def.Name] = true
+	second, secondTask, err := sdk.SpawnForTest(root, "child", "second", sdk.SpawnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range []*sdk.Task{firstTask, secondTask} {
+		if _, err := task.Wait(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-		return out
 	}
-	if names(root)["new"] || names(child)["new"] {
-		t.Fatal("new disk skill discovered without reload")
+
+	phase1File(t, dir, ".agents/skills/disk/reference.md", "New reference")
+	phase1File(t, dir, ".agents/skills/unassigned/SKILL.md", "malformed")
+	for _, child := range []*sdk.Session{first, second} {
+		if got := phase1Read(t, child, "skills://disk"); strings.Contains(got, "reference.md") {
+			t.Fatalf("new reference appeared without refresh: %s", got)
+		}
 	}
-	h, err := child.ReloadSkills(t.Context())
+	h, err := first.ReloadSkills(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !names(child)["new"] || !names(child)["compiled"] || names(root)["new"] {
-		t.Fatalf("reload membership: root=%v child=%v", names(root), names(child))
+	if got := phase1Read(t, first, "skills://disk"); !strings.Contains(got, "reference.md") {
+		t.Fatalf("assigned resource index did not refresh: %s", got)
 	}
-	phase1File(t, dir, ".agents/skills/broken/SKILL.md", "not frontmatter")
-	h, err = child.ReloadSkills(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	if got := phase1Read(t, second, "skills://disk"); strings.Contains(got, "reference.md") {
+		t.Fatalf("refresh changed sibling's index: %s", got)
 	}
-	if _, err := h.Wait(t.Context()); err == nil {
-		t.Fatal("malformed skill reload succeeded")
-	}
-	if !names(child)["new"] || !names(child)["compiled"] || names(child)["broken"] {
-		t.Fatalf("failed reload changed catalog: %v", names(child))
+	if got := phase1Read(t, first, "skills://"); !strings.Contains(got, "compiled") || strings.Contains(got, "unassigned") {
+		t.Fatalf("refresh changed skill assignments: %s", got)
 	}
 }
 
@@ -511,8 +516,13 @@ func TestPhase1SkillsReloadPreservesDisabledAndDeniedCatalogEntries(t *testing.T
 				phase1File(t, dir, ".agents/skills/"+name+"/SKILL.md", "---\nname: "+name+"\ndescription: Test skill\n---\nPRIVATE "+name)
 			}
 			policy := sdk.CapabilityPolicy{Skills: sdk.NameRules{Deny: []string{"denied", "new-denied"}}}
-			a := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: phase1ReadModel()}, Tools: []tool.Tool{builtin.ReadFile{}}, Capabilities: sdk.CapabilityUpdate{Skills: map[string]bool{"disabled": false}}}
-			cfg := sdk.SessionConfig{WorkingDir: dir}
+			skills := []skill.Definition{
+				{Name: "allowed", Description: "Allowed", Path: ".agents/skills/allowed/SKILL.md"},
+				{Name: "disabled", Description: "Disabled", Path: ".agents/skills/disabled/SKILL.md"},
+				{Name: "denied", Description: "Denied", Path: ".agents/skills/denied/SKILL.md"},
+			}
+			a := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: phase1ReadModel()}, Skills: skills, Tools: []tool.Tool{builtin.ReadFile{}}, Capabilities: sdk.CapabilityUpdate{Skills: map[string]bool{"disabled": false}}}
+			cfg := sdk.SessionConfig{WorkingDir: dir, DocsRoot: ".zenloop/docs"}
 			if ceiling {
 				cfg.Policy = policy
 			} else {
@@ -534,20 +544,18 @@ func TestPhase1SkillsReloadPreservesDisabledAndDeniedCatalogEntries(t *testing.T
 				t.Fatal(err)
 			}
 			selected := s.Capabilities().Skills
-			for _, name := range []string{"disabled", "denied", "new-denied"} {
+			for _, name := range []string{"disabled", "denied"} {
 				if enabled, known := selected[name]; !known || enabled {
 					t.Fatalf("disabled registration lost or enabled: %q %+v", name, selected)
 				}
 			}
-			for _, name := range []string{"allowed", "new-allowed"} {
-				if !selected[name] {
-					t.Fatalf("allowed skill unavailable: %q %+v", name, selected)
-				}
+			if !selected["allowed"] || selected["new-allowed"] || selected["new-denied"] {
+				t.Fatalf("refresh changed assignment: %+v", selected)
 			}
-			if len(s.Definition().Skills) != 5 || len(s.EffectiveDefinition().Skills) != 2 {
+			if len(s.Definition().Skills) != 3 || len(s.EffectiveDefinition().Skills) != 1 {
 				t.Fatalf("catalog/selection mismatch: registered=%d effective=%d", len(s.Definition().Skills), len(s.EffectiveDefinition().Skills))
 			}
-			for _, name := range []string{"disabled", "denied", "new-denied"} {
+			for _, name := range []string{"disabled", "denied", "new-allowed", "new-denied"} {
 				if got := phase1Read(t, s, "skills://"+name+"/SKILL.md"); got != "READ_ERROR" {
 					t.Fatalf("disabled namespace exposed %q: %q", name, got)
 				}
@@ -560,7 +568,7 @@ func TestPhase1SkillsReloadPreservesDisabledAndDeniedCatalogEntries(t *testing.T
 				t.Fatal("denied capability re-enabled")
 			}
 			replacements := s.Definition().Skills
-			h, err = s.Update(t.Context(), sdk.AgentUpdate{Skills: &replacements, Capabilities: sdk.CapabilityUpdate{Skills: map[string]bool{"denied": true, "disabled": false, "new-denied": false}}})
+			h, err = s.Update(t.Context(), sdk.AgentUpdate{Skills: &replacements, Capabilities: sdk.CapabilityUpdate{Skills: map[string]bool{"denied": true, "disabled": false}}})
 			if err == nil {
 				_, err = h.Wait(t.Context())
 			}
@@ -574,7 +582,7 @@ func TestPhase1SkillsReloadPreservesDisabledAndDeniedCatalogEntries(t *testing.T
 	}
 }
 
-func TestPhase1ChildCanDisableAutomaticallyDiscoveredCapabilitiesAtStartup(t *testing.T) {
+func TestChildCanDisableAssignedSkillOrLoader(t *testing.T) {
 	for _, disableSkill := range []bool{true, false} {
 		t.Run(map[bool]string{true: "skill disabled", false: "loader disabled"}[disableSkill], func(t *testing.T) {
 			dir := t.TempDir()
@@ -586,15 +594,19 @@ func TestPhase1ChildCanDisableAutomaticallyDiscoveredCapabilitiesAtStartup(t *te
 						t.Error("disabled child loader exposed")
 					}
 				}
+				if strings.Contains(r.SystemPrompt(), "load_skill") {
+					t.Error("prompt suggested the disabled loader")
+				}
 				return reader.Generate(ctx, r)
 			})
-			childRecipe := &sdk.Agent{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: childModel}, Tools: []tool.Tool{builtin.ReadFile{}}}
+			disk := skill.Definition{Name: "disk", Description: "Disk", Path: ".agents/skills/disk/SKILL.md"}
+			childRecipe := &sdk.Agent{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: childModel}, Tools: []tool.Tool{builtin.ReadFile{}}, Skills: []skill.Definition{disk}}
 			if disableSkill {
 				childRecipe.Capabilities.Skills = map[string]bool{"disk": false}
 			} else {
 				childRecipe.Capabilities.Tools = map[string]bool{"load_skill": false}
 			}
-			root := phase1Session(t, dir, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: reader}, Subagents: []*sdk.Agent{childRecipe}})
+			root := phase1Session(t, dir, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: reader}, Skills: []skill.Definition{disk}, Subagents: []*sdk.Agent{childRecipe}})
 			child, task, err := sdk.SpawnForTest(root, "child", "skills://disk/SKILL.md", sdk.SpawnOptions{})
 			if err != nil {
 				t.Fatal(err)
@@ -622,28 +634,13 @@ func TestPhase1ChildCanDisableAutomaticallyDiscoveredCapabilitiesAtStartup(t *te
 	}
 }
 
-func TestPhase1SamePhysicalSkillAliasIsDeduplicated(t *testing.T) {
-	dir := t.TempDir()
-	phase1File(t, dir, ".agents/skills/disk/SKILL.md", "---\nname: disk\ndescription: Disk skill\n---\nPRIVATE DISK BODY")
-	if err := os.Symlink(filepath.Join(dir, ".agents/skills/disk"), filepath.Join(dir, "alias")); err != nil {
-		t.Fatal(err)
-	}
-	s := phase1Session(t, dir, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: phase1ReadModel()}, Skills: []skill.Definition{{Name: "disk", Description: "Disk skill", Path: filepath.Join(dir, "alias", "SKILL.md")}}, Tools: []tool.Tool{builtin.ReadFile{}}})
-	if len(s.Definition().Skills) != 1 {
-		t.Fatalf("same physical skill duplicated: %+v", s.Definition().Skills)
-	}
-	if got := phase1Read(t, s, "skills://disk/SKILL.md"); !strings.Contains(got, "PRIVATE DISK BODY") {
-		t.Fatalf("deduplicated resource unreadable: %q", got)
-	}
+func TestPhase1UpdatedChildHasNoImplicitSkill(t *testing.T) {
+	testNewChildHasNoImplicitSkill(t, false)
 }
-
-func TestPhase1UpdatedChildCanDisableAutomaticallyDiscoveredSkill(t *testing.T) {
-	testPhase1NewChildDisablesDiskSkill(t, false)
+func TestPhase1ReloadCallbackChildHasNoImplicitSkill(t *testing.T) {
+	testNewChildHasNoImplicitSkill(t, true)
 }
-func TestPhase1ReloadCallbackChildCanDisableAutomaticallyDiscoveredSkill(t *testing.T) {
-	testPhase1NewChildDisablesDiskSkill(t, true)
-}
-func testPhase1NewChildDisablesDiskSkill(t *testing.T, reload bool) {
+func testNewChildHasNoImplicitSkill(t *testing.T, reload bool) {
 	dir := t.TempDir()
 	phase1File(t, dir, ".agents/skills/disk/SKILL.md", "---\nname: disk\ndescription: Disk skill\n---\nPRIVATE DISK BODY")
 	reader := phase1ReadModel()
@@ -663,7 +660,7 @@ func testPhase1NewChildDisablesDiskSkill(t *testing.T, reload bool) {
 		}
 	}
 	root := phase1Session(t, dir, rootRecipe)
-	childRecipe := &sdk.Agent{Name: "child", Description: "Dynamically added child", Parameters: agentctx.AgentParameters{Model: childModel}, Tools: []tool.Tool{builtin.ReadFile{}}, Capabilities: sdk.CapabilityUpdate{Skills: map[string]bool{"disk": false}}}
+	childRecipe := &sdk.Agent{Name: "child", Description: "Dynamically added child", Parameters: agentctx.AgentParameters{Model: childModel}, Tools: []tool.Tool{builtin.ReadFile{}}}
 	children = []*sdk.Agent{childRecipe}
 	var h *sdk.OperationHandle
 	var err error
@@ -695,10 +692,227 @@ func testPhase1NewChildDisablesDiskSkill(t *testing.T, reload bool) {
 	if result.Text != "READ_ERROR" {
 		t.Fatalf("updated child accessed disabled disk skill: %q", result.Text)
 	}
-	if selected, known := child.Capabilities().Skills["disk"]; !known || selected {
+	if _, known := child.Capabilities().Skills["disk"]; known {
 		t.Fatalf("updated child selection: %+v", child.Capabilities().Skills)
 	}
-	if !root.Capabilities().Skills["disk"] {
-		t.Fatal("updated child selection changed parent")
+	if _, known := root.Capabilities().Skills["disk"]; known {
+		t.Fatal("root unexpectedly registered disk skill")
+	}
+}
+
+func TestSDKReadsOnlySuppliedResourceCatalogs(t *testing.T) {
+	dir := t.TempDir()
+	phase1File(t, dir, ".agents/skills/sentinel/SKILL.md", "---\nname: sentinel\ndescription: Sentinel\n---\nhidden")
+	phase1File(t, dir, ".zenloop/docs/sentinel.md", "hidden")
+
+	loaded, err := skill.Load(fstest.MapFS{
+		"SKILL.md": &fstest.MapFile{Data: []byte("---\nname: supplied\ndescription: Supplied skill\n---\nvisible skill")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, workingDir := range map[string]string{"workspace": dir, "workspace-free": ""} {
+		t.Run(name, func(t *testing.T) {
+			session, err := sdk.NewSession(t.Context(), &sdk.Agent{
+				Parameters: agentctx.AgentParameters{Model: phase1ReadModel()},
+				Tools:      []tool.Tool{builtin.ReadFile{}},
+				Skills:     []skill.Definition{loaded},
+				Docs:       fstest.MapFS{"supplied.md": &fstest.MapFile{Data: []byte("visible docs")}},
+			}, sdk.SessionConfig{WorkingDir: workingDir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := session.Close(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			for path, want := range map[string]string{
+				"skills://supplied/SKILL.md": "visible skill",
+				"docs://supplied.md":         "visible docs",
+				"skills://sentinel/SKILL.md": "READ_ERROR",
+				"docs://sentinel.md":         "READ_ERROR",
+			} {
+				if got := phase1Read(t, session, path); !strings.Contains(got, want) {
+					t.Errorf("%s: got %q, want %q", path, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSkillAssignmentsScopeURIsLoaderAndCompiledScripts(t *testing.T) {
+	dir := t.TempDir()
+	const diskPath = ".agents/skills/disk/SKILL.md"
+	phase1File(t, dir, diskPath, "---\nname: disk\ndescription: Disk skill\n---\nshared-marker")
+	reads, err := tool.NewRegistry([]tool.Tool{builtin.ReadFile{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridgeSpec := (builtin.ReadFile{}).Definition()
+	bridgeSpec.Name = "bridge_read"
+	bridge := tooltest.Fixture{Spec: bridgeSpec, Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
+		out, err := c.InvokeTool(c.Context, reads, model.NewToolCall(model.ToolCallInput{ID: "bridged-read", Name: "read", Arguments: args}))
+		return out.Data, err
+	}}
+	var scriptCalls atomic.Int32
+	scriptSpec := spec("check")
+	scriptSpec.OutputSchema = map[string]any{"type": "object", "properties": map[string]any{"result": map[string]any{"type": "string"}}}
+	script := tooltest.Fixture{Spec: scriptSpec, Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+		scriptCalls.Add(1)
+		return json.RawMessage(`{"result":"script-ran"}`), nil
+	}}
+	compiled := func(name string) skill.Definition {
+		return skill.Definition{Name: name, Description: name + " description", Instructions: "shared-marker", Scripts: []tool.Tool{script}}
+	}
+	probe := func(allowed, foreign string, scripts bool) model.Model {
+		call := func(id, name, args string) model.ToolCall {
+			return model.NewToolCall(model.ToolCallInput{ID: id, Name: name, Arguments: json.RawMessage(args)})
+		}
+		return modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			results := r.Messages().At(r.Messages().Len() - 1).ToolResults()
+			if results.Len() == 0 {
+				if strings.Contains(r.SystemPrompt(), foreign+" description") || strings.Contains(r.SystemPrompt(), "shared-marker") {
+					return model.Response{}, fmt.Errorf("prompt disclosed skill metadata or instructions")
+				}
+				if scripts && !strings.Contains(r.SystemPrompt(), allowed+" description") {
+					return model.Response{}, fmt.Errorf("assigned compiled skill missing from prompt")
+				}
+				uri := "skills://" + allowed + "/SKILL.md"
+				calls := []model.ToolCall{
+					call("glob", "glob", `{"path":"skills://","pattern":"**/SKILL.md"}`),
+					call("search", "search", `{"path":"skills://","pattern":"shared-marker"}`),
+					call("read", "read", `{"path":"skills://"}`),
+					call("bridge", "bridge_read", fmt.Sprintf(`{"path":%q}`, uri)),
+					call("bridge-foreign", "bridge_read", fmt.Sprintf(`{"path":"skills://%s/SKILL.md"}`, foreign)),
+					call("load", "load_skill", fmt.Sprintf(`{"name":%q}`, allowed)),
+					call("foreign", "load_skill", fmt.Sprintf(`{"name":%q}`, foreign)),
+					call("unknown", "load_skill", `{"name":"unknown"}`),
+				}
+				if scripts {
+					calls = append(calls,
+						call("script", "run_skill_script", fmt.Sprintf(`{"skill":%q,"script":"check","arguments":{}}`, allowed)),
+						call("script-foreign", "run_skill_script", fmt.Sprintf(`{"skill":%q,"script":"check","arguments":{}}`, foreign)),
+					)
+				}
+				return batch(calls...), nil
+			}
+			ids := []string{"glob", "search", "read", "bridge", "bridge-foreign", "load", "foreign", "unknown"}
+			if scripts {
+				ids = append(ids, "script", "script-foreign")
+			}
+			if results.Len() != len(ids) {
+				return model.Response{}, fmt.Errorf("got %d results for %d tool calls", results.Len(), len(ids))
+			}
+			for i, result := range results.All() {
+				id, data := ids[i], result.Data().String()
+				switch id {
+				case "glob", "read", "search":
+					if result.HasError() || !strings.Contains(data, allowed) || strings.Contains(data, foreign) {
+						return model.Response{}, fmt.Errorf("%s returned %s, error %v", id, data, result.Error())
+					}
+				case "load", "bridge":
+					if result.HasError() || !strings.Contains(data, "shared-marker") {
+						return model.Response{}, fmt.Errorf("%s did not return assigned instructions: %s (%v)", id, data, result.Error())
+					}
+				case "foreign", "unknown":
+					name := foreign
+					if id == "unknown" {
+						name = "unknown"
+					}
+					if !result.HasError() || result.Error().Message != fmt.Sprintf("unknown skill %q", name) {
+						return model.Response{}, fmt.Errorf("%s did not report unknown skill: %v", id, result.Error())
+					}
+				case "bridge-foreign", "script-foreign":
+					if !result.HasError() {
+						return model.Response{}, fmt.Errorf("%s exposed the unassigned skill", id)
+					}
+				case "script":
+					if result.HasError() || !strings.Contains(data, "script-ran") {
+						return model.Response{}, fmt.Errorf("assigned script did not execute: %v", result.Error())
+					}
+				default:
+					return model.Response{}, fmt.Errorf("unexpected result %q", id)
+				}
+			}
+			return completion("verified"), nil
+		})
+	}
+	tools := []tool.Tool{builtin.ReadFile{}, builtin.Glob{}, builtin.Search{}, bridge, sdk.RunSkillScriptTool()}
+	session := phase1Session(t, dir, &sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: probe("disk", "compiled", false)},
+		Skills:     []skill.Definition{{Name: "disk", Description: "Disk skill", Path: diskPath}},
+		Tools:      tools,
+		Subagents: []*sdk.Agent{{
+			Name: "child", Description: "Compiled skill user",
+			Parameters:   agentctx.AgentParameters{Model: probe("compiled", "hidden", true)},
+			Skills:       []skill.Definition{compiled("compiled"), compiled("hidden")},
+			Capabilities: sdk.CapabilityUpdate{Skills: map[string]bool{"hidden": false}},
+			Tools:        tools,
+		}},
+	})
+	if err := session.Start("verify root"); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := session.Wait(t.Context()); err != nil || result.Text != "verified" {
+		t.Fatalf("root verification: %+v, %v", result, err)
+	}
+	_, task, err := sdk.SpawnForTest(session, "child", "verify child", sdk.SpawnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := task.Wait(t.Context()); err != nil || result.Text != "verified" || scriptCalls.Load() != 1 {
+		t.Fatalf("child verification: %+v, %v, script calls=%d", result, err, scriptCalls.Load())
+	}
+}
+
+func TestSkillReplacementCanClearCompiledGrantsAndPreserveLoaderDeny(t *testing.T) {
+	for _, denyLoader := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deny-loader=%v", denyLoader), func(t *testing.T) {
+			compiled := skill.Definition{Name: "compiled", Description: "Compiled skill", Instructions: "Compiled instructions"}
+			var restore atomic.Bool
+			params := agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+				want := restore.Load()
+				if strings.Contains(r.SystemPrompt(), "Compiled skill") != want {
+					return model.Response{}, fmt.Errorf("compiled skill prompt visibility did not follow replacement")
+				}
+				if strings.Contains(r.SystemPrompt(), "load_skill") != (want && !denyLoader) {
+					return model.Response{}, fmt.Errorf("loader prompt visibility did not follow the assignment and explicit deny")
+				}
+				return completion("checked"), nil
+			})}
+			a := &sdk.Agent{Parameters: params, Callbacks: sdk.AgentCallbacks{
+				ReloadConfig: func(context.Context, *sdk.Agent) (sdk.AgentUpdate, error) {
+					var assigned []skill.Definition
+					if restore.Load() {
+						assigned = append(assigned, compiled)
+					}
+					return sdk.AgentUpdate{Skills: &assigned}, nil
+				},
+			}}
+			if denyLoader {
+				a.Capabilities.Tools = map[string]bool{"load_skill": false}
+			}
+			s := phase1Session(t, t.TempDir(), a)
+			for _, regrant := range []bool{true, false, true} {
+				restore.Store(regrant)
+				h, err := s.Reload(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if got := len(s.Definition().Skills); (got > 0) != regrant {
+					t.Fatalf("compiled registration count %d after regrant=%v", got, regrant)
+				}
+				if err := s.Start("verify replacement"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	codeyaml "github.com/tfukaza/zenloop/code/yaml"
-
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/workspace"
@@ -44,7 +42,7 @@ func skillContext(t *testing.T, dir string) tool.Context {
 }
 
 func discoveredCatalog(ctx context.Context, files *workspace.FS, roots []string) (*skill.Catalog, error) {
-	definitions, err := codeyaml.DiscoverSkills(ctx, files, roots)
+	definitions, err := skill.Discover(ctx, files, roots...)
 	if err != nil {
 		return nil, err
 	}

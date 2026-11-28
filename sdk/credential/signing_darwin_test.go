@@ -100,17 +100,17 @@ func main() {
     var err error
     switch os.Args[1] {
     case "store":
-        err = credential.StoreKeychain(ctx, provider, "isolated-signing-fixture")
+        err = credential.KeychainStore("com.zenloop.api-keys").Store(ctx, provider, "isolated-signing-fixture")
     case "delete":
-        err = credential.DeleteKeychain(ctx, provider)
+        err = credential.KeychainStore("com.zenloop.api-keys").Delete(ctx, provider)
     case "read":
         var key string
-        key, err = (credential.Config{Source: credential.Keychain}).Resolve(ctx, provider)
+        key, err = (credential.Config{Source: credential.Keychain, Store: credential.KeychainStore("com.zenloop.api-keys")}).Resolve(ctx, provider)
         if err == nil && key != "isolated-signing-fixture" {
             err = errors.New("isolated fixture value changed")
         }
     case "denied":
-        _, readErr := (credential.Config{Source: credential.Keychain}).Resolve(ctx, provider)
+        _, readErr := (credential.Config{Source: credential.Keychain, Store: credential.KeychainStore("com.zenloop.api-keys")}).Resolve(ctx, provider)
         var access *credential.KeychainError
         if !errors.As(readErr, &access) || access.State != credential.KeychainDenied {
             err = errors.New("unrelated signing identity was not denied")

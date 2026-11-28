@@ -27,9 +27,9 @@ cursors can replay a page. That difference is part of the design evaluation.
 go test -race ./experiments/pagination/...
 go vet ./experiments/pagination/...
 go build -o bin/pagination-probe ./experiments/pagination/cmd/probe
-bench/.venv/bin/python -m unittest discover -s experiments/pagination -p 'test_*.py'
-bench/.venv/bin/python experiments/pagination/measure.py --worker bin/pagination-probe --output bin/pagination-comparison --repeats 5
-bench/.venv/bin/python experiments/pagination/summarize.py bin/pagination-comparison/results.json --output bin/pagination-comparison/summary.json
+experiments/bench/.venv/bin/python -m unittest discover -s experiments/pagination -p 'test_*.py'
+experiments/bench/.venv/bin/python experiments/pagination/measure.py --worker bin/pagination-probe --output bin/pagination-comparison --repeats 5
+experiments/bench/.venv/bin/python experiments/pagination/summarize.py bin/pagination-comparison/results.json --output bin/pagination-comparison/summary.json
 ```
 
 Add `--defaults` with a separate output directory to measure current production page sizes.

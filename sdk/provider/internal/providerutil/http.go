@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tfukaza/zenloop/internal/httpbody"
+	"github.com/tfukaza/zenloop/sdk/httpbody"
 	"github.com/tfukaza/zenloop/sdk/provider"
 )
 

@@ -4,30 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/compaction"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
-
-// CompactionOverrides patches individual optional policy settings. Model fields
-// select a separate summarizer; omission uses the active agent model.
-type CompactionOverrides struct {
-	Images                   *bool          `yaml:"images"`
-	Enabled                  *bool          `yaml:"enabled"`
-	InputWindowTokens        *int64         `yaml:"input_window_tokens"`
-	TargetTokens             *int64         `yaml:"target_tokens"`
-	KeepRecentMessages       *int           `yaml:"keep_recent_messages"`
-	SummaryTokens            *int64         `yaml:"summary_tokens"`
-	MaxSummaryCalls          *int           `yaml:"max_summary_calls"`
-	SummaryInputWindowTokens *int64         `yaml:"summary_input_window_tokens"`
-	Timeout                  *time.Duration `yaml:"timeout"`
-	Prompt                   *string        `yaml:"prompt"`
-	Model                    ModelOverrides `yaml:"model"`
-}
 
 type CompactionSettings struct {
 	Enabled bool
@@ -35,7 +19,7 @@ type CompactionSettings struct {
 	Model   ModelDefinition
 }
 
-func (s *CompactionSettings) merge(o CompactionOverrides) {
+func (s *CompactionSettings) merge(o agentrecipe.CompactionOverrides) {
 	assign(&s.Enabled, o.Enabled)
 	assign(&s.Config.Images, o.Images)
 	assign(&s.Config.InputWindowTokens, o.InputWindowTokens)

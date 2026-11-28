@@ -15,11 +15,7 @@ func (t outputSchemaValidationTool) Definition() tool.Definition {
 	return d
 }
 func (t outputSchemaValidationTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	data, err := t.executeObject(ctx, raw)
-	return tool.Result{Data: data}, err
-}
-func (t outputSchemaValidationTool) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }

@@ -9,7 +9,7 @@ import (
 )
 
 func main() {
-	if runner.Run(context.Background(), os.Stdin, os.Stdout) != nil {
+	if runner.Run(context.Background(), os.Stdin, os.Stdout, len(os.Args) == 2 && os.Args[1] == "--loopback-bridge") != nil {
 		os.Exit(1)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,8 @@ type workerSession struct {
 
 // NewServer validates and snapshots definitions without opening a listener.
 func NewServer(c ServerConfig) (*Server, error) {
+	c.NestedTools = slices.Clone(c.NestedTools)
+	c.ScopedTools = slices.Clone(c.ScopedTools)
 	if c.TLS == nil || len(c.TLS.Certificates) == 0 || c.TLS.ClientCAs == nil {
 		return nil, fmt.Errorf("worker mutual TLS certificate and client CA required")
 	}
@@ -337,7 +340,21 @@ func (rpc *rpcServer) Execute(ctx context.Context, r *wire.ExecuteRequest) (*wir
 		}
 		span.End(tracing.Result{Outcome: outcome})
 	}()
-	data, toolErr := s.registry.Invoke(tool.Context{Context: executionCtx, CallID: callID, Files: session.files, IDs: session.ids}, call)
+	invocation := tool.Context{Context: executionCtx, CallID: callID, Files: session.files, IDs: session.ids}
+	if s.config.NestedTools != nil {
+		grants := metadata.ValueFromIncomingContext(executionCtx, "zenloop-nested-tool")
+		invocation.AllowTool = func(name string) bool {
+			return session.grants[name] && slices.Contains(s.config.NestedTools, name) && slices.Contains(grants, name)
+		}
+	}
+	if slices.Contains(s.config.ScopedTools, r.Tool) {
+		var err error
+		invocation, err = bindFileScope(invocation, metadata.ValueFromIncomingContext(executionCtx, fileScopeHeader), s.config.PrepareFileScope)
+		if err != nil {
+			return nil, status.Error(codes.PermissionDenied, "invalid worker filesystem scope")
+		}
+	}
+	data, toolErr := s.registry.Invoke(invocation, call)
 	if executionCtx.Err() != nil {
 		state = "canceled"
 		return nil, status.FromContextError(executionCtx.Err()).Err()

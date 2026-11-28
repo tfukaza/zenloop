@@ -51,8 +51,8 @@ func endpoint(signal string) bool {
 	return os.Getenv("OTEL_"+signal+"_EXPORTER") != "none" && (os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" || os.Getenv("OTEL_EXPORTER_OTLP_"+signal+"_ENDPOINT") != "")
 }
 
-// NewProcessor initializes only signals with configured destinations. No endpoint means no network traffic.
-func NewProcessor(ctx context.Context, c Config) (p *Processor, err error) {
+// NewEnvironmentProcessor initializes only signals with configured destinations. No endpoint means no network traffic.
+func NewEnvironmentProcessor(ctx context.Context, c Config) (p *Processor, err error) {
 	p = &Processor{active: make(map[string]trace.Span)}
 	defer func() {
 		if err != nil {

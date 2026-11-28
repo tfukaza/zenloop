@@ -57,6 +57,13 @@ func (a *Session) openTranscript(dir string) error {
 		_ = a.closeTranscript()
 		return err
 	}
+	if len(a.history.nodes) != 0 {
+		snapshot := a.history.snapshot()
+		if err := a.transcript.write(a.record(contextMutation{Kind: "replace", Messages: snapshot.messages})); err != nil {
+			_ = a.closeTranscript()
+			return err
+		}
+	}
 	if err := a.transcript.flush(); err != nil {
 		_ = a.closeTranscript()
 		return err

@@ -299,8 +299,9 @@ def main():
                 "container_results":"not measured; native processes only"}
     versions["binary_sha256"] = {name: hashlib.sha256((args.output / name).read_bytes()).hexdigest()
                                  for name in ("control", "worker", "worker-local", "demo")}
-    sources = sorted(p for p in HERE.rglob("*") if p.suffix in (".go", ".py") or p.name in ("go.mod", "go.sum"))
-    versions["source_sha256"] = {str(p.relative_to(HERE)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
+    sources = sorted(p for p in HERE.rglob("*") if p.suffix in (".go", ".py"))
+    sources += [ROOT / name for name in ("go.mod", "go.sum", "sdk/go.mod", "sdk/go.sum")]
+    versions["source_sha256"] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     (args.output / "metadata.json").write_text(json.dumps(versions, indent=2)+"\n")
     rows = []
     modes = ["baseline", "disabled", "embedded", "valkey-default", "valkey-tuned"]

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -49,8 +49,8 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := compose(next)
-	if strings.Contains(after, "LATER_SKILL_DESCRIPTION") {
-		t.Fatal("later registration expanded startup prompt catalog")
+	if !strings.Contains(after, "LATER_SKILL_DESCRIPTION") || strings.Contains(after, "Later instructions") {
+		t.Fatal("newly assigned skill metadata failed to refresh without its instructions")
 	}
 	if !strings.Contains(after, "New skill") || !strings.Contains(after, "replacement description") || strings.Contains(after, "Old skill") || strings.Contains(after, "original description") {
 		t.Fatal("composed capabilities did not refresh")

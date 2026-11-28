@@ -36,7 +36,7 @@ func TestDefaultEnvironmentWithoutKeychain(t *testing.T) {
 	old := keychainBackend
 	t.Cleanup(func() { keychainBackend = old })
 	reads := 0
-	keychainBackend = func(_ context.Context, op keychainOperation, provider, key string) (string, KeychainState, error) {
+	keychainBackend = func(_ context.Context, op keychainOperation, _, provider, key string) (string, KeychainState, error) {
 		reads++
 		if op != keychainRead || provider != "google" {
 			t.Error("unexpected backend call")
@@ -45,7 +45,7 @@ func TestDefaultEnvironmentWithoutKeychain(t *testing.T) {
 	}
 	unsetEnv(t, "GOOGLE_API_KEY")
 	unsetEnv(t, "GEMINI_API_KEY")
-	source := func(ctx context.Context) (string, error) { return (Config{}).Resolve(ctx, "google") }
+	source := func(ctx context.Context) (string, error) { return (Config{Source: Environment}).Resolve(ctx, "google") }
 	if reads != 0 {
 		t.Fatal("construction reads keychain")
 	}
@@ -116,7 +116,7 @@ func TestExplicitKeychainAccountIgnoresEnvironment(t *testing.T) {
 	old := keychainBackend
 	t.Cleanup(func() { keychainBackend = old })
 	reads := 0
-	keychainBackend = func(_ context.Context, op keychainOperation, account, key string) (string, KeychainState, error) {
+	keychainBackend = func(_ context.Context, op keychainOperation, _, account, key string) (string, KeychainState, error) {
 		reads++
 		if op != keychainRead || account != "proxy" {
 			t.Error("wrong keychain operation or account")
@@ -124,7 +124,7 @@ func TestExplicitKeychainAccountIgnoresEnvironment(t *testing.T) {
 		return "gateway-only", KeychainPresent, nil
 	}
 	t.Setenv("OPENAI_API_KEY", "upstream-sentinel")
-	got, err := (Config{Source: Keychain}).Resolve(t.Context(), "proxy")
+	got, err := (Config{Source: Keychain, Store: KeychainStore("com.zenloop.api-keys")}).Resolve(t.Context(), "proxy")
 	if err != nil || got != "gateway-only" || reads != 1 {
 		t.Fatalf("proxy account lookup: %v reads=%d", err, reads)
 	}

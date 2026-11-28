@@ -101,7 +101,7 @@ func closeStep() secretStep {
 
 func TestSecretServiceMetadataNeverReadsSecret(t *testing.T) {
 	bus := newScriptBus(t, secretItemPrefix(t, "openai")...)
-	value, state, err := secretKeychain(t.Context(), bus, keychainInspect, "openai", "")
+	value, state, err := secretKeychain(t.Context(), bus, keychainInspect, "com.zenloop.api-keys", "openai", "")
 	if value != "" || state != KeychainPresent || err != nil {
 		t.Fatalf("metadata state=%s error=%v", state, err)
 	}
@@ -111,7 +111,7 @@ func TestSecretServiceReadAndStore(t *testing.T) {
 	for name, op := range map[string]keychainOperation{"read": keychainRead, "authorize": keychainAuthorize} {
 		t.Run(name, func(t *testing.T) {
 			steps := append(secretItemPrefix(t, "openai"), sessionStep(), secretStep{path: testItem, method: "org.freedesktop.Secret.Item.GetSecret", body: []any{secretValue{Session: testSession, Value: []byte("key-A"), ContentType: "text/plain"}}}, closeStep())
-			value, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), op, "openai", "")
+			value, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), op, "com.zenloop.api-keys", "openai", "")
 			if value != "key-A" || state != KeychainPresent || err != nil {
 				t.Fatalf("read state=%s error=%v", state, err)
 			}
@@ -136,7 +136,7 @@ func TestSecretServiceReadAndStore(t *testing.T) {
 				t.Error("CreateItem secret/session/replace incorrect")
 			}
 		}}, closeStep())
-		_, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), keychainStore, "anthropic", "key-B")
+		_, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), keychainStore, "com.zenloop.api-keys", "anthropic", "key-B")
 		if state != KeychainPresent || err != nil {
 			t.Fatalf("store state=%s error=%v", state, err)
 		}
@@ -145,7 +145,7 @@ func TestSecretServiceReadAndStore(t *testing.T) {
 
 func TestSecretServiceRejectsLocksAndPrompts(t *testing.T) {
 	t.Run("collection locked", func(t *testing.T) {
-		_, state, err := secretKeychain(t.Context(), newScriptBus(t, secretPrefix(t, true)...), keychainRead, "openai", "")
+		_, state, err := secretKeychain(t.Context(), newScriptBus(t, secretPrefix(t, true)...), keychainRead, "com.zenloop.api-keys", "openai", "")
 		if state != KeychainLocked || err != nil {
 			t.Fatalf("locked state=%s error=%v", state, err)
 		}
@@ -158,7 +158,7 @@ func TestSecretServiceRejectsLocksAndPrompts(t *testing.T) {
 			} else {
 				steps = append(secretItemPrefix(t, "openai"), secretStep{path: testItem, method: "org.freedesktop.Secret.Item.Delete", body: []any{dbus.ObjectPath("/prompt/unlock")}})
 			}
-			_, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), op, "openai", "key")
+			_, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), op, "com.zenloop.api-keys", "openai", "key")
 			if state != KeychainLocked || err != nil {
 				t.Fatalf("prompt state=%s error=%v", state, err)
 			}
@@ -169,7 +169,7 @@ func TestSecretServiceRejectsLocksAndPrompts(t *testing.T) {
 func TestSecretServiceMissingAndFailures(t *testing.T) {
 	for _, op := range []keychainOperation{keychainRead, keychainDelete, keychainInspect} {
 		steps := append(secretPrefix(t, false), secretStep{path: testCollection, method: "org.freedesktop.Secret.Collection.SearchItems", body: []any{[]dbus.ObjectPath{}}})
-		_, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), op, "openai", "")
+		_, state, err := secretKeychain(t.Context(), newScriptBus(t, steps...), op, "com.zenloop.api-keys", "openai", "")
 		if state != KeychainMissing || err != nil {
 			t.Fatalf("missing state=%s error=%v", state, err)
 		}
@@ -183,7 +183,7 @@ func TestSecretServiceMissingAndFailures(t *testing.T) {
 		{"org.freedesktop.Secret.Error.IsLocked", KeychainLocked},
 	} {
 		bus := newScriptBus(t, secretStep{path: secretRoot, method: "org.freedesktop.Secret.Service.ReadAlias", err: dbus.Error{Name: tc.name, Body: []any{"PRIVATE-KEY"}}})
-		value, state, err := secretKeychain(t.Context(), bus, keychainInspect, "openai", "")
+		value, state, err := secretKeychain(t.Context(), bus, keychainInspect, "com.zenloop.api-keys", "openai", "")
 		if value != "" || state != tc.state || err != nil {
 			t.Fatalf("failure state=%s error=%v", state, err)
 		}
@@ -266,13 +266,13 @@ func TestSecretServiceCancellationStopsOperation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	workerDone := make(chan struct{})
 	t.Cleanup(func() { cancel(); close(bus.release); <-workerDone; keychainBackend = old })
-	keychainBackend = func(ctx context.Context, op keychainOperation, provider, key string) (string, KeychainState, error) {
-		return secretKeychain(ctx, bus, op, provider, key)
+	keychainBackend = func(ctx context.Context, op keychainOperation, _, provider, key string) (string, KeychainState, error) {
+		return secretKeychain(ctx, bus, op, "com.zenloop.api-keys", provider, key)
 	}
 	result := make(chan error, 1)
 	go func() {
 		defer close(workerDone)
-		key, err := (Config{Source: Keychain}).Resolve(ctx, "openai")
+		key, err := (Config{Source: Keychain, Store: KeychainStore("com.zenloop.api-keys")}).Resolve(ctx, "openai")
 		if key != "" {
 			result <- errors.New("canceled read returned key")
 			return

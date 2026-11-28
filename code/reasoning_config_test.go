@@ -1,19 +1,22 @@
 package code
 
-import "testing"
+import (
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
+	"testing"
+)
 
 func TestReasoningFieldsMergeAndClear(t *testing.T) {
 	base := DefaultAgentConfig()
 	base.Model = ModelDefinition{Client: "openai", ID: "test", MaxOutputTokens: 4096, InputContextWindowTokens: 10000, ReasoningEffort: "high"}
-	inherited, err := ResolveAgentConfig(base, AgentConfigUpdate{Model: ModelOverrides{ID: new("next")}})
+	inherited, err := ResolveAgentConfig(base, agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ID: new("next")}})
 	if err != nil || inherited.Model.ReasoningEffort != "high" {
 		t.Fatalf("inherit: %+v %v", inherited.Model, err)
 	}
-	cleared, err := ResolveAgentConfig(base, AgentConfigUpdate{Model: ModelOverrides{ReasoningEffort: new("")}})
+	cleared, err := ResolveAgentConfig(base, agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ReasoningEffort: new("")}})
 	if err != nil || cleared.Model.ReasoningEffort != "" {
 		t.Fatalf("clear: %+v %v", cleared.Model, err)
 	}
-	switched, err := ResolveAgentConfig(base, AgentConfigUpdate{Model: ModelOverrides{Client: new("google"), ThinkingLevel: new("low")}})
+	switched, err := ResolveAgentConfig(base, agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{Client: new("google"), ThinkingLevel: new("low")}})
 	if err != nil || switched.Model.ReasoningEffort != "" || switched.Model.ThinkingLevel != "low" || switched.Model.MaxOutputTokens != 4096 || switched.Model.InputContextWindowTokens != 10000 {
 		t.Fatalf("switch: %+v %v", switched.Model, err)
 	}
@@ -35,14 +38,14 @@ func TestNativeReasoningFieldsInheritAndClear(t *testing.T) {
 	cases := []struct {
 		provider string
 		set      func(*ModelDefinition)
-		patch    ModelOverrides
+		patch    agentrecipe.ModelOverrides
 		read     func(ModelDefinition) string
 	}{
-		{"openai", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
-		{"openrouter", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
-		{"inception", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
-		{"anthropic", func(m *ModelDefinition) { m.Effort = "high" }, ModelOverrides{Effort: new("")}, func(m ModelDefinition) string { return m.Effort }},
-		{"google", func(m *ModelDefinition) { m.ThinkingLevel = "high" }, ModelOverrides{ThinkingLevel: new("")}, func(m ModelDefinition) string { return m.ThinkingLevel }},
+		{"openai", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, agentrecipe.ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
+		{"openrouter", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, agentrecipe.ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
+		{"inception", func(m *ModelDefinition) { m.ReasoningEffort = "high" }, agentrecipe.ModelOverrides{ReasoningEffort: new("")}, func(m ModelDefinition) string { return m.ReasoningEffort }},
+		{"anthropic", func(m *ModelDefinition) { m.Effort = "high" }, agentrecipe.ModelOverrides{Effort: new("")}, func(m ModelDefinition) string { return m.Effort }},
+		{"google", func(m *ModelDefinition) { m.ThinkingLevel = "high" }, agentrecipe.ModelOverrides{ThinkingLevel: new("")}, func(m ModelDefinition) string { return m.ThinkingLevel }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
@@ -50,11 +53,11 @@ func TestNativeReasoningFieldsInheritAndClear(t *testing.T) {
 			base.Model.Client = tc.provider
 			base.Model.ID = "test"
 			tc.set(&base.Model)
-			inherited, err := ResolveAgentConfig(base, AgentConfigUpdate{Model: ModelOverrides{ID: new("next")}})
+			inherited, err := ResolveAgentConfig(base, agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ID: new("next")}})
 			if err != nil || tc.read(inherited.Model) != "high" {
 				t.Fatalf("inherit: %+v %v", inherited.Model, err)
 			}
-			cleared, err := ResolveAgentConfig(base, AgentConfigUpdate{Model: tc.patch})
+			cleared, err := ResolveAgentConfig(base, agentrecipe.AgentConfigUpdate{Model: tc.patch})
 			if err != nil || tc.read(cleared.Model) != "" {
 				t.Fatalf("clear: %+v %v", cleared.Model, err)
 			}

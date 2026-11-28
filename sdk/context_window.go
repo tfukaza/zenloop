@@ -243,11 +243,12 @@ func validateUnit(m ContextMessage, next *ContextMessage) (int, error) {
 // when a subsequent operation or the callback returns an error. Expiration releases
 // the editor's references to its agent and editing context.
 type ContextEditor struct {
-	list    *messageList
-	access  func(func() error) error
-	record  func(contextMutation) error
-	changed bool
-	notify  func()
+	list       *messageList
+	access     func(func() error) error
+	record     func(contextMutation) error
+	checkpoint func() error
+	changed    bool
+	notify     func()
 }
 
 func newContextEditor(l *messageList, access func(func() error) error) *ContextEditor {
@@ -267,7 +268,20 @@ func (e *ContextEditor) commit(change contextMutation, apply func()) error {
 			return err
 		}
 	}
+	var previous ContextWindow
+	if e.checkpoint != nil {
+		previous = e.list.snapshot()
+	}
 	apply()
+	if e.checkpoint != nil {
+		if err := e.checkpoint(); err != nil {
+			*e.list = messageList{}
+			for _, entry := range previous.messages {
+				e.list.appendEntry(entry)
+			}
+			return err
+		}
+	}
 	e.changed = true
 	if e.notify != nil {
 		e.notify()

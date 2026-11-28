@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/tfukaza/zenloop/sdk/tracing"
+	"github.com/tfukaza/zenloop/sdk/workspace"
 	"slices"
 	"strings"
 	"time"
@@ -277,11 +278,26 @@ func (a *Session) executeTool(ctx context.Context, d *preparedDefinition, taskID
 	defer func() {
 		span.End(tracing.Result{Outcome: traceOutcome(err), Measurements: map[string]float64{"tool.input_bytes": float64(len(args)), "tool.output_bytes": float64(len(data.Data))}})
 	}()
-	data, err = executeTool(ctx, implementation, tool.Context{Context: ctx, Agent: a.agentContext(d), CallID: call.ID(), Files: a.session.files, Resources: d.resources, Work: scopedWork{a}, IDs: a.session.ids,
+	var files *workspace.FS
+	if view, ok := ctx.Value(bridgeFileViewKey{}).(bridgeFileView); ok && view.agent == a && view.definition == d {
+		files = view.files
+	} else {
+		files = a.filesForDefinition(d)
+	}
+	var diskSkills map[string]string
+	for _, def := range d.skills {
+		if def.Path != "" {
+			if diskSkills == nil {
+				diskSkills = make(map[string]string)
+			}
+			diskSkills[def.Name] = skillSourceDirectory(def.Path)
+		}
+	}
+	data, err = executeTool(ctx, implementation, tool.Context{Context: ctx, Agent: a.agentContext(d), CallID: call.ID(), Files: files, DiskSkills: diskSkills, Resources: d.resources.WithWorkspace(files), Work: scopedWork{a}, IDs: a.session.ids,
 		AllowTool:   func(name string) bool { return allowsBridgeTool(d, name) },
 		ResolveTool: d.tools.Lookup,
 		InvokeTool: func(nested context.Context, registry *tool.Registry, nestedCall model.ToolCall) (tool.Result, error) {
-			return a.invokeBridgeTool(nested, d, taskID, registry, nestedCall)
+			return a.invokeBridgeTool(context.WithValue(nested, bridgeFileViewKey{}, bridgeFileView{a, d, files}), d, taskID, registry, nestedCall)
 		}}, args)
 	return data, err, ctx.Err() != nil
 }
@@ -339,4 +355,12 @@ func traceUsage(u model.Usage) map[string]float64 {
 		m["model.reasoning_tokens"] = float64(*u.ReasoningTokens)
 	}
 	return m
+}
+
+type bridgeFileViewKey struct{}
+
+type bridgeFileView struct {
+	agent      *Session
+	definition *preparedDefinition
+	files      *workspace.FS
 }

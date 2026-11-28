@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/tfukaza/zenloop/internal/toolschema"
+	"github.com/tfukaza/zenloop/sdk/internal/toolschema"
 
 	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
 )

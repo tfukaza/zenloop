@@ -1,7 +1,7 @@
 # Phase 2: Channels, membership, and ownership
 
 Status: implemented and independently reviewed on the embedded broker. Phase 3
-remains a separate review checkpoint. See the [shared design](../../agent-messaging-plan.md).
+remains a separate review checkpoint. See the [shared design](../../plans/agent-messaging-plan.md).
 This work extends the broker API; it adds no networking, configuration loader,
 agent tools, or SDK scheduling behavior.
 
@@ -105,7 +105,7 @@ and must honor the existing no-synchronous-reentry contract. Events omit bodies.
 
 ## Demo and verification
 
-Run `go run ./examples/messaging`. The example demonstrates direct publication,
+Run `go run ./sdk/examples/messaging`. The example demonstrates direct publication,
 non-draining inspection, failed/successful saves, two independent broadcast copies,
 unsubscribe, unread-deletion rejection, and owner deletion.
 

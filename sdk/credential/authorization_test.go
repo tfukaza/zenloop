@@ -27,7 +27,7 @@ func TestAuthorizeKeychainVerifiesUnattendedAccess(t *testing.T) {
 			old := keychainBackend
 			t.Cleanup(func() { keychainBackend = old })
 			var operations []keychainOperation
-			keychainBackend = func(ctx context.Context, op keychainOperation, provider, key string) (string, KeychainState, error) {
+			keychainBackend = func(ctx context.Context, op keychainOperation, _, provider, key string) (string, KeychainState, error) {
 				if provider != "anthropic" || key != "" {
 					t.Error("authorization received a different provider or a replacement secret")
 				}
@@ -37,7 +37,7 @@ func TestAuthorizeKeychainVerifiesUnattendedAccess(t *testing.T) {
 				operations = append(operations, op)
 				return "private-value", tc.states[len(operations)-1], nil
 			}
-			err := AuthorizeKeychain(t.Context(), "anthropic")
+			err := KeychainStore("com.zenloop.api-keys").Authorize(t.Context(), "anthropic")
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -66,19 +66,19 @@ func TestAuthorizeKeychainValidationAndCancellation(t *testing.T) {
 	old := keychainBackend
 	t.Cleanup(func() { keychainBackend = old })
 	calls := 0
-	keychainBackend = func(context.Context, keychainOperation, string, string) (string, KeychainState, error) {
+	keychainBackend = func(context.Context, keychainOperation, string, string, string) (string, KeychainState, error) {
 		calls++
 		return "private", KeychainPresent, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := AuthorizeKeychain(ctx, "anthropic"); !errors.Is(err, context.Canceled) {
+	if err := KeychainStore("com.zenloop.api-keys").Authorize(ctx, "anthropic"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation identity lost: %v", err)
 	}
-	if err := AuthorizeKeychain(nil, "anthropic"); err == nil {
+	if err := KeychainStore("com.zenloop.api-keys").Authorize(nil, "anthropic"); err == nil {
 		t.Fatal("nil context accepted")
 	}
-	if err := AuthorizeKeychain(t.Context(), "not/a/provider"); err == nil {
+	if err := KeychainStore("com.zenloop.api-keys").Authorize(t.Context(), "not/a/provider"); err == nil {
 		t.Fatal("invalid provider accepted")
 	}
 	if calls != 0 {
@@ -86,12 +86,12 @@ func TestAuthorizeKeychainValidationAndCancellation(t *testing.T) {
 	}
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
-	keychainBackend = func(context.Context, keychainOperation, string, string) (string, KeychainState, error) {
+	keychainBackend = func(context.Context, keychainOperation, string, string, string) (string, KeychainState, error) {
 		calls++
 		cancel()
 		return "private", KeychainPresent, nil
 	}
-	if err := AuthorizeKeychain(ctx, "anthropic"); !errors.Is(err, context.Canceled) || calls != 1 {
+	if err := KeychainStore("com.zenloop.api-keys").Authorize(ctx, "anthropic"); !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatalf("canceled approval continued: error=%v calls=%d", err, calls)
 	}
 }
@@ -102,25 +102,25 @@ func TestAuthorizeKeychainContextAndInvalidSecret(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	wantDeadline, _ := ctx.Deadline()
-	keychainBackend = func(got context.Context, op keychainOperation, _, _ string) (string, KeychainState, error) {
+	keychainBackend = func(got context.Context, op keychainOperation, _, _, _ string) (string, KeychainState, error) {
 		deadline, ok := got.Deadline()
 		if op != keychainAuthorize || !ok || !deadline.Equal(wantDeadline) {
 			t.Error("interactive approval was given an internal short deadline")
 		}
 		return "invalid\nsecret", KeychainPresent, nil
 	}
-	if err := AuthorizeKeychain(ctx, "anthropic"); err == nil || strings.Contains(err.Error(), "invalid\nsecret") {
+	if err := KeychainStore("com.zenloop.api-keys").Authorize(ctx, "anthropic"); err == nil || strings.Contains(err.Error(), "invalid\nsecret") {
 		t.Fatalf("invalid authorization secret: %v", err)
 	}
 	calls := 0
-	keychainBackend = func(context.Context, keychainOperation, string, string) (string, KeychainState, error) {
+	keychainBackend = func(context.Context, keychainOperation, string, string, string) (string, KeychainState, error) {
 		calls++
 		if calls == 1 {
 			return "private", KeychainPresent, nil
 		}
 		return "", KeychainPresent, nil
 	}
-	if err := AuthorizeKeychain(ctx, "anthropic"); err == nil || calls != 2 {
+	if err := KeychainStore("com.zenloop.api-keys").Authorize(ctx, "anthropic"); err == nil || calls != 2 {
 		t.Fatalf("invalid verification secret accepted: error=%v calls=%d", err, calls)
 	}
 }
@@ -129,10 +129,10 @@ func TestKeychainErrorIsSafeAndDiscoverable(t *testing.T) {
 	old := keychainBackend
 	t.Cleanup(func() { keychainBackend = old })
 	for _, state := range []KeychainState{KeychainMissing, KeychainLocked, KeychainDenied, KeychainUnavailable} {
-		keychainBackend = func(context.Context, keychainOperation, string, string) (string, KeychainState, error) {
+		keychainBackend = func(context.Context, keychainOperation, string, string, string) (string, KeychainState, error) {
 			return "", state, nil
 		}
-		_, err := (Config{Source: Keychain}).Resolve(t.Context(), "anthropic")
+		_, err := (Config{Source: Keychain, Store: KeychainStore("com.zenloop.api-keys")}).Resolve(t.Context(), "anthropic")
 		var got *KeychainError
 		if !errors.As(err, &got) || got.State != state {
 			t.Fatalf("typed state lost: %v", err)
@@ -142,10 +142,10 @@ func TestKeychainErrorIsSafeAndDiscoverable(t *testing.T) {
 	if strings.Contains(unknown.Error(), "PRIVATE") || !strings.Contains(unknown.Error(), "unavailable") {
 		t.Fatal("unknown state was printed")
 	}
-	keychainBackend = func(context.Context, keychainOperation, string, string) (string, KeychainState, error) {
+	keychainBackend = func(context.Context, keychainOperation, string, string, string) (string, KeychainState, error) {
 		return "private", "PRIVATE-STATE", errors.New("PRIVATE-BACKEND")
 	}
-	_, err := (Config{Source: Keychain}).Resolve(t.Context(), "anthropic")
+	_, err := (Config{Source: Keychain, Store: KeychainStore("com.zenloop.api-keys")}).Resolve(t.Context(), "anthropic")
 	if err == nil || strings.Contains(err.Error(), "PRIVATE") {
 		t.Fatal("backend failure was exposed")
 	}

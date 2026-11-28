@@ -4,7 +4,7 @@
 
 Status: Phase 1A and Phase 1B implemented. [Phase 2 channels](02-channels-ownership.md)
 are also implemented. Subsequent phases require their own design review. See the
-[hybrid plan overview](../../agent-messaging-plan.md).
+[hybrid plan overview](../../plans/agent-messaging-plan.md).
 
 ## Phase 1A outcome
 
@@ -52,9 +52,9 @@ _, err = reviewer.Consume(ctx, messaging.ReadOptions{
 return err
 ```
 
-The complete [standalone example](../../../examples/messaging/main.go) constructs
+The complete [standalone example](../../../sdk/examples/messaging/main.go) constructs
 the broker, sets explicit limits, demonstrates retained messages after a failed
-save, and joins shutdown. Task `go run ./examples/messaging` at the repository root.
+save, and joins shutdown. Task `go run ./sdk/examples/messaging` at the repository root.
 
 - Host-owned registration gives each agent an inbox and binds sender identity.
   Duplicate active identities fail; stale handles cannot impersonate a replacement.

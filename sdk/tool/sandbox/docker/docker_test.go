@@ -57,7 +57,7 @@ func TestDockerHelper(t *testing.T) {
 			<-time.After(time.Hour)
 		}
 	case "start":
-		if runner.Run(context.Background(), os.Stdin, os.Stdout) != nil {
+		if runner.Run(context.Background(), os.Stdin, os.Stdout, false) != nil {
 			os.Exit(2)
 		}
 	case "rm":
@@ -101,7 +101,7 @@ func fakeDocker(t *testing.T) (string, string) {
 func TestDockerLifecycleAndFixedPolicy(t *testing.T) {
 	pythonAvailable(t)
 	binary, dir := fakeDocker(t)
-	e, err := sandbox.New(sandbox.Config{Backend: testDocker(t, Config{Image: "trusted", DockerPath: binary})})
+	e, err := sandbox.New(sandbox.Config{Backend: testDocker(t, Config{DiscoverEndpoint: true, Image: "trusted", DockerPath: binary})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestDockerCancellationDuringCreateRemovesContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	e, err := sandbox.New(sandbox.Config{Backend: testDocker(t, Config{Image: "trusted", DockerPath: binary})})
+	e, err := sandbox.New(sandbox.Config{Backend: testDocker(t, Config{DiscoverEndpoint: true, Image: "trusted", DockerPath: binary})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestDockerConfigurationAndMissingExecutable(t *testing.T) {
 			t.Fatalf("accepted %+v", c)
 		}
 	}
-	backend, err := New(Config{Image: "missing", DockerPath: "/does/not/exist"})
+	backend, err := New(Config{DiscoverEndpoint: true, Image: "missing", DockerPath: "/does/not/exist"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestDockerStartCancellationCleansUpWithoutClose(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	backend := testDocker(t, Config{Image: "fixture", DockerPath: binary})
+	backend := testDocker(t, Config{DiscoverEndpoint: true, Image: "fixture", DockerPath: binary})
 	process, err := backend.Start(ctx, t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -172,9 +172,8 @@ type Agent interface {
 	// Consume reserves one batch, saves outside state locks, and consumes on nil.
 	// Cancellation racing a successful save does not undo consumption. Without
 	// Wait, an empty read returns zero; with Wait, it sleeps until eligible work.
-	// Cancellation joins bounded reservation-abort cleanup, which can outlast the
-	// caller's deadline up to the remote recovery budget. Unresolved aborts fence
-	// the client; an uncertain successful-save commit still returns an error.
+	// Cancellation joins reservation cleanup. Backends must report an error
+	// when they cannot establish that a successful save was committed.
 	// A closing channel stops the eligible FIFO prefix; reads cannot skip its
 	// messages. Removal or reopening wakes waiting consumers.
 	Consume(context.Context, ReadOptions, Handler) (int, error)

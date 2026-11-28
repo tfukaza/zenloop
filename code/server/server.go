@@ -13,40 +13,68 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/code/api"
+	"github.com/tfukaza/zenloop/code/brokerclient"
+	"github.com/tfukaza/zenloop/code/internal/agentdirectory"
+	"github.com/tfukaza/zenloop/code/internal/runs"
+	"github.com/tfukaza/zenloop/code/internal/sessionstate"
 	codeyaml "github.com/tfukaza/zenloop/code/yaml"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/messaging"
-	"github.com/tfukaza/zenloop/sdk/messaging/embedded"
-	messagingtools "github.com/tfukaza/zenloop/sdk/messaging/tools"
-	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
 type Config struct {
+	// EnableModelRuns approves startup YAML grants and their target definitions.
+	EnableModelRuns bool
+	// ToolContainerImage selects offline tool placement for all hosted sessions.
+	ToolContainerImage string
+	// MCPConnectorManifest selects operator-approved MCP profiles for managed containers.
+	MCPConnectorManifest string
 	// MaxRequestBytes bounds encoded HTTP bodies; zero selects 4 MiB.
 	MaxRequestBytes   int64
 	WorkingDir, Token string
-	// NewSession constructs a hosted session using the server-owned broker.
-	NewSession func(context.Context, messaging.Broker) (*sdk.Session, error)
+	// Broker joins a shared Code broker. Nil selects in-process messaging.
+	Broker *brokerclient.Config
+	// ResolveModel overrides how declared models are bound. Nil selects Code's resolver.
+	ResolveModel code.ResolveModelCallback
+	// OpenMCP connects the MCP bindings used by a coding session.
+	OpenMCP func(context.Context, code.MCPConfig, string) (code.MCPCatalog, func() error, error)
 }
 type hosted struct {
-	session  *sdk.Session
-	receipts map[string]api.Receipt
-	terminal []string
+	scopeOwner  string
+	session     *sdk.Session
+	cleanup     func() error
+	cleanupOnce sync.Once
+	cleanupErr  error
+	closing     bool
 }
 
-// Server owns sessions, receipt waiters, and notification subscriptions.
+// Server owns the project journal, loaded sessions, and notification subscriptions.
 type Server struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	cfg      Config
-	broker   messaging.Broker
-	mu       sync.Mutex
-	sessions map[string]*hosted
-	clients  map[chan string]struct{}
-	workers  sync.WaitGroup
-	closing  bool
+	placement  *codeyaml.ToolContainer
+	modelRuns  *runs.ModelRuns
+	runMu      sync.Mutex
+	runKeys    map[string]runClaim
+	runIDs     map[string]bool
+	runActive  map[string]context.CancelCauseFunc
+	runErr     error
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
+	stopParent func() bool
+	cfg        Config
+	broker     messaging.Broker
+	store      *sessionstate.Store
+	restoring  map[string]bool
+	mu         sync.Mutex
+	sessions   map[string]*hosted
+	clients    map[chan string]struct{}
+	workers    sync.WaitGroup
+	closing    bool
+	closeOnce  sync.Once
+	closeDone  chan struct{}
+	closeErr   error
 }
 
 func New(ctx context.Context, cfg Config) (*Server, error) {
@@ -71,47 +99,96 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("canonical project directory: %w", err)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	broker, err := embedded.New(ctx, messaging.Config{Limits: messaging.Limits{
-		MaxAgents: 256, MaxChannels: 64, MaxPendingMessages: 4096, MaxPendingBytes: 16 << 20,
-		MaxInboxMessages: 256, MaxInboxBytes: 4 << 20, MaxMessageBytes: 256 << 10,
-	}})
+	if cfg.ToolContainerImage != "" && cfg.Broker != nil {
+		return nil, fmt.Errorf("offline tools require in-process messaging")
+	}
+	placement, err := codeyaml.ApproveToolContainer(ctx, cfg.WorkingDir, cfg.ToolContainerImage, cfg.MCPConnectorManifest)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
-	s := &Server{ctx: ctx, cancel: cancel, cfg: cfg, broker: broker, sessions: map[string]*hosted{}, clients: map[chan string]struct{}{}}
-	if cfg.NewSession == nil {
-		s.cfg.NewSession = func(ctx context.Context, broker messaging.Broker) (*sdk.Session, error) {
-			return codeyaml.NewSession(ctx, codeyaml.SessionConfig{
-				WorkingDir: cfg.WorkingDir, Messaging: broker,
-				Tools: []tool.Tool{listAgentsTool{s}, messagingtools.Publish{}, messagingtools.Subscribe{}, messagingtools.Unsubscribe{}, messagingtools.ListQueues{}, messagingtools.PeekMessages{}, messagingtools.DeleteQueue{}},
-			})
+	parent := ctx
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, func() { cancel(runs.ErrInterrupted) })
+	defer func() {
+		if ctx.Err() != nil {
+			stop()
 		}
+	}()
+	var broker messaging.Broker
+	if cfg.Broker == nil {
+		broker, err = agentdirectory.NewBroker(ctx)
+	} else {
+		broker, err = brokerclient.New(ctx, *cfg.Broker)
+	}
+	if err != nil {
+		cancel(nil)
+		return nil, fmt.Errorf("start project messaging: %w", err)
+	}
+	s := &Server{placement: placement, ctx: ctx, cancel: cancel, cfg: cfg, broker: broker, sessions: map[string]*hosted{}, clients: map[chan string]struct{}{}}
+	s.stopParent = stop
+	s.restoring = make(map[string]bool)
+	s.runKeys = make(map[string]runClaim)
+	s.runIDs = make(map[string]bool)
+	s.runActive = make(map[string]context.CancelCauseFunc)
+	s.closeDone = make(chan struct{})
+	s.store, err = sessionstate.Open(cfg.WorkingDir)
+	if err != nil {
+		cancel(nil)
+		_ = broker.Close(context.Background())
+		return nil, err
+	}
+	if cfg.EnableModelRuns {
+		s.modelRuns, err = runs.NewModelRuns(s.ctx, s.sessionConfig(), s.openOptions(), s.store, s.hostModelRun, s.settleRun, s.notify)
+	}
+	if err == nil {
+		err = s.recoverRuns()
+	}
+	if err != nil {
+		cancel(nil)
+		return nil, errors.Join(err, s.store.Close(), broker.Close(context.Background()))
 	}
 	return s, nil
 }
+func (h *hosted) closeResources() error {
+	h.cleanupOnce.Do(func() {
+		if h.cleanup != nil {
+			h.cleanupErr = h.cleanup()
+		}
+	})
+	return h.cleanupErr
+}
+
 func (s *Server) Close(ctx context.Context) error {
-	s.mu.Lock()
-	s.closing = true
-	all := make([]*sdk.Session, 0, len(s.sessions))
-	for _, h := range s.sessions {
-		all = append(all, h.session)
-	}
-	s.mu.Unlock()
-	s.cancel()
-	var result error
-	for _, session := range all {
-		result = errors.Join(result, session.Close(ctx))
-	}
-	done := make(chan struct{})
-	go func() { s.workers.Wait(); close(done) }()
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closing = true
+		all := make([]*hosted, 0, len(s.sessions))
+		for _, h := range s.sessions {
+			all = append(all, h)
+		}
+		s.mu.Unlock()
+		s.stopParent()
+		s.cancel(runs.ErrInterrupted)
+		go s.finishClose(all)
+	})
 	select {
-	case <-done:
+	case <-s.closeDone:
+		return s.closeErr
 	case <-ctx.Done():
-		result = errors.Join(result, ctx.Err())
+		return ctx.Err()
 	}
-	return errors.Join(result, s.broker.Close(ctx))
+}
+
+func (s *Server) finishClose(sessions []*hosted) {
+	defer close(s.closeDone)
+	for _, h := range sessions {
+		s.closeErr = errors.Join(s.closeErr, h.session.Close(context.Background()), h.closeResources())
+	}
+	s.workers.Wait()
+	if s.modelRuns != nil {
+		s.modelRuns.Join()
+	}
+	s.closeErr = errors.Join(s.closeErr, s.runErr, s.broker.Close(context.Background()), s.store.Close())
 }
 func (s *Server) notify(id string) {
 	s.mu.Lock()
@@ -145,43 +222,29 @@ func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) err
 	}
 	return nil
 }
-func agentDTO(a *sdk.Session) api.Agent {
-	v := a.Snapshot()
-	model := ""
-	if v.Parameters.Model != nil {
-		model = v.Parameters.Model.ModelID()
-	}
-	return api.Agent{ID: v.ID, Name: v.Name, ParentID: v.ParentID, Status: string(v.Status), ActiveTaskID: v.ActiveTaskID, Model: model}
-}
-func sessionDTO(s *sdk.Session) api.Session {
-	out := api.Session{ID: s.ID(), RootAgentID: s.ID(), Closed: s.Closed(), Agents: []api.Agent{}, Tasks: []api.Task{}, Background: []api.Work{}}
-	for _, v := range s.Agents() {
-		if a, ok := s.Agent(v.ID); ok {
-			out.Agents = append(out.Agents, agentDTO(a))
-		}
-	}
-	for _, t := range s.Tasks() {
-		out.Tasks = append(out.Tasks, api.Task{ID: t.ID(), AgentID: t.AgentID(), Status: string(t.Status())})
-	}
-	for _, v := range s.Background() {
-		out.Background = append(out.Background, api.Work{ID: v.ID, Name: v.Name, Kind: string(v.Kind), AgentID: v.AgentID, InvokedByAgentID: v.InvokedByAgentID, Status: string(v.Status)})
-	}
-	return out
-}
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/sessions", s.list)
-	mux.HandleFunc("POST /api/v1/sessions", s.create)
-	mux.HandleFunc("GET /api/v1/sessions/{session}", s.inspect)
-	mux.HandleFunc("POST /api/v1/sessions/{session}/close", s.closeSession)
-	mux.HandleFunc("GET /api/v1/sessions/{session}/agents/{agent}", s.agent)
-	mux.HandleFunc("POST /api/v1/sessions/{session}/agents/{agent}/messages", s.message)
-	mux.HandleFunc("POST /api/v1/sessions/{session}/agents/{agent}/start", s.start)
-	mux.HandleFunc("GET /api/v1/sessions/{session}/operations/{operation}", s.receipt)
-	mux.HandleFunc("POST /api/v1/sessions/{session}/tasks/{task}/cancel", s.cancelTask)
-	mux.HandleFunc("GET /api/v1/sessions/{session}/work/{work}", s.work)
-	mux.HandleFunc("GET /api/v1/agents", s.listAgents)
-	mux.HandleFunc("GET /api/v1/events", s.events)
+	mux.HandleFunc("GET "+api.Prefix+"/sessions", s.list)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions", s.create)
+	mux.HandleFunc("GET "+api.Prefix+"/sessions/{session}", s.inspect)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/close", s.closeSession)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/restore", s.restore)
+	mux.HandleFunc("GET "+api.Prefix+"/sessions/{session}/agents/{agent}", s.inspectAgent)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/agents/{agent}/messages", s.message)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/agents/{agent}/start", s.start)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/agents/{agent}/fork", s.forkAgent)
+	mux.HandleFunc("GET "+api.Prefix+"/sessions/{session}/operations/{operation}", s.receipt)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/tasks/{task}/cancel", s.cancelTask)
+	mux.HandleFunc("GET "+api.Prefix+"/sessions/{session}/work/{work}", s.inspectWork)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/work/{work}/cancel", s.cancelWork)
+	mux.HandleFunc("GET "+api.Prefix+"/agents", s.listAgents)
+	mux.HandleFunc("GET "+api.Prefix+"/definitions", s.listDefinitions)
+	mux.HandleFunc("POST "+api.Prefix+"/runs", s.submitRun)
+	mux.HandleFunc("GET "+api.Prefix+"/runs", s.listRuns)
+	mux.HandleFunc("GET "+api.Prefix+"/runs/{run}", s.inspectRun)
+	mux.HandleFunc("POST "+api.Prefix+"/runs/{run}/cancel", s.cancelRun)
+	mux.HandleFunc("GET "+api.Prefix+"/events", s.events)
+	s.registerSettings(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		if s.closing {
@@ -208,55 +271,79 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) *hosted {
 	}
 	return h
 }
-func (s *Server) list(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	all := make([]*sdk.Session, 0, len(s.sessions))
-	for _, h := range s.sessions {
-		all = append(all, h.session)
+func (s *Server) writableSession(w http.ResponseWriter, r *http.Request) *hosted {
+	id := r.PathValue("session")
+	s.runMu.Lock()
+	active := s.runActive[id] != nil
+	s.runMu.Unlock()
+	if active {
+		failure(w, 409, fmt.Errorf("session is owned by an active run"))
+		return nil
 	}
-	s.mu.Unlock()
-	out := []api.Session{}
-	for _, v := range all {
-		out = append(out, sessionDTO(v))
+	return s.get(w, r)
+}
+
+func (s *Server) list(w http.ResponseWriter, _ *http.Request) {
+	ids, err := s.store.IDs()
+	if err != nil {
+		failure(w, 500, err)
+		return
 	}
-	write(w, 200, out)
+	result := make([]api.Session, 0, len(ids))
+	for _, id := range ids {
+		v, loaded, err := s.committed(id)
+		if err != nil {
+			failure(w, 500, err)
+			return
+		}
+		result = append(result, s.savedDTO(v, loaded))
+	}
+	write(w, 200, result)
 }
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
-	var body struct{}
-	if err := decode(w, r, &body); err != nil {
+	if err := decode(w, r, &struct{}{}); err != nil {
 		failure(w, 400, err)
 		return
 	}
-	s.mu.Lock()
-	if s.closing {
-		s.mu.Unlock()
-		failure(w, 409, fmt.Errorf("server closing"))
-		return
-	}
-	s.workers.Add(1)
-	s.mu.Unlock()
-	defer s.workers.Done()
-	session, err := s.cfg.NewSession(s.ctx, s.broker)
+	session, cleanup, err := s.openSession(nil)
 	if err != nil {
 		failure(w, 400, err)
 		return
 	}
-	sub, err := session.Observe(s.ctx)
+	v, err := s.store.Get(session.ID())
 	if err != nil {
-		session.Close(s.ctx)
+		err = errors.Join(err, session.Close(context.Background()))
+		if cleanup != nil {
+			err = errors.Join(err, cleanup())
+		}
+		failure(w, 500, err)
+		return
+	}
+	if err := s.host(session, cleanup, ""); err != nil {
 		failure(w, 409, err)
 		return
+	}
+	write(w, 201, s.savedDTO(v, true))
+}
+
+func (s *Server) host(session *sdk.Session, cleanup func() error, scopeOwner string) error {
+	h := &hosted{session: session, cleanup: cleanup, scopeOwner: scopeOwner}
+
+	sub, err := session.Observe(s.ctx)
+	if err != nil {
+		return errors.Join(err, session.Close(context.Background()), h.closeResources())
 	}
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
 		sub.Close()
-		session.Close(context.Background())
-		failure(w, 409, fmt.Errorf("server closing"))
-		return
+		return errors.Join(fmt.Errorf("server closing"), session.Close(context.Background()), h.closeResources())
 	}
-	s.sessions[session.ID()] = &hosted{session: session, receipts: map[string]api.Receipt{}}
+	s.sessions[session.ID()] = h
 	s.workers.Add(1)
+	if s.placement != nil {
+		s.workers.Add(1)
+	}
 	s.mu.Unlock()
 	go func() {
 		defer s.workers.Done()
@@ -265,52 +352,95 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 			s.notify(session.ID())
 		}
 	}()
+	if s.placement != nil {
+		go s.watchOfflineSession(h)
+	}
 	s.notify(session.ID())
-	write(w, 201, sessionDTO(session))
+	return nil
 }
+
+func (s *Server) watchOfflineSession(h *hosted) {
+	defer s.workers.Done()
+	select {
+	case <-s.ctx.Done():
+		return
+	case <-h.session.Done():
+	}
+	id := h.session.ID()
+	s.mu.Lock()
+	if s.closing || h.closing || s.sessions[id] != h {
+		s.mu.Unlock()
+		return
+	}
+	h.closing = true
+	s.mu.Unlock()
+	if err := s.closeHosted(h); err != nil {
+		s.mu.Lock()
+		s.runErr = errors.Join(s.runErr, err)
+		s.mu.Unlock()
+	}
+}
+
 func (s *Server) inspect(w http.ResponseWriter, r *http.Request) {
-	if h := s.get(w, r); h != nil {
-		write(w, 200, sessionDTO(h.session))
+	if v, loaded, ok := s.readCommitted(w, r); ok {
+		write(w, 200, s.savedDTO(v, loaded))
 	}
 }
 func (s *Server) closeSession(w http.ResponseWriter, r *http.Request) {
-	h := s.get(w, r)
+	h := s.writableSession(w, r)
 	if h == nil {
 		return
 	}
-	h.session.Cancel()
 	s.mu.Lock()
-	s.workers.Add(1)
+	if h.closing {
+		s.mu.Unlock()
+		failure(w, 409, fmt.Errorf("session closing"))
+		return
+	}
+	h.closing = true
 	s.mu.Unlock()
-	go func() { defer s.workers.Done(); _ = h.session.Close(s.ctx); s.notify(h.session.ID()) }()
-	write(w, 202, map[string]bool{"accepted": true})
+	if err := s.closeHosted(h); err != nil {
+		failure(w, 500, err)
+		return
+	}
+	write(w, 200, map[string]bool{"closed": true})
 }
-func (s *Server) agent(w http.ResponseWriter, r *http.Request) {
-	h := s.get(w, r)
-	if h == nil {
-		return
+
+func (s *Server) closeHosted(h *hosted) error {
+	id := h.session.ID()
+	h.session.Cancel()
+	var runErr error
+	if s.modelRuns != nil {
+		runErr = s.modelRuns.JoinCaller(h.session)
 	}
-	a, ok := h.session.Agent(r.PathValue("agent"))
-	if !ok {
-		failure(w, 404, fmt.Errorf("unknown agent"))
-		return
-	}
-	out := api.AgentDetail{Agent: agentDTO(a), Messages: []api.ContextMessage{}, QueuedMessages: []api.QueuedMessage{}}
-	for _, v := range a.ContextWindow().All() {
-		data, _ := json.Marshal(v.Message)
-		out.Messages = append(out.Messages, api.ContextMessage{ID: string(v.ID), Kind: v.Kind, Message: data})
-	}
-	for _, v := range a.QueuedMessages() {
-		urgency := "normal"
-		if v.Urgency == messaging.Urgent {
-			urgency = "urgent"
+	err := errors.Join(runErr, s.closeBorrowed(id), h.session.Close(context.Background()), h.closeResources())
+	s.mu.Lock()
+	delete(s.sessions, id)
+	s.mu.Unlock()
+	s.notify(id)
+	return err
+}
+
+func (s *Server) closeBorrowed(owner string) error {
+	s.mu.Lock()
+	var children []*hosted
+	for id, h := range s.sessions {
+		if h.scopeOwner == owner {
+			children = append(children, h)
+			delete(s.sessions, id)
 		}
-		out.QueuedMessages = append(out.QueuedMessages, api.QueuedMessage{ID: string(v.ID), Text: v.Text, Content: v.Content, Urgency: urgency})
 	}
-	write(w, 200, out)
+	s.mu.Unlock()
+	var err error
+	for _, h := range children {
+		err = errors.Join(err, h.session.Close(context.Background()), h.closeResources())
+		s.notify(h.session.ID())
+	}
+	return err
 }
+
 func (s *Server) input(w http.ResponseWriter, r *http.Request) (*hosted, *sdk.Session, api.MessageInput, bool) {
-	h := s.get(w, r)
+	h := s.writableSession(w, r)
 	if h == nil {
 		return nil, nil, api.MessageInput{}, false
 	}
@@ -343,7 +473,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 	if in.Urgency == "urgent" {
 		urgency = messaging.Urgent
 	}
-	operation := sdk.Operation{Message: &in.Text, Urgency: urgency}
+	operation := sdk.Operation{Message: &in.Text, Urgency: urgency, Checkpoint: true}
 	if in.Content != nil {
 		operation.Message = nil
 		operation.Input = &sdk.UserMessage{Content: in.Content}
@@ -357,83 +487,76 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 		failure(w, status, err)
 		return
 	}
-	id := string(op.ID())
-	receipt := api.Receipt{OperationID: id, Status: "pending"}
-	s.mu.Lock()
-	h.receipts[id] = receipt
-	s.workers.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.workers.Done()
-		task, err := op.Wait(s.ctx)
-		s.mu.Lock()
-		result := receipt
-		result.Status = "applied"
-		if task != nil {
-			result.TaskID = task.ID()
-		}
-		if err != nil {
-			result.Status = "rejected"
-			result.Error = err.Error()
-		}
-		h.receipts[id] = result
-		h.terminal = append(h.terminal, id)
-		if len(h.terminal) > 256 {
-			delete(h.receipts, h.terminal[0])
-			h.terminal = h.terminal[1:]
-		}
-		s.mu.Unlock()
-		s.notify(h.session.ID())
-	}()
-	write(w, 202, receipt)
+	s.notify(h.session.ID())
+	write(w, 202, api.Receipt{OperationID: string(op.ID()), Status: "pending"})
 }
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
-	_, a, in, ok := s.input(w, r)
+	h, a, in, ok := s.input(w, r)
 	if !ok {
 		return
 	}
-	priorTasks := make(map[string]bool)
-	for _, task := range a.Tasks() {
-		priorTasks[task.ID()] = true
-	}
-	var err error
-	if in.Content != nil {
-		err = a.StartInput(sdk.UserMessage{Content: in.Content})
-	} else {
-		err = a.Start(in.Text)
-	}
+	task, err := a.StartInputTask(sdk.UserMessage{Text: in.Text, Content: in.Content})
 	if err != nil {
-		status := 409
-		if errors.Is(err, messaging.ErrFull) || errors.Is(err, sdk.ErrWorkCapacity) {
-			status = 429
-		}
-		failure(w, status, err)
+		failure(w, 409, err)
 		return
 	}
-	for _, task := range a.Tasks() {
-		if task.AgentID() == a.ID() && !priorTasks[task.ID()] {
-			write(w, 202, api.Started{TaskID: task.ID()})
-			return
-		}
-	}
-	failure(w, 500, fmt.Errorf("started task was not retained"))
+	s.notify(h.session.ID())
+	write(w, 202, api.Started{TaskID: task.ID()})
 }
-func (s *Server) receipt(w http.ResponseWriter, r *http.Request) {
-	h := s.get(w, r)
+func (s *Server) forkAgent(w http.ResponseWriter, r *http.Request) {
+	if err := decode(w, r, &struct{}{}); err != nil {
+		failure(w, 400, err)
+		return
+	}
+	h := s.writableSession(w, r)
 	if h == nil {
 		return
 	}
-	s.mu.Lock()
-	v, ok := h.receipts[r.PathValue("operation")]
-	s.mu.Unlock()
+	parent, ok := h.session.Agent(r.PathValue("agent"))
 	if !ok {
-		failure(w, 404, fmt.Errorf("unknown or expired operation"))
+		failure(w, 404, fmt.Errorf("unknown agent"))
 		return
 	}
-	write(w, 200, v)
+	child, err := parent.Fork()
+	if err != nil {
+		failure(w, 409, err)
+		return
+	}
+	snapshot := child.Snapshot()
+	s.notify(h.session.ID())
+	write(w, 201, api.Agent{ID: snapshot.ID, Name: snapshot.Name, ParentID: snapshot.ParentID, Status: string(snapshot.Status), Residency: "loaded", Model: snapshot.Parameters.Model.ModelID()})
+}
+
+func (s *Server) cancelWork(w http.ResponseWriter, r *http.Request) {
+	if err := decode(w, r, &struct{}{}); err != nil {
+		failure(w, 400, err)
+		return
+	}
+	h := s.writableSession(w, r)
+	if h == nil {
+		return
+	}
+	item, ok := h.session.Work(r.PathValue("work"))
+	if !ok {
+		failure(w, 404, fmt.Errorf("unknown background work"))
+		return
+	}
+	item.Cancel()
+	write(w, 202, map[string]bool{"accepted": true})
+}
+
+func (s *Server) receipt(w http.ResponseWriter, r *http.Request) {
+	if v, _, ok := s.readCommitted(w, r); ok {
+		op, found := v.Operations[sdk.OperationID(r.PathValue("operation"))]
+		if !found {
+			failure(w, 404, fmt.Errorf("unknown operation"))
+			return
+		}
+		write(w, 200, savedReceipt(op))
+	}
 }
 func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
-	h := s.get(w, r)
+	h := s.writableSession(w, r)
 	if h == nil {
 		return
 	}
@@ -445,40 +568,6 @@ func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	failure(w, 404, fmt.Errorf("unknown task"))
-}
-func (s *Server) work(w http.ResponseWriter, r *http.Request) {
-	h := s.get(w, r)
-	if h == nil {
-		return
-	}
-	v, ok := h.session.Work(r.PathValue("work"))
-	if !ok {
-		failure(w, 404, fmt.Errorf("unknown work"))
-		return
-	}
-	info := v.Snapshot()
-	out := api.Work{ID: info.ID, Kind: string(info.Kind), Name: info.Name, AgentID: info.AgentID, InvokedByAgentID: info.InvokedByAgentID, Status: string(info.Status)}
-	select {
-	case <-v.Done():
-		switch v := v.(type) {
-		case *sdk.ToolRun:
-			var err error
-			value, waitErr := v.Wait(r.Context())
-			err = waitErr
-			out.Output, _ = json.Marshal(value)
-			if err != nil {
-				out.Error = err.Error()
-			}
-		case *sdk.Task:
-			result, err := v.Wait(r.Context())
-			out.Output, _ = json.Marshal(result)
-			if err != nil {
-				out.Error = err.Error()
-			}
-		}
-	default:
-	}
-	write(w, 200, out)
 }
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan string, 64)
@@ -515,7 +604,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
-			if send("ping", struct{}{}) != nil {
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil || rc.Flush() != nil {
 				return
 			}
 		}

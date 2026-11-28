@@ -1,6 +1,6 @@
 # Phase 2: Go subagent declarations
 
-Status: implemented. [Plan index](../../tools-subagents-todo.md).
+Status: implemented. [Plan index](../../plans/tools-subagents-todo.md).
 
 ## Outcome
 
@@ -110,5 +110,5 @@ execution or skill-body reads. Existing root lifecycle and model requests remain
 unchanged. Test and implementation review and normal repository checks apply.
 
 Actual spawning, messaging, independent child histories, and parent/child lifetime
-management remain [future work](../../agent-definition-plan/future-work.md). File-defined named subagents and
+management remain [future work](../../plans/agent-definition-plan/future-work.md). File-defined named subagents and
 automatic discovery remain phase 3.

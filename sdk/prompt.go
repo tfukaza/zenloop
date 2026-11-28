@@ -132,13 +132,14 @@ func (a *Session) composeSystemPrompt(ctx context.Context, run *Task, call int, 
 	if err != nil {
 		return "", nil, err
 	}
+	_, canLoadSkill := definition.tools.Lookup(skill.LoadSkillName)
 	if definition.resources.HasFiles("skills://") {
-		metadata += "\nSkills are available at skills://. List directories and use load_skill for instructions."
+		metadata += "\nSkills are available at skills://. List directories and read skill files there."
+		if canLoadSkill {
+			metadata += " Use load_skill for instructions and resource paths."
+		}
 	}
-	if definition.resources.HasFiles("docs://") {
-		metadata += "\nDocumentation is available at docs://. List, read, or search it as needed."
-	}
-	if _, ok := definition.tools.Lookup("run_skill_script"); ok {
+	if _, ok := definition.tools.Lookup(skill.RunSkillScriptName); ok && canLoadSkill && !definition.deferredNames[skill.RunSkillScriptName] {
 		metadata += "\nUse run_skill_script to invoke compiled scripts described by load_skill."
 	}
 	var continuationSection string

@@ -1,6 +1,6 @@
 # Phase 3: Coding-harness discovery and file definitions
 
-Status: implemented. [Plan index](../../tools-subagents-todo.md).
+Status: implemented. [Plan index](../../plans/tools-subagents-todo.md).
 This is the third step of the agent-definition refactor, separate from the broader
 future OS-isolation phase 3 in the security roadmap.
 

@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -119,6 +120,9 @@ func (f *FS) Open(name string) (fs.File, error) {
 		return nil, err
 	}
 	info, err := file.Stat()
+	if err == nil {
+		err = f.files.CheckResource(name, e.workspacePath(), info)
+	}
 	if err == nil && !info.Mode().IsRegular() {
 		err = fmt.Errorf("resource is not a regular file")
 	}
@@ -144,6 +148,9 @@ func (f *FS) Stat(name string) (fs.FileInfo, error) {
 	if !ok {
 		return nil, fs.ErrNotExist
 	}
+	if !e.visible(f.files, name) {
+		return nil, fs.ErrNotExist
+	}
 	return e.info, nil
 }
 
@@ -161,7 +168,7 @@ func (f *FS) Paths(root string, directories bool) ([]string, error) {
 		prefix += "/"
 	}
 	for name, e := range f.entries {
-		if strings.HasPrefix(name, prefix) && (directories || !e.info.IsDir()) {
+		if strings.HasPrefix(name, prefix) && (directories || !e.info.IsDir()) && e.visible(f.files, name) {
 			out = append(out, name)
 		}
 	}
@@ -207,7 +214,35 @@ func (f *FS) ReadText(ctx context.Context, name string, limit int64) (string, er
 // The returned source owns no persistent descriptors.
 func Disk(dir string) fs.FS { return diskFS{dir} }
 
+// WorkspaceDisk opens a workspace subtree using its configured path policy.
+func WorkspaceDisk(files *workspace.FS, dir string) (fs.FS, error) {
+	if source := files.DirectoryFS(dir); source != nil {
+		return source, nil
+	}
+	path, err := files.Resolve(dir)
+	if err != nil {
+		return nil, err
+	}
+	return Disk(path), nil
+}
+
 type diskFS struct{ dir string }
+
+func (d diskFS) WorkspacePath(name string) string {
+	return d.dir + string(os.PathSeparator) + filepath.FromSlash(name)
+}
+
+func (e entry) workspacePath() string {
+	if source, ok := e.source.(interface{ WorkspacePath(string) string }); ok {
+		return source.WorkspacePath(e.name)
+	}
+	return ""
+}
+
+func (e entry) visible(files *workspace.FS, uri string) bool {
+	path := e.workspacePath()
+	return path == "" || files.CheckResource(uri, path, nil) == nil
+}
 
 func (d diskFS) Open(name string) (fs.File, error) {
 	if !fs.ValidPath(name) {
@@ -330,3 +365,75 @@ func (d diskFS) ReadDir(name string) ([]fs.DirEntry, error) {
 // NewWorkspace creates a catalog that delegates ordinary file paths to files.
 // The workspace is borrowed and remains owned by the session.
 func NewWorkspace(files *workspace.FS) *FS { f := New(); f.files = files; return f }
+
+// WithWorkspace borrows the caller's filesystem view for resource operations.
+func (f *FS) WithWorkspace(files *workspace.FS) *FS {
+	if f == nil {
+		return nil
+	}
+	view := *f
+	view.files = files
+	return &view
+}
+
+// Member identifies a file or directory in a sealed resource view.
+type Member struct {
+	URI       string
+	Directory bool
+}
+
+// Members returns the indexed names for a worker that shares the workspace.
+func (f *FS) Members() []Member {
+	if f == nil {
+		return nil
+	}
+	members := make([]Member, 0, len(f.entries))
+	for uri, item := range f.entries {
+		if item.visible(f.files, uri) {
+			members = append(members, Member{URI: uri, Directory: item.info.IsDir()})
+		}
+	}
+	sort.Slice(members, func(i, j int) bool { return members[i].URI < members[j].URI })
+	return members
+}
+
+// MountMembers mounts only the authorized names under prefix.
+func (f *FS) MountMembers(prefix string, source fs.FS, members []Member) {
+	if f.sealed {
+		panic("resource catalog is sealed")
+	}
+	for _, member := range members {
+		if !valid(member.URI) {
+			continue
+		}
+		name := ""
+		if member.URI == prefix {
+			name = "."
+		} else if strings.HasSuffix(prefix, "://") {
+			name, _ = strings.CutPrefix(member.URI, prefix)
+		} else {
+			name, _ = strings.CutPrefix(member.URI, prefix+"/")
+		}
+		if !fs.ValidPath(name) {
+			continue
+		}
+		f.entries[member.URI] = entry{source: source, name: name, info: virtualInfo{name: name, dir: member.Directory}}
+	}
+}
+
+// RestrictMembers applies the authoritative index and cursor version.
+func (f *FS) RestrictMembers(members []Member, version uint64) {
+	if f.sealed {
+		panic("resource catalog is sealed")
+	}
+	allowed := make(map[string]bool, len(members))
+	for _, member := range members {
+		allowed[member.URI] = true
+	}
+	for name := range f.entries {
+		if !allowed[name] {
+			delete(f.entries, name)
+		}
+	}
+	f.version = version
+}

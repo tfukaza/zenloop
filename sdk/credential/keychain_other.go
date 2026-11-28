@@ -4,6 +4,6 @@ package credential
 
 import "context"
 
-func platformKeychain(context.Context, keychainOperation, string, string) (string, KeychainState, error) {
+func platformKeychain(context.Context, keychainOperation, string, string, string) (string, KeychainState, error) {
 	return "", KeychainUnavailable, nil
 }

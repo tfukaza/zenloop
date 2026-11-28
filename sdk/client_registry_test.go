@@ -5,16 +5,17 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 func TestClientRegistryInheritanceAndSnapshots(t *testing.T) {
-	client, _ := openai.NewClient(openai.ClientConfig{})
+	client, _ := openai.NewClient(openai.ClientConfig{Connection: provider.EnvironmentConnection()})
 	first, _ := model.NewClientSet(map[string]model.Client{"first": client})
 	second, _ := model.NewClientSet(map[string]model.Client{"second": client})
 	empty, _ := model.NewClientSet(nil)
@@ -68,7 +69,7 @@ func TestClientRegistryInheritanceAndSnapshots(t *testing.T) {
 }
 
 func TestToolReceivesInvokingClientRegistry(t *testing.T) {
-	client, _ := openai.NewClient(openai.ClientConfig{})
+	client, _ := openai.NewClient(openai.ClientConfig{Connection: provider.EnvironmentConnection()})
 	clients, _ := model.NewClientSet(map[string]model.Client{"company": client})
 	observed := make(chan *model.ClientSet, 1)
 	session := mustSession(t, sdk.Agent{Clients: clients, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {

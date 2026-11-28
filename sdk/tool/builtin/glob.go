@@ -39,9 +39,6 @@ func (g Glob) Run(c tool.Context, args GlobInput) (*GlobOutput, error) {
 	if err := c.Err(); err != nil {
 		return nil, err
 	}
-	if c.Files == nil {
-		return nil, fmt.Errorf("glob requires a session working directory")
-	}
 	scope := args.Path
 	if scope == "" {
 		scope = "."
@@ -93,7 +90,7 @@ func (g Glob) Run(c tool.Context, args GlobInput) (*GlobOutput, error) {
 		Scope, Host, WorkingDir         string
 		Pattern                         []string
 		Limit, HostResults, OutputBytes int
-	}{scope, host, c.Files.WorkingDir() + resourceVersion(c), matcher.segments, limit, hostResults, maxOutput})
+	}{scope, host, c.Files.WorkingDir() + paginationVersion(c), matcher.segments, limit, hostResults, maxOutput})
 	if err != nil {
 		return nil, err
 	}

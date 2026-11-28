@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/anthropic"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
 func TestClientSetOwnsNamesAndMaps(t *testing.T) {
-	client, err := openai.NewClient(openai.ClientConfig{})
+	client, err := openai.NewClient(openai.ClientConfig{Connection: provider.EnvironmentConnection()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func (plainConfig) ProviderID() string { return "plain" }
 
 type plainClient struct{}
 
-func (plainClient) ProviderID() string                          { return "plain" }
+func (plainClient) ProviderID() string                            { return "plain" }
 func (plainClient) SelectModel(model.Config) (model.Model, error) { return plainModel{}, nil }
 
 type plainModel struct{}
@@ -89,7 +90,7 @@ type wrongOpenAIConfig struct{}
 
 func (wrongOpenAIConfig) ProviderID() string { return "openai" }
 func TestAdapterRejectsWrongConcreteConfiguration(t *testing.T) {
-	client, _ := openai.NewClient(openai.ClientConfig{})
+	client, _ := openai.NewClient(openai.ClientConfig{Connection: provider.EnvironmentConnection()})
 	clients, _ := model.NewClientSet(map[string]model.Client{"company": client})
 	if _, err := clients.SelectModel("company", wrongOpenAIConfig{}); err == nil {
 		t.Fatal("wrong concrete config accepted")

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -121,11 +121,11 @@ func TestCatalogRemindersDescribeAppliedUpdatesAndExpire(t *testing.T) {
 		}
 		return completion("done"), nil
 	})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{{Name: "old", Description: "Old", Path: "old/SKILL.md"}}})
+	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{{Name: "old", Description: "Old", Instructions: "Read the instructions."}}})
 	var handles []*sdk.OperationHandle
 	err := s.EditContext(ctx, func(sdk.ContextEditContext) error {
 		for _, description := range []string{"Intermediate", "Final <description>"} {
-			selected := []skill.Definition{{Name: "new", Description: description, Path: "new/SKILL.md"}}
+			selected := []skill.Definition{{Name: "new", Description: description, Instructions: "Read the instructions."}}
 			children := []*sdk.Agent{{Name: "unsafe<&>", Description: "escaped", Parameters: agentctx.AgentParameters{Model: m}}}
 			h, err := s.Submit(ctx, sdk.Operation{Update: &sdk.AgentUpdate{Skills: &selected, Subagents: &children}, Urgency: messaging.Urgent})
 			if err != nil {
@@ -240,7 +240,7 @@ func TestRejectedCatalogApplicationHasNoSuccessReminder(t *testing.T) {
 		return completion("unexpected"), nil
 	})
 	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("load_skill")}}})
-	selected := []skill.Definition{{Name: "new", Description: "New", Path: "new/SKILL.md"}}
+	selected := []skill.Definition{{Name: "new", Description: "New", Instructions: "Read the instructions."}}
 	patch := sdk.AgentUpdate{Skills: &selected}
 	if _, err := s.Submit(t.Context(), sdk.Operation{Update: &patch, Urgency: messaging.Normal + 1}); err == nil {
 		t.Fatal("invalid urgency accepted")

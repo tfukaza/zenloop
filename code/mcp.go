@@ -9,6 +9,7 @@ import (
 
 // MCPServerConfig describes an external server without importing an MCP adapter.
 type MCPServerConfig struct {
+	Connector   string            `yaml:"connector,omitempty"`
 	Command     string            `yaml:"command"`
 	Args        []string          `yaml:"args"`
 	Env         map[string]string `yaml:"env"`

@@ -6,9 +6,8 @@
     "test": "node --test *.test.mjs",
     "assets": "node scripts/prepare-assets.mjs",
     "dev": "astro dev",
-    "build": "npm run docs && astro build",
+    "build": "astro build",
     "preview": "astro preview",
-    "docs": "python3 scripts/build-docs.py",
     "check:links": "python3 scripts/check-doc-links.py"
   },
   "devDependencies": {
@@ -17,6 +16,7 @@
     "three": "0.187.0"
   },
   "dependencies": {
+    "@astrojs/markdown-satteri": "0.4.6",
     "astro": "^7.4.4"
   }
 }

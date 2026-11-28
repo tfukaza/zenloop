@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tfukaza/zenloop/code/internal/testfixture"
 	codeyaml "github.com/tfukaza/zenloop/code/yaml"
-	"github.com/tfukaza/zenloop/internal/testfixture"
 
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/sdk"
@@ -70,8 +71,8 @@ func toolNames(def *sdk.Agent) []string {
 	}
 	return names
 }
-func rootModelOverride(id string) code.AgentConfigUpdate {
-	return code.AgentConfigUpdate{Model: code.ModelOverrides{ID: valuePointer(id)}}
+func rootModelOverride(id string) agentrecipe.AgentConfigUpdate {
+	return agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ID: valuePointer(id)}}
 }
 
 func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
@@ -93,7 +94,7 @@ func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Config.WorkingDir != dir || !reflect.DeepEqual(toolNames(cfg.Root), []string{"bash", "edit", "glob", "read", "search", "write"}) || len(cfg.Root.Skills) != 1 || len(cfg.Root.Subagents) != 0 {
+	if cfg.Config.WorkingDir != dir || !reflect.DeepEqual(toolNames(cfg.Root), []string{"bash", "edit", "glob", "read", "search", "write"}) || len(cfg.Root.Skills) != 0 || len(cfg.Root.Subagents) != 0 {
 		t.Fatalf("fallback: %+v, tools %v", cfg, toolNames(cfg.Root))
 	}
 	if cfg.Root.Parameters.DeleteOnTaskEnd {
@@ -141,9 +142,9 @@ Review guidance.
 	writeHarnessFile(t, dir, ".zenloop/agents/unused.md", "---\nname: unused\ndescription: Not selected\nmodel: {client: unavailable, id: unused}\nsubagents: []\n---\nUnused guidance")
 	tools := []string{"bash"}
 	recorder := &modelRecorder{limit: 4}
-	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory, RootOverrides: code.AgentConfigUpdate{
-		Model:        code.ModelOverrides{Client: valuePointer("root-provider"), ID: valuePointer("root-model"), MaxOutputTokens: valuePointer(4096)},
-		SystemPrompt: valuePointer(""), Tools: &tools, Limits: code.LimitsOverrides{ToolTimeout: valuePointer(7 * time.Second)},
+	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory, RootOverrides: agentrecipe.AgentConfigUpdate{
+		Model:        agentrecipe.ModelOverrides{Client: valuePointer("root-provider"), ID: valuePointer("root-model"), MaxOutputTokens: valuePointer(4096)},
+		SystemPrompt: valuePointer(""), Tools: &tools, Limits: agentrecipe.LimitsOverrides{ToolTimeout: valuePointer(7 * time.Second)},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +169,7 @@ Review guidance.
 	if root.Parameters.SystemPrompt != "" || root.Parameters.ToolTimeout != 7*time.Second || root.Parameters.MaxModelCalls != 8 || !reflect.DeepEqual(toolNames(root), []string{"bash"}) {
 		t.Fatalf("root overrides: %+v", root.Parameters)
 	}
-	if reviewer.Parameters.SystemPrompt != "Review guidance.\n" || reviewer.Parameters.MaxModelCalls != 5 || len(reviewer.Tools) != 0 || len(reviewer.Skills) != 1 || reviewer.Parameters.ToolTimeout != 60*time.Second {
+	if reviewer.Parameters.SystemPrompt != "Review guidance.\n" || reviewer.Parameters.MaxModelCalls != 5 || len(reviewer.Tools) != 0 || len(reviewer.Skills) != 0 || reviewer.Parameters.ToolTimeout != 60*time.Second {
 		t.Fatalf("reviewer overrides: %+v", reviewer)
 	}
 	if tester.Parameters.SystemPrompt != "Baseline guidance" || tester.Parameters.MaxModelCalls != 8 || tester.Parameters.ModelTimeout != 3*time.Second || !reflect.DeepEqual(toolNames(tester), []string{"read"}) || len(tester.Skills) != 1 || tester.Skills[0].Name != "selected" {
@@ -401,7 +402,7 @@ func TestHarnessConstructionFailures(t *testing.T) {
 				options.ResolveModel = nil
 				options.RootOverrides.Model.Client = new("unknown-provider")
 			case "missing model":
-				options.RootOverrides = code.AgentConfigUpdate{}
+				options.RootOverrides = agentrecipe.AgentConfigUpdate{}
 			case "child missing baseline model":
 				writeHarnessFile(t, options.WorkingDir, ".zenloop/config.yaml", "subagents: [worker]\n")
 				writeHarnessFile(t, options.WorkingDir, ".zenloop/agents/worker.md", "---\nname: worker\ndescription: Worker\nsubagents: []\n---\n")
@@ -503,4 +504,141 @@ func loadEffectiveSession(t *testing.T, ctx context.Context, cfg codeyaml.Sessio
 	defer session.Close(context.Background())
 	setup.Root = session.EffectiveDefinition()
 	return setup, nil
+}
+
+func TestReloadRebindsSkillAssignmentsWithoutGrantingNewDiscoveredSkills(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig := func(skills string) {
+		writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ncompaction: {enabled: false}\nskills: "+skills+"\n")
+	}
+	writeConfig("[first]")
+	writeHarnessFile(t, dir, ".agents/skills/first/SKILL.md", "---\nname: first\ndescription: First\n---\nFirst body")
+	s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
+		for i := r.Messages().Len() - 1; i >= 0; i-- {
+			message := r.Messages().At(i)
+			if results := message.ToolResults(); results.Len() == 1 {
+				result := results.At(0)
+				text := "denied"
+				if !result.HasError() {
+					text = result.Data().String()
+				}
+				return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: text})}, nil
+			}
+			if strings.HasPrefix(message.Text(), "skills://") || strings.HasPrefix(message.Text(), ".agents/skills/") {
+				args, err := json.Marshal(map[string]string{"path": message.Text()})
+				if err != nil {
+					return model.Response{}, err
+				}
+				call := model.NewToolCall(model.ToolCallInput{ID: "read-skill", Name: "read", Arguments: args})
+				return model.Response{StopReason: model.ToolCalls, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{call}})}, nil
+			}
+		}
+		return model.Response{}, errors.New("idle reload must not invoke inference")
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	check := func(names ...string) {
+		t.Helper()
+		var got []string
+		for _, def := range s.EffectiveDefinition().Skills {
+			got = append(got, def.Name)
+		}
+		if !reflect.DeepEqual(got, names) {
+			t.Fatalf("effective skills %v, want %v", got, names)
+		}
+	}
+	reload := func() {
+		t.Helper()
+		op, err := s.Reload(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := op.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name, want string) {
+		t.Helper()
+		for _, prefix := range []string{"skills://", ".agents/skills/"} {
+			path := prefix + name + "/SKILL.md"
+			task, err := s.StartInputTask(sdk.UserMessage{Text: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := task.Wait(t.Context()); err != nil || !strings.Contains(result.Text, want) {
+				t.Fatalf("reading %s returned %q, %v; want %q", path, result.Text, err, want)
+			}
+		}
+	}
+	check("first")
+	writeHarnessFile(t, dir, ".agents/skills/second/SKILL.md", "---\nname: second\ndescription: Second\n---\nSecond body")
+	reload()
+	check("first")
+	read("first", "First body")
+	read("second", "denied")
+	if len(s.Definition().Skills) != 2 {
+		t.Fatal("trusted catalog did not register the new skill")
+	}
+	writeConfig("[second]")
+	reload()
+	check("second")
+	read("first", "denied")
+	read("second", "Second body")
+	writeConfig("[]")
+	reload()
+	check()
+	read("second", "denied")
+	if s.Capabilities().Tools["load_skill"] {
+		t.Fatal("loader retained after clearing assignments")
+	}
+}
+
+func TestModelReloadFailureKeepsDiscoveryDiagnosticsHostOnly(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ncompaction: {enabled: false}\ntools: [reload]\n")
+	const hidden = "private-skill"
+	calls := 0
+	m := harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			call := model.NewToolCall(model.ToolCallInput{ID: "reload", Name: "reload", Arguments: json.RawMessage(`{}`)})
+			return model.Response{StopReason: model.ToolCalls, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{call}})}, nil
+		case 2:
+			var sawNotice bool
+			for _, message := range r.Messages().All() {
+				if strings.Contains(message.Text(), hidden) {
+					return model.Response{}, errors.New("reload exposed unassigned skill name")
+				}
+				sawNotice = sawNotice || strings.Contains(message.Text(), "previous configuration remains active")
+			}
+			if !sawNotice {
+				return model.Response{}, errors.New("reload failure had no model notice")
+			}
+			return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "checked"})}, nil
+		default:
+			return model.Response{}, errors.New("unexpected model request")
+		}
+	})
+	s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	writeHarnessFile(t, dir, ".agents/skills/"+hidden+"/SKILL.md", "invalid frontmatter")
+	op, err := s.Reload(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := op.Wait(t.Context()); err == nil || !strings.Contains(err.Error(), hidden) {
+		t.Fatalf("host reload lacked diagnostics: %v", err)
+	}
+	if err := s.Start("try reload"); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := s.Wait(t.Context()); err != nil || result.Text != "checked" {
+		t.Fatalf("model reload verification: %+v, %v", result, err)
+	}
 }

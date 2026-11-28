@@ -1,0 +1,9 @@
+profiles:
+  github-repository:
+    image: zenloop-mcp-github:local
+    command: [/usr/local/bin/python3, /usr/local/lib/zenloop/connector.py]
+    gateway_container: zenloop-mcp-gateway
+    gateway_url: https://agentgateway:8443/github/repos/example/repository
+    gateway_token_file: /absolute/private/path/connector/gateway.jwt
+    upstream_env: GITHUB_GATEWAY_URL
+    ca_file: /absolute/private/path/connector/ca.pem

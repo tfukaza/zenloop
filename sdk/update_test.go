@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -98,7 +98,7 @@ func TestPartialUpdatesAndOwnership(t *testing.T) {
 			return completion("ok"), nil
 		}), SystemPrompt: "keep"},
 		Tools:  []tool.Tool{tooltest.Fixture{Spec: spec("ordinary")}},
-		Skills: []skill.Definition{{Name: "example", Description: "example", Path: "example/SKILL.md"}},
+		Skills: []skill.Definition{{Name: "example", Description: "example", Instructions: "Read the instructions."}},
 		Callbacks: sdk.AgentCallbacks{
 			SystemPrompt: sdk.StaticSystemPrompt("callback"),
 			BeforeModel:  []sdk.BeforeModelCallback{func(sdk.ModelRequestContext) error { beforeCalls++; return nil }},

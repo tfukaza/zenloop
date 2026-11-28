@@ -3,6 +3,7 @@ package yaml
 import (
 	"context"
 	"fmt"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,12 @@ import (
 )
 
 func configPointer[T any](value T) *T { return &value }
+
+func parseAgentOverrides(text string) (agentrecipe.AgentConfigUpdate, error) {
+	var out agentrecipe.AgentConfigUpdate
+	err := parseConfig(text, &out)
+	return out, err
+}
 
 func TestCodingToolSelectionCutover(t *testing.T) {
 	for _, old := range []string{"read_file", "write_file", "shell", "grep"} {
@@ -139,10 +146,10 @@ limits:
 		t.Fatal(err)
 	}
 	supplied := []string{"write"}
-	overrides := code.AgentConfigUpdate{
-		Model:        code.ModelOverrides{ID: configPointer("root-model"), MaxOutputTokens: configPointer(4096)},
+	overrides := agentrecipe.AgentConfigUpdate{
+		Model:        agentrecipe.ModelOverrides{ID: configPointer("root-model"), MaxOutputTokens: configPointer(4096)},
 		SystemPrompt: configPointer(""), Tools: &supplied, Skills: configPointer([]string{}), Subagents: configPointer([]string{}),
-		Limits: code.LimitsOverrides{ToolTimeout: configPointer(7 * time.Second)},
+		Limits: agentrecipe.LimitsOverrides{ToolTimeout: configPointer(7 * time.Second)},
 	}
 	effective, err := code.ResolveAgentConfig(baseline, overrides)
 	if err != nil {
@@ -174,13 +181,13 @@ limits:
 }
 
 func TestInvalidEffectiveSettings(t *testing.T) {
-	for name, override := range map[string]code.AgentConfigUpdate{
-		"zero calls":            {Limits: code.LimitsOverrides{MaxModelCalls: configPointer(0)}},
-		"negative calls":        {Limits: code.LimitsOverrides{MaxModelCalls: configPointer(-1)}},
-		"negative concurrency":  {Limits: code.LimitsOverrides{MaxConcurrentTools: configPointer(-1)}},
-		"zero model timeout":    {Limits: code.LimitsOverrides{ModelTimeout: configPointer(time.Duration(0))}},
-		"negative tool timeout": {Limits: code.LimitsOverrides{ToolTimeout: configPointer(-time.Second)}},
-		"zero output":           {Model: code.ModelOverrides{MaxOutputTokens: configPointer(0)}},
+	for name, override := range map[string]agentrecipe.AgentConfigUpdate{
+		"zero calls":            {Limits: agentrecipe.LimitsOverrides{MaxModelCalls: configPointer(0)}},
+		"negative calls":        {Limits: agentrecipe.LimitsOverrides{MaxModelCalls: configPointer(-1)}},
+		"negative concurrency":  {Limits: agentrecipe.LimitsOverrides{MaxConcurrentTools: configPointer(-1)}},
+		"zero model timeout":    {Limits: agentrecipe.LimitsOverrides{ModelTimeout: configPointer(time.Duration(0))}},
+		"negative tool timeout": {Limits: agentrecipe.LimitsOverrides{ToolTimeout: configPointer(-time.Second)}},
+		"zero output":           {Model: agentrecipe.ModelOverrides{MaxOutputTokens: configPointer(0)}},
 		"unknown tool":          {Tools: configPointer([]string{"load_skill"})},
 		"duplicate tool":        {Tools: configPointer([]string{"bash", "bash"})},
 		"blank skill":           {Skills: configPointer([]string{" "})},
@@ -221,7 +228,7 @@ func TestAgentFilePromptAndInheritance(t *testing.T) {
 		{"empty", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parsed, err := parseAgentFile("---\n" + header + "---\n" + tc.body)
+			parsed, err := agentrecipe.LoadMarkdown(strings.NewReader("---\n" + header + "---\n" + tc.body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -247,7 +254,7 @@ func TestAgentFilePromptAndInheritance(t *testing.T) {
 			}
 		})
 	}
-	parsed, err := parseAgentFile("---\r\nname: reviewer\r\ndescription: Reviews code\r\n---\r\nBody\r\n")
+	parsed, err := agentrecipe.LoadMarkdown(strings.NewReader("---\r\nname: reviewer\r\ndescription: Reviews code\r\n---\r\nBody\r\n"))
 	if err != nil || parsed.SystemPrompt == nil || *parsed.SystemPrompt != "Body\r\n" {
 		t.Fatalf("CRLF prompt: %#v, %v", parsed.SystemPrompt, err)
 	}
@@ -268,7 +275,7 @@ func TestAgentFileErrors(t *testing.T) {
 		"second document":        "---\nname: reviewer\n...\nname: other\ndescription: Review\n---\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseAgentFile(text); err == nil {
+			if _, err := agentrecipe.LoadMarkdown(strings.NewReader(text)); err == nil {
 				t.Fatal("invalid file accepted")
 			}
 		})
@@ -277,12 +284,12 @@ func TestAgentFileErrors(t *testing.T) {
 
 func TestAgentFrontmatterBound(t *testing.T) {
 	prefix := "name: reviewer\ndescription: Reviews code\n"
-	front := prefix + "#" + strings.Repeat("x", maxFrontmatterBytes-len(prefix)-2) + "\n"
-	if _, err := parseAgentFile("---\n" + front + "---\nBody"); err != nil {
+	front := prefix + "#" + strings.Repeat("x", (64<<10)-len(prefix)-2) + "\n"
+	if _, err := agentrecipe.LoadMarkdown(strings.NewReader("---\n" + front + "---\nBody")); err != nil {
 		t.Fatalf("exact limit rejected: %v", err)
 	}
 	oversized := strings.TrimSuffix(front, "\n") + "x\n"
-	if _, err := parseAgentFile("---\n" + oversized + "---\nBody"); err == nil {
+	if _, err := agentrecipe.LoadMarkdown(strings.NewReader("---\n" + oversized + "---\nBody")); err == nil {
 		t.Fatal("oversized valid frontmatter accepted")
 	}
 }

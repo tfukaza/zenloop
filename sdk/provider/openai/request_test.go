@@ -304,7 +304,7 @@ func TestOpenAIEnvironmentConnectionDefaults(t *testing.T) {
 			}
 			return requestReply(r, 200, completeReply), nil
 		})}
-		client, err := openai.NewClient(cfg)
+		client, err := openai.NewClient(openai.WithEnvironment(cfg))
 		if err != nil {
 			t.Fatal(err)
 		}

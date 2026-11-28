@@ -128,6 +128,47 @@ func TestDiskSourceRejectsReplacementSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestRootedWorkspaceMountRejectsCrossSkillSymlink(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"assigned", "unassigned"} {
+		base := filepath.Join(dir, name)
+		if err := os.Mkdir(base, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "SKILL.md"), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := workspace.OpenRooted(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = files.Close() })
+	source, err := resource.WorkspaceDisk(files, "assigned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := resource.New()
+	const prefix = "skills://assigned"
+	if err := catalog.Mount(t.Context(), prefix, source); err != nil {
+		t.Fatal(err)
+	}
+	const uri = prefix + "/SKILL.md"
+	if got, err := catalog.ReadText(t.Context(), uri, 100); err != nil || got != "assigned" {
+		t.Fatalf("assigned skill: %q, %v", got, err)
+	}
+	file := filepath.Join(dir, "assigned", "SKILL.md")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../unassigned/SKILL.md", file); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := catalog.ReadText(t.Context(), uri, 100); err == nil {
+		t.Fatalf("cross-skill read returned %q", got)
+	}
+}
+
 func TestWorkspaceCatalogDelegatesOrdinaryPaths(t *testing.T) {
 	dir := t.TempDir()
 	name := filepath.Join(dir, "ordinary.txt")
@@ -170,5 +211,36 @@ func TestWorkspaceCatalogDelegatesOrdinaryPaths(t *testing.T) {
 	}
 	if _, err := catalog.ReadText(t.Context(), "ordinary.txt", 100); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("delegation bypassed borrowed workspace lifecycle: %v", err)
+	}
+}
+
+func TestMountedReferenceDoesNotExposeProtectedHardLink(t *testing.T) {
+	dir := t.TempDir()
+	docs := filepath.Join(dir, "docs")
+	if err := os.Mkdir(docs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "private"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "private"), filepath.Join(docs, "alias.md")); err != nil {
+		t.Fatal(err)
+	}
+	files, err := workspace.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = files.Close() })
+	catalog := resource.NewWorkspace(files)
+	if err := catalog.Mount(t.Context(), "docs://", resource.Disk(docs)); err != nil {
+		t.Fatal(err)
+	}
+	catalog.Seal()
+	view := catalog.WithWorkspace(files.Scoped(workspace.Scope{Revision: 1, Rules: []workspace.Rule{{Path: "private"}}}))
+	if got, err := view.Paths("docs://", false); err != nil || len(got) != 0 {
+		t.Fatalf("docs listing = %v, %v", got, err)
+	}
+	if got, err := view.ReadText(t.Context(), "docs://alias.md", 100); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("alias read = %q, %v", got, err)
 	}
 }

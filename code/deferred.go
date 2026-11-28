@@ -2,6 +2,7 @@ package code
 
 import (
 	"fmt"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"maps"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 
 // patchToolSelections retains the registered catalog while changing permission
 // selections and immediate/deferred classification in one SDK update.
-func patchToolSelections(current *sdk.Agent, selected map[string]bool, patch AgentConfigUpdate, update *sdk.AgentUpdate) error {
+func patchToolSelections(current *sdk.Agent, selected map[string]bool, patch agentrecipe.AgentConfigUpdate, update *sdk.AgentUpdate) error {
 	catalog := append(slices.Clone(current.Tools), current.DeferredTools...)
 	registered := make(map[string]bool, len(catalog))
 	deferred := make(map[string]bool, len(current.DeferredTools))

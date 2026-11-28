@@ -233,6 +233,14 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 	}
 	ctx, cancel := context.WithTimeout(owner, timeout)
 	r := &ToolRun{info: work.Info{ID: call.ID(), Kind: work.ToolKind, Name: call.Name(), AgentID: a.id, InvokedByAgentID: a.id, OriginTaskID: origin, Status: work.Running}, done: make(chan struct{}), cancel: cancel}
+	if s.checkpoint != nil {
+		record := &WorkCheckpoint{Info: r.info}
+		if err := s.commitCheckpoint(Checkpoint{Work: record}); err != nil {
+			cancel()
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
 	s.runningTools++
 	s.work = append(s.work, r)
 	a.invoked = append(a.invoked, r)
@@ -261,6 +269,17 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 			status = work.Failed
 			if canceled {
 				status = work.Canceled
+			}
+		}
+		if s.checkpoint != nil {
+			record := &WorkCheckpoint{Info: r.info, Result: text.Clone()}
+			record.Info.Status = status
+			if err != nil {
+				record.Error = err.Error()
+			}
+			if checkpointErr := s.commitCheckpoint(Checkpoint{Work: record}); checkpointErr != nil {
+				err = errors.Join(err, checkpointErr)
+				status = work.Failed
 			}
 		}
 		r.mu.Lock()

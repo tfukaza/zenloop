@@ -17,6 +17,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/work"
+	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
 // AgentCallbacks lists optional behavior. Nil prompt/metadata callbacks select
@@ -55,7 +56,6 @@ type AgentCallbacks struct {
 // Model and tool implementations and callback captures remain application-owned
 // and shared.
 type Agent struct {
-	promptSkills   map[string]bool
 	discoveryAgent *Session
 	// Clients is an immutable registry; nil children inherit their parent registry.
 	Clients *model.ClientSet `json:"-"`
@@ -67,6 +67,14 @@ type Agent struct {
 	// CatalogKey is an opaque content identity assigned by a catalog loader.
 	// Empty identifies a host-owned recipe that catalog refresh must preserve.
 	CatalogKey string
+	// SourcePath names the trusted on-disk source of this definition.
+	SourcePath string
+	// SourceTarget is the canonical file recorded by the trusted loader.
+	SourceTarget string
+	// HostInputs names additional trusted definition inputs reserved from tools.
+	HostInputs []string
+	// CheckpointBinding is the host's owned, credential-free declarative recipe.
+	CheckpointBinding json.RawMessage
 	// OutputSchema requires completion through submit_result. Nil selects text
 	// output; nonnil schemas must have an object root. Construction snapshots it.
 	OutputSchema map[string]any
@@ -74,7 +82,7 @@ type Agent struct {
 	Tools        []tool.Tool
 	// DeferredTools registers permitted tools whose schemas require load_tools.
 	DeferredTools []tool.Tool
-	// Docs supplies immutable documentation files merged with .zenloop/docs.
+	// Docs supplies immutable documentation files merged with the host-selected documentation root.
 	Docs      fs.FS
 	Skills    []skill.Definition
 	Callbacks AgentCallbacks
@@ -83,6 +91,9 @@ type Agent struct {
 
 // Session owns one conversation and belongs to exactly one session. Do not copy it.
 type Session struct {
+	fileViewMu          sync.Mutex
+	fileView            *workspace.FS
+	fileResourceVersion uint64
 	// Identity and lifetime are established before the agent is published.
 	span               *tracing.Span
 	session            *sessionRuntime
@@ -97,6 +108,8 @@ type Session struct {
 	barrier            []*Task
 	id                 string
 	parentID           string
+	forked             bool
+	forkRootBinding    bool
 	ctx                context.Context
 	cancel             context.CancelFunc
 	workers            sync.WaitGroup
@@ -106,24 +119,29 @@ type Session struct {
 	// mu protects runtime state. Graph/admission changes acquire session.mu first.
 	mu sync.Mutex
 	*preparedDefinition
-	turnBase       *preparedDefinition
-	turnPrepared   *preparedDefinition
-	loadedTools    map[string]bool
-	pendingLoads   map[string]bool
-	inbox          messaging.Agent
-	inboxVersion   uint64
-	inboxChecked   uint64
-	active         *Task
-	tasks          []*Task
-	failed         bool
-	suppressResume bool
-	scheduling     bool
-	continuation   bool
+	turnBase        *preparedDefinition
+	turnPrepared    *preparedDefinition
+	loadedTools     map[string]bool
+	pendingLoads    map[string]bool
+	inbox           messaging.Agent
+	inboxVersion    uint64
+	awaitAssignment bool
+	inboxChecked    uint64
+	active          *Task
+	tasks           []*Task
+	failed          bool
+	suppressResume  bool
+	scheduling      bool
+	continuation    bool
 
-	history     messageList
-	observation *ModelObservation
-	editing     chan struct{}
-	transcript  *transcriptLog
+	history      messageList
+	idleSince    time.Time
+	sleeping     bool
+	waking       *wakeAttempt
+	residencyErr error
+	observation  *ModelObservation
+	editing      chan struct{}
+	transcript   *transcriptLog
 
 	pending       []pendingOperation
 	pendingBytes  int
@@ -136,29 +154,25 @@ type Session struct {
 	deleteChildren []*Session
 }
 
-func newAgent(s *sessionRuntime, setup *Agent) (*Session, error) {
-	temporary := &Session{session: s}
-	recipe, err := temporary.discoveredRecipe(s.ctx, setup)
-	if err != nil {
-		return nil, &ConfigError{Err: err}
-	}
-
-	definition, err := prepareDefinitionsWithPolicy(s.ctx, recipe, s.policy)
+func newAgent(s *sessionRuntime, setup *Agent, id string) (*Session, error) {
+	definition, err := prepareDefinitionsWithPolicy(s.ctx, setup, s.policy)
 	if err != nil {
 		return nil, &ConfigError{err}
 	}
-	id, err := s.NewID(s.ctx, agentIDPrefix(definition.name))
-	if err != nil {
-		return nil, err
+	if id == "" {
+		id, err = s.NewID(s.ctx, agentIDPrefix(definition.name))
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	resources, err := temporary.resourceCatalog(s.ctx, definition)
+	a := &Session{preparedDefinition: definition, session: s, id: id, ctx: ctx, cancel: cancel}
+	definition.resources, err = a.resourceCatalog(ctx, definition)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	definition.resources = resources
-	a := &Session{preparedDefinition: definition, session: s, id: id, ctx: ctx, cancel: cancel}
+	s.reserveDefinitionPaths(definition)
 	return a, nil
 }
 
@@ -192,8 +206,18 @@ func subagentInfos(d *preparedDefinition) []agentctx.SubagentInfo {
 // History returns an immutable snapshot of the current working conversation.
 func (a *Session) History() model.List[model.Message] {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return model.NewList(a.history.messages())
+	if !a.sleeping {
+		messages := a.history.messages()
+		a.mu.Unlock()
+		return model.NewList(messages)
+	}
+	a.mu.Unlock()
+	window := a.ContextWindow()
+	messages := make([]model.Message, 0, len(window.messages))
+	for _, entry := range window.messages {
+		messages = append(messages, entry.Message)
+	}
+	return model.NewList(messages)
 }
 
 func (a *Session) requestHistory() []model.Message {

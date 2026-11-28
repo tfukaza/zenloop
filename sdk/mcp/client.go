@@ -23,21 +23,23 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	protocol "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"github.com/tfukaza/zenloop/internal/toolschema"
+	"github.com/tfukaza/zenloop/sdk/internal/toolschema"
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
 // ServerConfig configures one server. Exactly one of Command and URL is required.
-// Env overrides inherited environment. HTTPClient and its transport remain host-owned.
+// Env is the subprocess environment. Set InheritEnvironment to overlay it on the host environment.
+// HTTPClient and its transport remain host-owned.
 type ServerConfig struct {
-	Command     string
-	Args        []string
-	Env         map[string]string
-	Cwd         string
-	URL         string
-	Headers     map[string]string
-	Description string
-	HTTPClient  *http.Client
+	Command            string
+	Args               []string
+	Env                map[string]string
+	InheritEnvironment bool
+	Cwd                string
+	URL                string
+	Headers            map[string]string
+	Description        string
+	HTTPClient         *http.Client
 }
 
 // Client owns a fixed catalog and shared concurrent connections.
@@ -76,10 +78,13 @@ func Connect(ctx context.Context, servers map[string]ServerConfig) (_ *Client, e
 			cmd := exec.Command(cfg.Command, slices.Clone(cfg.Args)...)
 			cmd.Dir = cfg.Cwd
 			env := map[string]string{}
-			for _, entry := range os.Environ() {
-				k, v, _ := strings.Cut(entry, "=")
-				env[k] = v
+			if cfg.InheritEnvironment {
+				for _, entry := range os.Environ() {
+					k, v, _ := strings.Cut(entry, "=")
+					env[k] = v
+				}
 			}
+			cmd.Env = make([]string, 0, len(env)+len(cfg.Env))
 			maps.Copy(env, cfg.Env)
 			for _, k := range slices.Sorted(maps.Keys(env)) {
 				cmd.Env = append(cmd.Env, k+"="+env[k])

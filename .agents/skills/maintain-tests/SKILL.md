@@ -8,7 +8,7 @@ description: Design, review, and simplify Zenloop's Go tests around durable beha
 Test observable contracts with independent expectations. Read relevant code,
 public contracts, existing tests, and CI before changing coverage. Keep package
 cases beside their implementation and cross-component scenarios in
-`internal/integration`. See the [development checks](../../../docs/usage.md#development).
+`code/internal/integration`. See the [development checks](../../../docs/code/usage.md#development).
 
 ## Review test design before coding
 
@@ -34,7 +34,7 @@ substantial changes, including material revisions to their tests.
 Use a scripted fake LLM for harness mechanics. Given an expected request and
 scenario state, it returns a predefined tool call, completion, error, or usage
 record without running inference. This removes LLM cost and makes tests faster,
-repeatable, and less flaky. The [benchmark](../../../bench/README.md) uses this
+repeatable, and less flaky. The [benchmark](../../../experiments/bench/README.md) uses this
 approach to isolate harness overhead; ordinary Go tests need not run its servers
 or install its dependencies.
 
@@ -109,7 +109,7 @@ environment interference using requests, events, process output, and race report
 - Run focused packages/cases first. Use `go test -race ./...` and `go vet ./...`
   when broad validation is warranted.
 - For CLI/provider registration changes, include
-  `go test -tags zenloop_all ./code/cli` and `sh scripts/check-builds.sh`.
+  `go test -tags zenloop_all ./code/cmd/zlc` and `sh scripts/check-builds.sh`.
   The script checks build combinations, examples, and vendor dependency isolation;
   it does not replace runtime tests. Keep architecture checks out of source scans.
 - After moving tests, compare discovery with `go test -list .` and relevant tags.

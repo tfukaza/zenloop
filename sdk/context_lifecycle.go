@@ -38,10 +38,32 @@ type ModelRequestContext struct {
 }
 
 // ContextWindow returns an immutable snapshot of conversation order and payloads.
+// For a hibernated agent, use ReadContextWindow to handle storage errors.
 func (a *Session) ContextWindow() ContextWindow {
+	window, err := a.ReadContextWindow(context.WithoutCancel(a.ctx))
+	if err != nil && a.session.logger != nil {
+		a.session.logger.Error("reading hibernated context", "agent", a.id, "error", err)
+	}
+	return window
+}
+
+// ReadContextWindow inspects working history without changing agent residency.
+func (a *Session) ReadContextWindow(ctx context.Context) (ContextWindow, error) {
+	if ctx == nil {
+		return ContextWindow{}, errNilContext
+	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.history.snapshot()
+	if !a.sleeping {
+		snapshot := a.history.snapshot()
+		a.mu.Unlock()
+		return snapshot, nil
+	}
+	a.mu.Unlock()
+	history, err := a.readHibernated(ctx)
+	if err != nil {
+		return ContextWindow{}, err
+	}
+	return history.snapshot(), nil
 }
 
 func (a *Session) editor(ctx context.Context) (*ContextEditor, func()) {
@@ -61,6 +83,18 @@ func (a *Session) editor(ctx context.Context) (*ContextEditor, func()) {
 		return op()
 	})
 	editor.notify = a.session.notifyObservers
+	if a.session.checkpoint != nil {
+		editor.checkpoint = func() error {
+			if a.history.validate() != nil {
+				return nil
+			}
+			messages := make([]CheckpointMessage, 0, len(a.history.nodes))
+			for n := a.history.head; n != nil; n = n.next {
+				messages = append(messages, CheckpointMessage(n.value))
+			}
+			return a.session.commitCheckpoint(Checkpoint{Context: &ContextCheckpoint{AgentID: a.id, Replace: true, Messages: messages}})
+		}
+	}
 	if a.transcript != nil {
 		editor.record = func(change contextMutation) error {
 			record := a.record(change)
@@ -79,7 +113,7 @@ func (a *Session) editor(ctx context.Context) (*ContextEditor, func()) {
 		defer accessMu.Unlock()
 		active = false
 		// Escaped editors keep their rejection path, not the agent or context.
-		editor.list, editor.record, editor.notify = nil, nil, nil
+		editor.list, editor.record, editor.notify, editor.checkpoint = nil, nil, nil, nil
 		a, ctx = nil, nil
 	}
 }
@@ -88,6 +122,9 @@ func (a *Session) editor(ctx context.Context) (*ContextEditor, func()) {
 func (a *Session) EditContext(ctx context.Context, edit ContextEditCallback) error {
 	if ctx == nil || edit == nil {
 		return errors.New("context and edit callback are required")
+	}
+	if err := a.wake(ctx); err != nil {
+		return err
 	}
 	a.session.mu.Lock()
 	a.mu.Lock()
@@ -101,7 +138,7 @@ func (a *Session) EditContext(ctx context.Context, edit ContextEditCallback) err
 		a.session.mu.Unlock()
 		return ErrAgentDeleted
 	}
-	if a.active != nil || a.editing != nil || a.scheduling {
+	if a.sleeping || a.active != nil || a.editing != nil || a.scheduling {
 		a.mu.Unlock()
 		a.session.mu.Unlock()
 		return ErrBusy
@@ -168,9 +205,18 @@ func (a *Session) prepareContext(ctx context.Context, run *Task, call int, defin
 	return out, a.history.validate()
 }
 func (a *Session) appendMessage(msg model.Message) error {
-	entry := ContextMessage{ID: MessageID(newInternalID()), Message: msg}
+	return a.commitTransition(msg, nil, nil)
+}
+
+// commitTransition writes the complete recoverable change before publishing it.
+func (a *Session) commitTransition(msg model.Message, operation *OperationCheckpoint, next *preparedDefinition) error {
+	hasMessage := msg.Role() != ""
+	var entry ContextMessage
+	if hasMessage {
+		entry = ContextMessage{ID: MessageID(newInternalID()), Message: msg}
+	}
 	a.mu.Lock()
-	if a.transcript != nil {
+	if hasMessage && a.transcript != nil {
 		record := a.record(contextMutation{Kind: "append", Message: &entry})
 		// Task ownership or an idle delivery reservation excludes other mutations.
 		a.mu.Unlock()
@@ -181,7 +227,24 @@ func (a *Session) appendMessage(msg model.Message) error {
 			return err
 		}
 	}
-	a.history.appendEntry(entry)
+	if a.session.checkpoint != nil {
+		record, err := a.transitionLocked(entry, operation, next)
+		if err == nil && record != nil {
+			err = a.session.commitCheckpoint(*record)
+		}
+		if err != nil {
+			a.mu.Unlock()
+			return err
+		}
+	}
+	if hasMessage {
+		a.history.appendEntry(entry)
+	}
+	if next != nil {
+		a.session.reserveDefinitionPaths(next)
+		a.reconcileDeferredLocked(next)
+		a.preparedDefinition = next
+	}
 	a.mu.Unlock()
 	a.session.notifyObservers()
 	return nil

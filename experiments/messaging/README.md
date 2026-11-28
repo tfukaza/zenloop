@@ -1,8 +1,7 @@
 # Messaging backend evaluation
 
 Experimental prototypes for [messaging Phase 1A](../../docs/archive/agent-messaging-plan/01-broker-inboxes.md).
-This nested Go module adds no dependency, runtime worker, or connection to the
-production SDK. Its interfaces are not a supported SDK API. Following
+These probes build in the root Go module and run as separate executables. Following
 [the resource report](../../docs/archive/messaging-backend-evaluation.md), the hybrid plan
 selected embedded local queues and a small client to shared Zenloop Garden/Valkey.
 The production [Phase 1B API and example](../../docs/archive/agent-messaging-plan/01-broker-inboxes.md)
@@ -16,9 +15,9 @@ Inspired by **Kaleado's [nqueue](https://github.com/Kaleado/nqueue) and
 From the repository root:
 
 ```sh
-go -C experiments/messaging run ./examples/demo
-go -C experiments/messaging run ./examples/demo -backend embedded
-go -C experiments/messaging run ./examples/demo -backend valkey -address 127.0.0.1:6379
+go -C experiments/messaging run ./cmd/demo
+go -C experiments/messaging run ./cmd/demo -backend embedded
+go -C experiments/messaging run ./cmd/demo -backend valkey -address 127.0.0.1:6379
 ```
 
 The first command leaves messaging disabled. Neither import nor default execution
@@ -50,7 +49,7 @@ publication. The host owns and joins its consumer goroutines.
 
 ## Reproduce the measurements
 
-Use Go 1.26+ and Python with `psutil` (`bench/.venv/bin/python` already supplies it
+Use Go 1.26+ and Python with `psutil` (`experiments/bench/.venv/bin/python` already supplies it
 when the existing benchmark environment is installed). Supply an actual Valkey
 server executable; the runner starts and stops its own isolated server for each
 trial on an ephemeral loopback port. It never uses or clears an existing server.
@@ -63,7 +62,7 @@ curl --fail --location https://github.com/valkey-io/valkey/archive/refs/tags/9.1
   --output bin/messaging-evaluation/valkey-9.1.3.tar.gz
 tar -xzf bin/messaging-evaluation/valkey-9.1.3.tar.gz -C bin/messaging-evaluation
 make -C bin/messaging-evaluation/valkey-9.1.3 -j4 BUILD_TLS=no
-bench/.venv/bin/python experiments/messaging/run.py \
+experiments/bench/.venv/bin/python experiments/messaging/run.py \
   --server bin/messaging-evaluation/valkey-9.1.3/src/valkey-server \
   --output bin/messaging-evaluation/my-run --repeats 3 --idle-seconds 5
 ```

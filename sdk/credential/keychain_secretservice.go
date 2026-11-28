@@ -124,7 +124,7 @@ type secretValue struct {
 	ContentType string
 }
 
-func secretKeychain(ctx context.Context, bus secretBus, op keychainOperation, provider, key string) (string, KeychainState, error) {
+func secretKeychain(ctx context.Context, bus secretBus, op keychainOperation, serviceName, provider, key string) (string, KeychainState, error) {
 	if op == keychainAuthorize {
 		op = keychainRead
 	}
@@ -142,7 +142,7 @@ func secretKeychain(ctx context.Context, bus secretBus, op keychainOperation, pr
 	if locked {
 		return "", KeychainLocked, nil
 	}
-	attrs := map[string]string{"service": keychainService, "account": provider}
+	attrs := map[string]string{"service": serviceName, "account": provider}
 	if op == keychainStore {
 		return secretStore(ctx, bus, collection, attrs, provider, key)
 	}

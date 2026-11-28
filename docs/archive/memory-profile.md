@@ -25,7 +25,7 @@ below measures the implemented change.
 
 ## Reproducing the reported process
 
-The [comparison report](../../bench/reports/2026-10-30-zenloop-comparison.md) measured
+The [comparison report](../../experiments/bench/reports/2026-10-30-zenloop-comparison.md) measured
 50 turns, one 4 KiB tool result per turn, and 100 OpenAI Responses requests.
 The executable still has its recorded SHA-256:
 
@@ -380,7 +380,7 @@ under `bin/`, retaining the original `bin/zenloop-bench` for the baseline:
 ```sh
 mkdir -p bin/memory-profile-rerun
 cp bin/memory-profile-20261030/profile_memory.py bin/memory-profile-rerun/
-bench/.venv/bin/python bin/memory-profile-rerun/profile_memory.py
+experiments/bench/.venv/bin/python bin/memory-profile-rerun/profile_memory.py
 ```
 
 This requires the existing bench Python environment and macOS diagnostic tools.

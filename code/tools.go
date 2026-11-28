@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/builtin"
 )
@@ -15,6 +16,7 @@ type builtinTool struct {
 }
 
 var builtinTools = map[string]builtinTool{
+	"fork_agent": {foregroundOnly: true, build: func(Bindings) (tool.Tool, error) { return sdk.ForkAgentTool(), nil }},
 	"view_image": {build: func(Bindings) (tool.Tool, error) { return builtin.ViewImage{}, nil }},
 	"read":       {build: func(Bindings) (tool.Tool, error) { return builtin.ReadFile{}, nil }},
 	"write":      {build: func(Bindings) (tool.Tool, error) { return builtin.WriteFile{}, nil }},
@@ -63,4 +65,4 @@ func BuildTool(name string, cfg Bindings) (tool.Tool, error) {
 }
 
 // defaultViewImage marks the harness-owned default selection across parameter updates.
-type defaultViewImage struct{ builtin.ViewImage }
+type defaultViewImage struct{ tool.Tool }

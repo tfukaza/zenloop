@@ -2,6 +2,7 @@ package yaml_test
 
 import (
 	"context"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"strings"
 	"testing"
 
@@ -179,7 +180,7 @@ func TestQueuedModelUpdateChangesDefaultSummaryCeiling(t *testing.T) {
 	first := &windowModel{window: 10000, count: 8500}
 	second := &windowModel{window: 20000, count: 17000, summaryInput: 18500}
 	noTools := []string{}
-	s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: first, RootOverrides: code.AgentConfigUpdate{Tools: &noTools}})
+	s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: first, RootOverrides: agentrecipe.AgentConfigUpdate{Tools: &noTools}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +230,7 @@ func TestQueuedModelUpdateChangesDefaultSummaryCeiling(t *testing.T) {
 func TestExplicitThresholdRemainsFixedAfterModelChange(t *testing.T) {
 	first := &windowModel{window: 10000, count: 8500}
 	second := &windowModel{window: 20000, count: 17000}
-	loaded, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: first, RootOverrides: code.AgentConfigUpdate{Compaction: code.CompactionOverrides{InputWindowTokens: new(int64(18000))}}})
+	loaded, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: first, RootOverrides: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{InputWindowTokens: new(int64(18000))}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +268,7 @@ func TestSeparateSummaryModelUsesItsOwnMetadata(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			main := &windowModel{window: 10000, count: 8500}
 			summary := &windowModel{window: tc.reported, summaryInput: 11000}
-			cfg := codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: main, ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return summary, nil }, RootOverrides: code.AgentConfigUpdate{Compaction: code.CompactionOverrides{Model: code.ModelOverrides{ID: new("summary")}}}}
+			cfg := codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: main, ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return summary, nil }, RootOverrides: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Model: agentrecipe.ModelOverrides{ID: new("summary")}}}}
 			if tc.override > 0 {
 				cfg.RootOverrides.Compaction.Model.InputContextWindowTokens = &tc.override
 			}

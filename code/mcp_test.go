@@ -6,6 +6,7 @@ import (
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/model"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func (mcpCatalog) Descriptions() map[string]string {
 }
 func TestMCPCatalogDefaultsToDeferredAndExplicitSelectionIsImmediate(t *testing.T) {
 	for _, immediate := range []bool{false, true} {
-		root := code.AgentConfigUpdate{Compaction: code.CompactionOverrides{Enabled: new(false)}}
+		root := agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}
 		if immediate {
 			root.Tools = new([]string{"hidden"})
 		}
@@ -80,7 +81,7 @@ func TestMCPExplicitConditionalDiscoverySelectorsConstructAndRespectDisable(t *t
 				}
 				return nil
 			})
-			root := code.AgentConfigUpdate{Tools: new([]string{"search_tools", "load_tools"}), Compaction: code.CompactionOverrides{Enabled: new(false)}}
+			root := agentrecipe.AgentConfigUpdate{Tools: new([]string{"search_tools", "load_tools"}), Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}
 			if disableSearch {
 				root.Capabilities.Tools = map[string]bool{"search_tools": false}
 			}

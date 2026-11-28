@@ -133,6 +133,7 @@ type ClientConfig struct {
 	BaseURL    string
 	HTTPClient *http.Client
 	Connection provider.ConnectionConfig
+	Headers    http.Header
 }
 
 // Client owns immutable connection settings. It supports concurrent use.
@@ -165,31 +166,44 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			return nil, fmt.Errorf("gateway URL is missing for openai")
 		}
 	}
-	if connection.Gateway == nil && baseURL == "" {
-		baseURL = os.Getenv("OPENAI_BASE_URL")
-	}
 	if _, err := providerutil.Validate("client-validation", baseURL, 1); err != nil {
 		return nil, err
 	}
 	cfg.Connection = connection
 	cfg.BaseURL = baseURL
+	headers := cfg.Headers.Clone()
+	headers.Del("Authorization")
+	if connection.Gateway != nil {
+		headers = nil
+	}
+	return &Client{config: cfg, headers: headers}, nil
+}
+
+// WithEnvironment applies OpenAI's optional host endpoint and header variables.
+func WithEnvironment(cfg ClientConfig) ClientConfig {
+	if cfg.Connection.Gateway != nil {
+		return cfg
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = os.Getenv("OPENAI_BASE_URL")
+	}
 	headers := http.Header{}
-	if connection.Gateway == nil {
-		if org, ok := os.LookupEnv("OPENAI_ORG_ID"); ok {
-			headers.Set("OpenAI-Organization", org)
-		}
-		if project, ok := os.LookupEnv("OPENAI_PROJECT_ID"); ok {
-			headers.Set("OpenAI-Project", project)
-		}
-		for _, line := range strings.Split(os.Getenv("OPENAI_CUSTOM_HEADERS"), "\n") {
-			if key, value, ok := strings.Cut(line, ":"); ok {
-				headers.Set(strings.TrimSpace(key), strings.TrimSpace(value))
-			}
+	if org, ok := os.LookupEnv("OPENAI_ORG_ID"); ok {
+		headers.Set("OpenAI-Organization", org)
+	}
+	if project, ok := os.LookupEnv("OPENAI_PROJECT_ID"); ok {
+		headers.Set("OpenAI-Project", project)
+	}
+	for _, line := range strings.Split(os.Getenv("OPENAI_CUSTOM_HEADERS"), "\n") {
+		if key, value, ok := strings.Cut(line, ":"); ok {
+			headers.Set(strings.TrimSpace(key), strings.TrimSpace(value))
 		}
 	}
-	// The explicitly selected API key takes precedence over ambient auth headers.
-	headers.Del("Authorization")
-	return &Client{config: cfg, headers: headers}, nil
+	for name, values := range cfg.Headers {
+		headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+	}
+	cfg.Headers = headers
+	return cfg
 }
 
 // ConnectionConfig returns an owned connection snapshot without retrieving credentials.

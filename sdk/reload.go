@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"path/filepath"
-	"strings"
 )
 
 // ReloadConfigCallback prepares a replacement patch for the invoking agent.
@@ -15,7 +12,7 @@ import (
 type ReloadConfigCallback func(context.Context, *Agent) (AgentUpdate, error)
 type reloadRequest struct{ skills, docs, config bool }
 
-// ReloadSkills queues discovery of this agent's disk skills.
+// ReloadSkills queues a resource refresh for this agent's assigned skills.
 func (a *Session) ReloadSkills(ctx context.Context) (*OperationHandle, error) {
 	return a.Submit(ctx, Operation{reload: &reloadRequest{skills: true}})
 }
@@ -31,79 +28,13 @@ func (a *Session) Reload(ctx context.Context) (*OperationHandle, error) {
 }
 
 func (a *Session) reloadPatch(ctx context.Context, r reloadRequest) (AgentUpdate, error) {
-	current := a.Definition()
-	patch := AgentUpdate{}
-	if r.config && current.Callbacks.ReloadConfig != nil {
-		var err error
-		patch, err = current.Callbacks.ReloadConfig(ctx, a.Definition())
-		if err != nil {
-			return patch, err
+	if r.config {
+		current := a.Definition()
+		if current.Callbacks.ReloadConfig != nil {
+			return current.Callbacks.ReloadConfig(ctx, current)
 		}
 	}
-	if r.skills {
-		var retained []skill.Definition
-		for _, s := range current.Skills {
-			if s.Path == "" {
-				retained = append(retained, s)
-				continue
-			}
-			abs, err := a.session.files.Resolve(s.Path)
-			if err != nil {
-				return patch, err
-			}
-			root, _ := a.session.files.Resolve(".agents/skills")
-			rel, err := filepath.Rel(root, abs)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				retained = append(retained, s)
-			}
-		}
-		if patch.Skills != nil {
-			retained = cloneSkills(*patch.Skills)
-			for _, s := range current.Skills {
-				if s.Instructions != "" {
-					found := false
-					for _, n := range retained {
-						found = found || n.Name == s.Name
-					}
-					if !found {
-						retained = append(retained, s)
-					}
-				}
-			}
-		}
-		candidate := *current
-		candidate.Skills = retained
-		if err := a.prepareResources(ctx, &candidate); err != nil {
-			return patch, err
-		}
-		patch.Skills = &candidate.Skills
-		if patch.Capabilities.Skills == nil {
-			patch.Capabilities.Skills = make(map[string]bool)
-		}
-		policy := current.Policy
-		if patch.Policy != nil {
-			policy = *patch.Policy
-		}
-		for _, s := range candidate.Skills {
-			if _, set := patch.Capabilities.Skills[s.Name]; !set {
-				if enabled, known := current.Capabilities.Skills[s.Name]; known {
-					patch.Capabilities.Skills[s.Name] = enabled
-				}
-			}
-			if !policy.Skills.permits(s.Name) || !a.configuration().ceiling.Skills.permits(s.Name) {
-				patch.Capabilities.Skills[s.Name] = false
-			}
-		}
-
-	}
-	if r.docs && patch.Docs == nil {
-		docs := current.Docs
-		patch.Docs = &docs
-	}
-	if err := a.enrichSubagentPatch(ctx, &patch); err != nil {
-		return patch, err
-	}
-	return patch, nil
+	return AgentUpdate{}, nil
 }
 
 // ReloadSkillsTool returns the optional per-agent skills reload tool.

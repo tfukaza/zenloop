@@ -1,0 +1,17 @@
+---
+const { items, currentSlug } = Astro.props;
+---
+<ul>
+  {items.map(item => (
+    <li>
+      {item.children ? (
+        <>
+          <span class="folder-label">{item.label}</span>
+          <Astro.self items={item.children} {currentSlug} />
+        </>
+      ) : (
+        <a href={item.href} aria-current={item.slug === currentSlug ? 'page' : undefined}>{item.label ?? item.title}</a>
+      )}
+    </li>
+  ))}
+</ul>

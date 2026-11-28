@@ -172,7 +172,7 @@ go run ./cmd/zenloop run --provider anthropic --model claude-haiku-4-5 --prompt 
 ## Tests and Known Limits
 
 **Test suites**:
-- `/internal/integration`: Live provider tests (Gemini, OpenAI, Anthropic, Mercury, HTTP, reasoning, output roles, system prompts, skills, redirect, null responses, credential fixture tests) (source: rg output lists internal/integration/*_test.go)
+- `/internal/integration`: Live provider tests (Gemini, OpenAI, Anthropic, Mercury, HTTP, reasoning, output roles, system prompts, skills, redirect, null responses, credential fixture tests) (source: rg output lists code/internal/integration/*_test.go)
 - `/code`: Harness tests (config, session, skills, reload, credentials, execution binding, lifecycle, sandbox) (source lists code/*_test.go)
 - `/sdk`: SDK unit and contract tests (operations, context validation, execution, tool validation, session filesystem)
 - `/cmd/zenloop`: CLI tests (auth, background, credentials, lifecycle, banner, providers)

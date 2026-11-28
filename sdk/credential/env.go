@@ -6,7 +6,7 @@ import (
 	"os"
 )
 
-// Source identifies a credential input. The zero value selects provider environment variables.
+// Source identifies a credential input.
 type Source string
 
 const (
@@ -21,11 +21,15 @@ const (
 type Config struct {
 	Source   Source
 	Variable string
+	Store    KeychainStore
 	callback func(context.Context) (string, error)
 }
 
 // Validate checks configuration without accessing the environment or keychain.
 func (c Config) Validate() error {
+	if (c.Source == Keychain) != (c.Store != "") {
+		return errors.New("native keychain credentials require an explicit store")
+	}
 	switch c.Source {
 	case "", Keychain, None, Callback:
 		if c.Variable != "" {
@@ -49,11 +53,12 @@ func FromFunc(callback func(context.Context) (string, error)) Config {
 	return Config{Source: Callback, callback: callback}
 }
 
-// IsZero reports whether the implicit provider environment source is selected.
-func (c Config) IsZero() bool { return c.Source == "" && c.Variable == "" && c.callback == nil }
+// IsZero reports whether a credential source was supplied.
+func (c Config) IsZero() bool {
+	return c.Source == "" && c.Variable == "" && c.Store == "" && c.callback == nil
+}
 
-// Resolve reads the selected source afresh, honoring cancellation. The default checks
-// standard provider variables only; a present invalid value never falls back.
+// Resolve reads the selected source afresh, honoring cancellation.
 func (c Config) Resolve(ctx context.Context, account string) (string, error) {
 	if err := checkContext(ctx); err != nil {
 		return "", err
@@ -61,8 +66,11 @@ func (c Config) Resolve(ctx context.Context, account string) (string, error) {
 	if err := c.Validate(); err != nil {
 		return "", err
 	}
+	if c.Source == "" {
+		return "", errors.New("credential source is required")
+	}
 	if c.Source == Keychain {
-		return readKeychain(ctx, account)
+		return c.Store.read(ctx, account)
 	}
 	if c.Source == Callback {
 		value, err := c.callback(ctx)

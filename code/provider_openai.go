@@ -10,7 +10,7 @@ import (
 func init() {
 	modelOptions["openai"] = func() any { return &openai.Options{} }
 	clientConstructors["openai"] = func(d ClientDefinition) (model.Client, error) {
-		return openai.NewClient(openai.ClientConfig{BaseURL: d.BaseURL, Connection: d.Connection})
+		return openai.NewClient(openai.WithEnvironment(openai.ClientConfig{BaseURL: d.BaseURL, Connection: d.Connection}))
 	}
 	modelConstructors["openai"] = func(o ModelDefinition) (model.Config, error) {
 		options, err := typedModelOptions[openai.Options](o.Options)

@@ -2,6 +2,7 @@ package yaml_test
 
 import (
 	"context"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,7 +39,7 @@ root:
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct := code.Config{Session: code.SessionSettings{WorkLimits: sdk.WorkLimits{MaxBackgroundTools: 2, MaxSubagentTasks: 3}, Policy: sdk.CapabilityPolicy{Tools: sdk.NameRules{Deny: []string{"bash"}}}}, Defaults: code.AgentConfigUpdate{Tools: new([]string{"read"}), Compaction: code.CompactionOverrides{Enabled: new(false)}}, Root: code.AgentConfigUpdate{Name: new("researcher"), SystemPrompt: new("Inspect carefully.")}}
+	direct := code.Config{Session: code.SessionSettings{WorkLimits: sdk.WorkLimits{MaxBackgroundTools: 2, MaxSubagentTasks: 3}, Policy: sdk.CapabilityPolicy{Tools: sdk.NameRules{Deny: []string{"bash"}}}}, Defaults: agentrecipe.AgentConfigUpdate{Tools: new([]string{"read"}), Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}, Root: agentrecipe.AgentConfigUpdate{Name: new("researcher"), SystemPrompt: new("Inspect carefully.")}}
 	var requests []model.Request
 	m := harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
 		requests = append(requests, r)

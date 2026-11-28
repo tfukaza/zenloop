@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -29,7 +29,7 @@ type admissionKey struct{}
 type runnerBackend struct{ t *testing.T }
 
 func (b runnerBackend) Start(ctx context.Context, _ string) (Process, error) {
-	p := newPipeProcess(b.t, func(input io.ReadCloser, output io.Writer) error { return runner.Run(ctx, input, output) })
+	p := newPipeProcess(b.t, func(input io.ReadCloser, output io.Writer) error { return runner.Run(ctx, input, output, false) })
 	if admitted, _ := ctx.Value(admissionKey{}).(chan struct{}); admitted != nil {
 		p.output = &frameObserver{ReadCloser: p.output, admitted: admitted}
 	}

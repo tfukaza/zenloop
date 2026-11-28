@@ -1,8 +1,8 @@
 # Sonnet 5.5 live cache keepalive pilot
 
-Four prefix sizes have a complete on-schedule pair. The 800k refresh read
-the full prefix, and its cold control rewrote it. The spending guard blocked
-the 800k warm resume before dispatch.
+All five prefix sizes have a complete on-schedule comparison. A four-minute
+refresh kept the prefix warm for a six-minute tool wait at every tested
+size, reducing post-seed cost by 89–92% and cost including the seed by 45–46%.
 
 ## Measured comparison
 
@@ -18,39 +18,39 @@ Costs are estimated from reported usage at the rates in the
 | 100k | 100,005 | 100,005 | 100,009 | $0.250676 | $0.020789 | 91.7% | 45.8% |
 | 200k | 200,015 | 200,015 | 200,016 | $0.500714 | $0.040827 | 91.8% | 45.9% |
 | 500k | 500,017 | 500,017 | 500,017 | $1.250660 | $0.100791 | 91.9% | 46.0% |
-| 800k | 800,013 | Unmeasured | 800,014 | $2.000629 | $0.080207 for refresh alone | Unmeasured | Unmeasured |
+| 800k | 800,013 | 800,013 | 800,014 | $2.000629 | $0.160767 | 92.0% | 46.0% |
 
-The 100k pair is from the first run. All other rows are from the follow-up
-run, which repeated 10k, 200k and 500k because the original pair was late
-or incomplete. Every measured resume in the table returned its tool
-receipt. All five refreshes shown returned zero output and wrote zero
-cache tokens. The rerun dispatched all timed requests within one second
-of their scheduled time. The 500k warm resume took 1.92 seconds and its
-cold counterpart took 13.21 seconds. One pair per size is insufficient
-to generalize latency.
+The 100k pair is from the first run. The follow-up supplied the 10k, 200k,
+and 500k pairs and the 800k cold arm. The final run on November 26 supplied
+the 800k warm arm using the same fixture, model, and request settings.
+Every measured resume in the table returned its tool receipt. All five
+refreshes shown returned zero output and wrote zero cache tokens.
 
-The pilot supports one refresh around four minutes for a six-minute wait,
-including at 500k. The 800k result establishes that the refresh request
-can read the full prefix at this size. The follow-up request and its
-savings remain unmeasured. The pilot held cadence fixed and used
-a fixed system breakpoint, so it does not establish the best margin
-or whether replay of Zenloop's live conversation boundary behaves the same way.
+The final 800k refresh went out at 240.90 seconds
+after the seed response. The warm resume went out at 360.86
+seconds and took 4.41 seconds to finish. The
+800k cold resume in the follow-up took 15.65 seconds. These are
+single-arm latency observations from different runs.
 
-## Spend and remaining sample
+The pilot used one refresh cadence and a fixed system breakpoint.
+It supports this four-minute refresh for a six-minute wait. It leaves
+the optimal margin and Zenloop live conversation replay unmeasured.
 
-The follow-up staggered independent arms by 65 seconds and used
-`caffeinate` to prevent macOS idle sleep. It added $11.5571 of observed
-usage to the first run's $6.6271, for **$18.1842 estimated in total** plus
-the unknown charge of the first connection reset, for which $1.35 was
-reserved. The 800k cold resume ran first. Its measured write left
-insufficient headroom for the approximately $2.10 worst-case reservation
-of the warm resume. The guard stopped the run before that request. A
-fresh 800k warm arm is required to complete the timed case.
+## Spend and records
 
-Logs with raw responses and timestamps are local at
-`/tmp/zenloop-sonnet55-cache-pilot.jsonl` and
-`/tmp/zenloop-sonnet55-cache-completion.jsonl`. The follow-up log includes
-the SHA-256 of the `SPEC.md` fixture and request hashes.
+The first two runs recorded $18.1842 in estimated charges, plus an
+unknown charge from the first connection reset, for which $1.35 was
+reserved. The $20 cap stopped the second run before the 800k warm
+resume. The approved $26 total cap allowed a fresh 800k warm arm,
+which added $2.1613 including its seed write. Recorded charges
+across all runs total **$20.3455**, plus the unknown charge.
+
+The final raw response log is
+`~/Library/Caches/zenloop/cache-keepalive/sonnet55-800k-final-2026-11-26.jsonl`.
+It includes request hashes and the SHA-256 of the repeated `SPEC.md`
+fixture. The first two runs were recorded under `/tmp`. Those logs
+were no longer present when the final run started. The earlier
+measurements in this report were recorded while they were available.
 
 ## First run observations
 
@@ -87,6 +87,3 @@ refreshes. The pilot used repeated slices of `SPEC.md` to reach its target
 sizes and a fixed system breakpoint. Its result applies to the measured
 API request shape. A benchmark of live Zenloop transcript replay would
 need to exercise the actual conversation breakpoint.
-
-Raw API responses and timestamps are in the local run log
-`/tmp/zenloop-sonnet55-cache-pilot.jsonl`.

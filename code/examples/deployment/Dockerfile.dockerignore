@@ -1,0 +1,15 @@
+**
+!go.mod
+!go.sum
+!go.work
+!sdk
+!sdk/**
+!code
+!code/**
+!internal
+!internal/httpbody
+!internal/httpbody/**
+!examples
+!code/examples/deployment
+!code/examples/deployment/workload
+!code/examples/deployment/workload/**

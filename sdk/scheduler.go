@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"context"
+	"errors"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 	"time"
 
@@ -15,6 +16,10 @@ func (a *Session) startTask(message string) (*Task, error) {
 	return a.startInput(UserMessage{Text: message})
 }
 func (a *Session) startInput(input UserMessage) (*Task, error) {
+	return a.admitInput(input, false)
+}
+
+func (a *Session) admitInput(input UserMessage, supervised bool) (*Task, error) {
 	message := input.Text
 	if input.Content != nil {
 		message = model.ContentText(input.Content)
@@ -22,6 +27,9 @@ func (a *Session) startInput(input UserMessage) (*Task, error) {
 	_, inputBytes, inputErr := input.freeze()
 	if inputErr != nil {
 		return nil, inputErr
+	}
+	if err := a.wake(a.ctx); err != nil {
+		return nil, err
 	}
 	s := a.session
 	s.mu.Lock()
@@ -40,7 +48,10 @@ func (a *Session) startInput(input UserMessage) (*Task, error) {
 		if failed {
 			return nil, ErrAgentFailed
 		}
-		if !started {
+		a.mu.Lock()
+		childStarted := a.started
+		a.mu.Unlock()
+		if !started && !a.forked && !childStarted && !supervised {
 			return nil, ErrParentNotStarted
 		}
 	}
@@ -53,7 +64,7 @@ func (a *Session) startInput(input UserMessage) (*Task, error) {
 				child.mu.Lock()
 				started := child.started
 				child.mu.Unlock()
-				if !started {
+				if !started && !child.forked {
 					collect(child)
 				}
 			}
@@ -158,21 +169,34 @@ func (a *Session) startInput(input UserMessage) (*Task, error) {
 			inputBytes = n
 			op = Operation{Input: &v, Urgency: messaging.Urgent}
 		}
-		node.pending = append(node.pending, pendingOperation{operation: op, handle: &OperationHandle{done: make(chan struct{})}, bytes: inputBytes})
+		handle := &OperationHandle{done: make(chan struct{})}
+		if s.checkpoint != nil {
+			op.Checkpoint = true
+			handle.id = OperationID(newInternalID())
+		}
+		pending := pendingOperation{operation: op, handle: handle, bytes: inputBytes}
+		node.pending = append(node.pending, pending)
 		node.pendingBytes += inputBytes
-		node.started = true
-		node.suppressResume = false
 		var parentCtx context.Context
 		if parent := s.agentIndex[node.parentID]; parent != nil {
 			if task := admitted[parent]; task != nil {
 				parentCtx = task.ctx
 			}
 		}
-		task, err := s.startTaskLocked(node, parentCtx, "", ids[node])
-		node.mu.Unlock()
+		receipt := operationCheckpoint(node.id, pending, ids[node], "pending", nil)
+		task, err := s.startTaskLocked(node, parentCtx, "", ids[node], receipt)
 		if err != nil {
-			panic("validated recursive admission failed")
+			node.pending = node.pending[:len(node.pending)-1]
+			node.pendingBytes -= inputBytes
+			node.mu.Unlock()
+			for _, started := range admitted {
+				started.Cancel()
+			}
+			return nil, err
 		}
+		node.suppressResume = false
+		node.mu.Unlock()
+		task.supervised = supervised && node == a
 		admitted[node] = task
 	}
 	for _, node := range prepared {
@@ -214,6 +238,9 @@ func (a *Session) startErrorLocked(message string) error {
 	if a.parentID != "" && s.runningSubagents >= s.workLimits.MaxSubagentTasks {
 		return ErrWorkCapacity
 	}
+	if a.sleeping {
+		return ErrBusy
+	}
 	return a.history.validate()
 }
 
@@ -230,21 +257,33 @@ func (s *sessionRuntime) signal() {
 }
 
 // startTaskLocked requires session.mu followed by the target agent.mu.
-func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, origin, id string) (*Task, error) {
+func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, origin, id string, operation *OperationCheckpoint) (*Task, error) {
 	if a.parentID != "" && s.runningSubagents >= s.workLimits.MaxSubagentTasks {
 		return nil, ErrWorkCapacity
+	}
+	info := work.Info{ID: id, Kind: work.AgentKind, Name: a.name, AgentID: a.id, InvokedByAgentID: a.parentID, OriginTaskID: origin, Status: work.Running}
+	if s.checkpoint != nil {
+		agent := a.agentCheckpointLocked()
+		if s.agentIndex[a.id] == nil {
+			agent = a.creationCheckpointLocked()
+		}
+		agent.Status, agent.ActiveTaskID, agent.Started = AgentRunning, id, true
+		started := &TaskCheckpoint{Info: info, Status: TaskRunning}
+		if err := s.commitCheckpoint(Checkpoint{Agent: &agent, Task: started, Operation: operation}); err != nil {
+			return nil, err
+		}
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	var stop func() bool
 	if parentCtx != nil {
 		stop = context.AfterFunc(parentCtx, cancel)
 	}
-	task := &Task{traceReady: make(chan struct{}), deleteOnEnd: a.parameters.DeleteOnTaskEnd, id: id, agentID: a.id, sessionID: s.id, cancel: cancel, ctx: ctx, owner: a, done: make(chan struct{}), status: TaskRunning, info: work.Info{Kind: work.AgentKind, Name: a.name, AgentID: a.id, InvokedByAgentID: a.parentID, OriginTaskID: origin, Status: work.Running}}
+	task := &Task{traceReady: make(chan struct{}), deleteOnEnd: a.parameters.DeleteOnTaskEnd, id: id, agentID: a.id, sessionID: s.id, cancel: cancel, ctx: ctx, owner: a, done: make(chan struct{}), status: TaskRunning, info: info}
 	for node := a; node != nil; node = s.agentIndex[node.parentID] {
 		task.ancestors = append(task.ancestors, node.id)
 	}
-	task.info.ID = task.id
 	a.active = task
+	a.awaitAssignment = false
 	a.started = true
 	a.tasks = append(a.tasks, task)
 	s.tasks = append(s.tasks, task)
@@ -338,13 +377,26 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 		if err != nil {
 			a.rejectPending(ErrAgentFailed)
 		}
+		if s.checkpoint != nil {
+			agent := a.agentCheckpointLocked()
+			finalInfo := info
+			finalInfo.Status = terminalStatus(err, canceled)
+			outcome := &TaskCheckpoint{Info: finalInfo, Status: taskStatus(err, canceled), Result: result.clone()}
+			if err != nil {
+				outcome.Error = err.Error()
+			}
+			if checkpointErr := s.commitCheckpoint(Checkpoint{Agent: &agent, Task: outcome}); checkpointErr != nil {
+				err = errors.Join(err, checkpointErr)
+				a.failed = true
+			}
+		}
 		a.mu.Unlock()
 		if a.parentID != "" {
 			s.runningSubagents--
 			parent := s.agentIndex[a.parentID]
 			if parent != nil {
 				parent.mu.Lock()
-				if !parent.deleting {
+				if !parent.deleting && (parent.started || !task.supervised) {
 					parent.completions = append(parent.completions, completion{id: task.id, kind: work.AgentKind, name: task.info.Name, status: terminalStatus(err, canceled), text: result.Text, err: err})
 				}
 				parent.mu.Unlock()
@@ -364,6 +416,12 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 
 func (s *sessionRuntime) schedule() {
 	defer s.workers.Done()
+	var tick <-chan time.Time
+	if after := s.hibernation.IdleTimeout; after > 0 {
+		ticker := time.NewTicker(max(time.Millisecond, min(after/2, time.Second)))
+		defer ticker.Stop()
+		tick = ticker.C
+	}
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -376,6 +434,9 @@ func (s *sessionRuntime) schedule() {
 			s.mu.Unlock()
 			s.signalIdleChange()
 			return
+		case now := <-tick:
+			s.hibernateIdle(now)
+			continue
 		case <-s.wake:
 		}
 		s.mu.Lock()
@@ -390,7 +451,7 @@ func (s *sessionRuntime) schedule() {
 func (s *sessionRuntime) scheduleAgent(a *Session) {
 	s.mu.Lock()
 	a.mu.Lock()
-	inboxPending := !s.delivery.DisableIdleWakeup && a.inbox != nil && a.inboxVersion != a.inboxChecked
+	inboxPending := a.inboxCanWakeLocked()
 	runnable := !a.failed && !a.suppressResume
 	capacity := a.parentID == "" || s.runningSubagents < s.workLimits.MaxSubagentTasks
 	configurationOnly := a.configurationFirstLocked()
@@ -413,6 +474,13 @@ func (s *sessionRuntime) scheduleAgent(a *Session) {
 func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 	defer s.workers.Done()
 	defer a.workers.Done()
+	if err := a.wake(a.ctx); err != nil {
+		a.mu.Lock()
+		a.scheduling = false
+		a.mu.Unlock()
+		s.signalIdleChange()
+		return
+	}
 	idleUpdates, idleErr := a.applyIdleUpdates(a.ctx)
 	if err := idleErr; err != nil {
 		a.mu.Lock()
@@ -482,13 +550,16 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 		a.continuation = true
 	}
 	if taskID != "" && !a.deleting && !s.closed && s.ctx.Err() == nil && !a.failed && !a.suppressResume && (len(a.pending) > 0 || a.continuation) {
-		_, _ = s.startTaskLocked(a, nil, "", taskID)
+		if _, err := s.startTaskLocked(a, nil, "", taskID, nil); err != nil {
+			a.failed = true
+			a.rejectPending(err)
+		}
 	}
 	if needTask && historyErr != nil {
 		a.rejectPending(historyErr)
 	}
 	capacity = a.parentID == "" || s.runningSubagents < s.workLimits.MaxSubagentTasks
-	unchecked := !s.delivery.DisableIdleWakeup && a.inbox != nil && a.inboxVersion != a.inboxChecked
+	unchecked := a.inboxCanWakeLocked()
 	retry := !a.deleting && !a.closed && a.ctx.Err() == nil && !s.closed && a.ctx.Err() == nil && a.active == nil && valid &&
 		(len(a.completions) > 0 || (!a.failed && (a.configurationFirstLocked() || (!a.suppressResume && capacity && (unchecked || len(a.pending) > 0 || a.continuation)))))
 	a.mu.Unlock()
@@ -531,7 +602,7 @@ func (s *sessionRuntime) WaitIdle(ctx context.Context) error {
 		if idle {
 			for _, a := range s.agents {
 				a.mu.Lock()
-				inboxPending := !s.delivery.DisableIdleWakeup && a.inbox != nil && a.inboxVersion != a.inboxChecked
+				inboxPending := a.inboxCanWakeLocked()
 				busy := a.scheduling || a.editing != nil || len(a.pending) > 0
 				if !busy && !a.failed && (len(a.completions) > 0 || (!a.suppressResume && (a.continuation || inboxPending))) {
 					busy = a.history.validate() == nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/sdk"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestImagesDefaultToolSelection(t *testing.T) {
 		want    bool
 	}{{"off", false, nil, false}, {"on", true, nil, true}, {"explicit", true, new([]string{"read"}), false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			setup, err := code.BindSession(t.Context(), code.Config{Root: code.AgentConfigUpdate{Images: &tc.enabled, Tools: tc.tools, Compaction: code.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), Model: &apiModel{}})
+			setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Images: &tc.enabled, Tools: tc.tools, Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), Model: &apiModel{}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -29,7 +30,7 @@ func TestImagesDefaultToolSelection(t *testing.T) {
 }
 
 func TestImagesDefaultSelectionTracksRuntimeToggle(t *testing.T) {
-	setup, err := code.BindSession(t.Context(), code.Config{Root: code.AgentConfigUpdate{Execution: map[string]code.ExecutionOverrides{"view_image": {Timeout: new(3 * time.Second)}}, Compaction: code.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), Model: &apiModel{}})
+	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Execution: map[string]agentrecipe.ExecutionOverrides{"view_image": {Timeout: new(3 * time.Second)}}, Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), Model: &apiModel{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func TestImagesDefaultSelectionTracksRuntimeToggle(t *testing.T) {
 	}
 	defer s.Close(context.Background())
 	for _, enabled := range []bool{true, false, true} {
-		op, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Images: &enabled}, code.Bindings{})
+		op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Images: &enabled}, code.Bindings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +51,7 @@ func TestImagesDefaultSelectionTracksRuntimeToggle(t *testing.T) {
 			t.Fatalf("enabled=%v capability=%v", enabled, s.Capabilities().Tools["view_image"])
 		}
 	}
-	op, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"view_image": false}}}, code.Bindings{})
+	op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"view_image": false}}}, code.Bindings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestImagesDefaultSelectionTracksRuntimeToggle(t *testing.T) {
 		}
 	}
 	for _, enabled := range []bool{false, true} {
-		op, err := code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Images: &enabled}, code.Bindings{})
+		op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Images: &enabled}, code.Bindings{})
 		if err != nil {
 			t.Fatal(err)
 		}

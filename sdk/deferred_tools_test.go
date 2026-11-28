@@ -9,10 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 type deferredModel func(context.Context, model.Request) (model.Response, error)
@@ -386,5 +387,54 @@ func TestDeferredSearchDescriptionRetainsBridgePolicy(t *testing.T) {
 	raw, err := (discoveryTool{kind: "search_tools", agent: a}).Execute(tool.Context{Context: t.Context()}, json.RawMessage(`{"filter":"bridge"}`))
 	if err != nil || strings.Contains(string(raw.Data), "forbidden_catalog_entry") || !strings.Contains(string(raw.Data), "permitted summary") {
 		t.Fatalf("bridge description policy lost: %v %v", raw, err)
+	}
+}
+
+func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) {
+	modelClient := deferredModel(func(_ context.Context, _ model.Request) (model.Response, error) {
+		return deferredComplete(), nil
+	})
+	compiled := skill.Definition{Name: "compiled", Description: "Compiled", Instructions: "Instructions", Scripts: []tool.Tool{deferredFixture("check")}}
+	a, err := NewSession(t.Context(), &Agent{
+		Parameters:    agentctx.AgentParameters{Model: modelClient},
+		DeferredTools: []tool.Tool{RunSkillScriptTool(), deferredFixture("other")},
+		Skills:        []skill.Definition{compiled},
+	}, SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+	search := discoveryTool{kind: "search_tools", agent: a}
+	c := tool.Context{Context: t.Context()}
+	result, err := search.executeObject(c, json.RawMessage(`{"filter":"run_skill_script"}`))
+	if err != nil || !strings.Contains(string(result), skill.RunSkillScriptName) {
+		t.Fatalf("assigned dispatcher was not discoverable: %s, %v", result, err)
+	}
+	h, err := a.Update(t.Context(), AgentUpdate{Skills: new([]skill.Definition)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	result, err = search.executeObject(c, json.RawMessage(`{"filter":"run_skill_script"}`))
+	if err != nil || strings.Contains(string(result), skill.RunSkillScriptName) {
+		t.Fatalf("revoked dispatcher was discoverable: %s, %v", result, err)
+	}
+	catalog, err := skill.NewCatalog([]skill.Definition{compiled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := tool.NewRegistry([]tool.Tool{catalog.LoadTool(), skill.Dispatcher{Catalog: catalog}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []model.ToolCall{
+		deferredCall("load-revoked", skill.LoadSkillName, `{"name":"compiled"}`),
+		deferredCall("run-revoked", skill.RunSkillScriptName, `{"skill":"compiled","script":"check","arguments":{}}`),
+	} {
+		if _, err := a.invokeBridgeTool(t.Context(), a.configuration(), "", registry, call); err == nil || !strings.Contains(err.Error(), "not permitted") {
+			t.Fatalf("bridge accepted revoked %s: %v", call.Name(), err)
+		}
 	}
 }

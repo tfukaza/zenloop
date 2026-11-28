@@ -1,0 +1,55 @@
+{
+  "config": {
+    "adminAddr": "off",
+    "statsAddr": "127.0.0.1:15020",
+    "readinessAddr": "127.0.0.1:15021",
+    "modelCatalog": []
+  },
+  "gateways": {
+    "default": {
+      "port": 8443,
+      "protocol": "HTTPS",
+      "tls": {
+        "cert": "/gateway/agentgateway.crt",
+        "key": "/gateway/agentgateway.key"
+      },
+      "jwtAuth": {
+        "mode": "strict",
+        "issuer": "https://issuer.example.com",
+        "audiences": ["zenloop-mcp-gateway"],
+        "jwks": {"file": "/gateway/jwks.json"},
+        "jwtValidationOptions": {"requiredClaims": ["exp", "iss", "aud", "sub"]}
+      }
+    }
+  },
+  "routes": [
+    {
+      "name": "github-repository",
+      "hostnames": ["agentgateway"],
+      "matches": [{"method": "GET", "path": {"exact": "/github/repos/example/repository"}}],
+      "policies": {
+        "authorization": {"rules": [{"allow": "jwt.sub == \"zenloop-github-repository\" && request.uri == \"https://agentgateway:8443/github/repos/example/repository\""}]},
+        "urlRewrite": {"authority": {"full": "api.github.com"}, "path": {"full": "/repos/example/repository"}},
+        "requestHeaderModifier": {
+          "remove": ["authorization", "proxy-authorization", "x-api-key", "cookie", "forwarded", "x-forwarded-host", "x-forwarded-proto", "x-envoy-original-dst-host"],
+          "set": {"user-agent": "zenloop-mcp-gateway", "accept": "application/json"}
+        },
+        "responseHeaderModifier": {"remove": ["location", "refresh", "set-cookie"]}
+      },
+      "backends": [
+        {
+          "host": "api.github.com:443",
+          "policies": {
+            "backendTLS": {"hostname": "api.github.com"},
+            "backendAuth": {
+              "key": {
+                "value": {"file": "/rendered/github-token"},
+                "location": {"header": {"name": "authorization", "prefix": "Bearer "}}
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

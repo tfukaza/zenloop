@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -118,7 +119,7 @@ func TestClientDefaultsAndExplicitEmpty(t *testing.T) {
 		if !containsProvider("openai") {
 			t.Skip("OpenAI not compiled")
 		}
-		_, err := code.BindSession(t.Context(), code.Config{Clients: tc.clients, Root: code.AgentConfigUpdate{Model: code.ModelOverrides{Client: &tc.selected, ID: new("test")}, Compaction: code.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir()})
+		_, err := code.BindSession(t.Context(), code.Config{Clients: tc.clients, Root: agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{Client: &tc.selected, ID: new("test")}, Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir()})
 		if (err == nil) != tc.valid {
 			t.Fatalf("clients=%v selected=%q error=%v", tc.clients, tc.selected, err)
 		}
@@ -146,7 +147,7 @@ func TestGatewayCompiledHelperUsesSelectedRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = code.BindSession(t.Context(), code.Config{Root: code.AgentConfigUpdate{Model: code.ModelOverrides{Client: new("company"), ID: new("root")}, Compaction: code.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), Clients: clients, Subagents: []*sdk.Agent{{Name: "helper", Description: "compiled helper", Parameters: agentctx.AgentParameters{Model: helper}}}})
+	_, err = code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{Client: new("company"), ID: new("root")}, Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}, code.Bindings{WorkingDir: t.TempDir(), Clients: clients, Subagents: []*sdk.Agent{{Name: "helper", Description: "compiled helper", Parameters: agentctx.AgentParameters{Model: helper}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

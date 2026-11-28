@@ -4,12 +4,14 @@
 package toolworker
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -28,8 +30,14 @@ type ClientConfig struct {
 	Tracing         *tracing.Provider
 	Logger          *slog.Logger
 	Endpoint        string
-	TLS             *tls.Config
-	Tools           []tool.Tool
+	// DialContext optionally supplies the stream beneath mutual TLS.
+	DialContext func(context.Context, string) (net.Conn, error)
+	TLS         *tls.Config
+	Tools       []tool.Tool
+	// NestedTools limits the names an invocation may pass to a worker-local bridge.
+	NestedTools []string
+	// ScopedTools require a host-supplied filesystem view on every invocation.
+	ScopedTools []string
 }
 
 // Limits bounds worker resource use. Zero fields select four concurrent calls,
@@ -73,6 +81,12 @@ type ServerConfig struct {
 	Workspace      string
 	Tools          []tool.Tool
 	Limits         Limits
+	// NestedTools identifies bridge tools whose grants can be sent by the client.
+	NestedTools []string
+	// ScopedTools require a host-supplied filesystem view on every invocation.
+	ScopedTools []string
+	// PrepareFileScope binds the worker-local resource catalog after scope validation.
+	PrepareFileScope func(tool.Context, FileScope) (tool.Context, error)
 }
 
 // ToolError is an error returned by a worker tool, possibly with partial data.

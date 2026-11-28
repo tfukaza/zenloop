@@ -83,6 +83,9 @@ func (s *sessionRuntime) deleteAgentLocked(root *Session) {
 		}
 		a.deleting = true
 		a.deleted = make(chan struct{})
+		if err := a.commitAgentLocked(); err != nil {
+			s.deletionErr = errors.Join(s.deletionErr, err)
+		}
 		a.rejectPending(ErrAgentDeleted)
 		a.deleteChildren = children[a.id]
 		a.cancel()
@@ -134,9 +137,16 @@ func (a *Session) finishDeletion() {
 	registry, _ := tool.NewRegistry(nil)
 	s.mu.Lock()
 	a.mu.Lock()
+	if s.checkpoint != nil {
+		agent := a.agentCheckpointLocked()
+		agent.Status = AgentDeleted
+		cleanupErr = errors.Join(cleanupErr, s.commitCheckpoint(Checkpoint{Agent: &agent}))
+	}
 	a.preparedDefinition = &preparedDefinition{name: a.name, description: a.description, tools: registry}
 	a.turnBase, a.turnPrepared = nil, nil
 	a.history = messageList{}
+	a.sleeping = false
+	a.residencyErr = nil
 	a.observation = nil
 	a.updateNotices = nil
 	a.tasks, a.invoked, a.completions = nil, nil, nil

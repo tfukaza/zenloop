@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -29,8 +30,10 @@ type Context struct {
 	CallID    string
 	Resources *resource.FS
 	Files     *workspace.FS
-	Work      work.Controller
-	IDs       wordid.Allocator
+	// DiskSkills records assigned disk-backed resource sources for worker handoff.
+	DiskSkills map[string]string
+	Work       work.Controller
+	IDs        wordid.Allocator
 	// AllowTool restricts nested bridge catalogs and invocations. Nil uses the
 	// bridge's configured host policy without an additional agent restriction.
 	AllowTool func(string) bool
@@ -60,6 +63,10 @@ type DescriptionContext struct {
 	// their configured host catalog when no runtime agent owns the description.
 	AllowTool func(string) bool
 }
+
+// ErrToolHidden tells Registry.ResolveDefinitions to omit a tool from its result.
+// The implementation must independently enforce any execution restrictions.
+var ErrToolHidden = errors.New("tool hidden")
 
 // DescriptionCallback replaces static guidance before each model request. Empty
 // output suppresses it. Callbacks must honor cancellation and synchronize shared
@@ -205,6 +212,9 @@ func (r *Registry) ResolveDefinitions(ctx DescriptionContext) ([]model.ToolDefin
 			c := ctx
 			c.Agent = ctx.Agent.Clone()
 			text, err := d.DescriptionCallback(c)
+			if errors.Is(err, ErrToolHidden) {
+				continue
+			}
 			if err != nil {
 				return nil, fmt.Errorf("tool %q description callback: %w", d.Name, err)
 			}

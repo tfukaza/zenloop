@@ -2,7 +2,7 @@
 
 This experiment gives Zenloop Code its first historical coding task, followed by
 Pi and Claude Code on the **same task**. It is a development pilot, not a
-representative benchmark score. The existing [resource benchmark](../../bench)
+representative benchmark score. The existing [resource benchmark](../bench/)
 continues to measure harness overhead independently.
 
 The task is **`pallets__flask-4045`**, rejecting dots in Flask blueprint names,
@@ -225,7 +225,7 @@ Zenloop used **3,825,880 uncached input tokens** and no prompt-cache tokens.
 Pi used 583 uncached input, 61,575 cache-write and 3,168,558 cache-read tokens.
 Output was 18,151 tokens for Zenloop and 25,785 for Pi. These are audited provider
 counters, not a billing estimate. The pilot exposed missing default Claude
-cache opt-in, since fixed and [qualified separately](../../docs/prompt-caching.md).
+cache opt-in, since fixed and [qualified separately](../../docs/sdk/prompt-caching.md).
 The frozen pilot image and its results remain unchanged. Both agents also
 over-verified and added unnecessary files. Do not infer
 overall coding quality or harness superiority from this one task.

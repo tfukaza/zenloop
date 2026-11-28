@@ -20,7 +20,7 @@
 - [x] async subagents
 - [x] compaction
 - [x] system notice
-- [x] inbox/channel messaging: [design and remaining phases](../agent-messaging-plan.md), inspired by
+- [x] inbox/channel messaging: [design and remaining phases](../plans/agent-messaging-plan.md), inspired by
       [Kaleado/nqueue](https://github.com/Kaleado/nqueue) and
       [Kaleado/nchat](https://github.com/Kaleado/nchat)
 
@@ -228,7 +228,7 @@ Sources: [session/task lifecycle](../../sdk/session.go), [task handles](../../sd
 - `Session.Agents()` lists retained runtime instances, including spawned children.
   Available definitions advertise `spawn_agent` in the existing tools section;
   file-defined names remain confined to the coding harness. See
-  [background work](../background-work.md).
+  [background work](../sdk/background-work.md).
 
 Sources: [definition preparation](../../sdk/definition.go),
 [phase 2 design](agent-definition-plan/02-subagent-declarations.md).
@@ -279,13 +279,13 @@ The default coding tool set is `read`, `write`, `edit`, `bash`, `grep`, and
 `glob`. Older `read_file`, `write_file`, and `shell` selections are rejected.
 Existing SDK type/helper names remain unchanged. Numbered paginated reads,
 structured Go-regex grep results, recursive glob matching, search bounds, and
-workspace traversal rules follow [the coding tool contract](../coding-tools.md).
+workspace traversal rules follow [the coding tool contract](../code/coding-tools.md).
 Raw `workspace.FS.ReadText` and skill-loading contents remain unchanged.
 
 The default `edit` tool modifies one existing workspace file using search/replace
 or a single-file apply_patch-style update. Matching tiers, ambiguity rejection,
 size bounds, byte preservation, structured results, and OpenCode attribution are
-specified in [the edit contract](../edit-tool.md). `workspace.FS.UpdateText`
+specified in [the edit contract](../sdk/edit-tool.md). `workspace.FS.UpdateText`
 serializes with `WriteText`, validates the entire result before writing, and never
 creates files. Filesystem I/O failures may have partial effects; external writers
 remain uncoordinated.
@@ -332,7 +332,7 @@ Gemini explicit cached-content references and `generateContent` thinking control
 are not supported. OpenAI cache prewarming that suppresses generation is rejected.
 Provider caching controls do not imply a separate Zenloop response-cache subsystem.
 
-Sources: [adapters](../../sdk/provider), [provider configuration and replay](../reasoning-providers.md).
+Sources: [adapters](../../sdk/provider), [provider configuration and replay](../sdk/reasoning-providers.md).
 Coverage: `TestLosslessReasoningAcrossToolRounds`, `TestProviderOptionsAreFrozenAndMapped`,
 `TestInvalidProviderOptions`, and `TestUnsupportedNativeResponsesRemainInspectable`.
 
@@ -361,7 +361,7 @@ Coverage: `TestLosslessReasoningAcrossToolRounds`, `TestProviderOptionsAreFrozen
   umask; existing modes survive replacement.
 - This filesystem helper is not an OS sandbox for custom Go code, shell commands,
   mounts, or hard links. There are no exclusion patterns or unrestricted built-in
-  file-tool modes; optional command isolation with the Docker backend is documented in [execution isolation](../sandbox-execution.md).
+  file-tool modes; optional command isolation with the Docker backend is documented in [execution isolation](../code/sandbox-execution.md).
 - Skill discovery reads `<root>/*/SKILL.md`, validates frontmatter/names, and
   rejects duplicates. Only skill names/descriptions enter composed system guidance.
 - `load_skill` loads the full UTF-8 instruction file on demand with a 1 MiB default
@@ -542,7 +542,7 @@ Sources: [prepared requests](../../sdk/prepared_request.go), [count capability](
   configuration. Helpers keep lazy refresh and bounded timeouts. Repeated
   `--shell-env` flags replace the shell allowlist. No plaintext storage fallback,
   automatic credential import, unlock dialogs, or provider probes are performed.
-  See [credential contracts and CI/CD](../credentials.md).
+  See [credential contracts and CI/CD](../code/credentials.md).
 - CLI provider tags are additive: `zenloop_openai`, `zenloop_anthropic`,
   `zenloop_gemini`, `zenloop_mercury`, and `zenloop_all`. An untagged CLI includes all providers; vendor-tagged builds restrict the set. Library
   consumers select adapters through imports; no adapter depends on a vendor SDK.
@@ -563,7 +563,7 @@ Sources: [prepared requests](../../sdk/prepared_request.go), [count capability](
   `code.ReloadSession` applies validated YAML updates at the next model turn,
   preserving Go callbacks and reapplying supplied Go overrides and helpers.
 
-Sources: [CLI](../../code/cli), [harness loading](../../code/session.go),
+Sources: [CLI](../../code/cmd/zlc), [harness loading](../../code/session.go),
 [harness configuration](../../code/config.go), [build checks](../../scripts/check-builds.sh),
 [examples](../../examples).
 Coverage: `TestCLICompositionAndStdin`, `TestCLIErrorsAndHelp`, and `TestCLIJSONFailure`.
@@ -602,7 +602,7 @@ arbitrary Go code.
 
 - Inter-agent steering, automatic retention policies, and aggregate cross-session
   resource scheduling. Background tools, child-agent tasks, and completion
-  delivery are covered in [background work](../background-work.md).
+  delivery are covered in [background work](../sdk/background-work.md).
 - Automatic compaction, summarization, token-budget trimming, provider switching
   within a conversation, or automatic repair of signed reasoning after edits.
 - Replacing existing message contents, in-memory revision histories, undo/redo,
@@ -632,7 +632,7 @@ arbitrary Go code.
 4. **Implemented: subagent runtime.** `AgentSnapshot.ParentID` identifies the
    direct parent and is empty for the root. Child creation, completion delivery,
    optional waits, and retained tasks are documented in
-   [background work](../background-work.md).
+   [background work](../sdk/background-work.md).
 5. **Resolved: counting fidelity and missing-count handling.** Preflight requests
    preserve complete native replay, unknown fields, exact numbers, and tool results.
    Missing, null, or negative native counts are errors; explicit zero is valid.
@@ -687,7 +687,7 @@ model quality, or a performance budget. Paid live tests were not run.
 - [ ] Evaluate A2A for interoperability and Bassfish as a possible A2A-centric
       orchestrator. Protocol adoption remains open.
 
-See [security and phase 3 notes](../security-todo.md). Current design work stays
+See [security and phase 3 notes](../plans/security-todo.md). Current design work stays
 within a single Zenloop process; these items are deferred.
 
 ### Execution isolation and structured results
@@ -704,4 +704,4 @@ future optional adapter; macOS App Sandbox requires helper feasibility research.
 Neither is implemented or validated, and no universal runtime is recommended.
 Future backends must enforce the shared isolation baseline without silent downgrades.
 The agent loop and trusted Go tools remain in the host process. See
-[the authoritative contract, defaults, examples, and limitations](../sandbox-execution.md).
+[the authoritative contract, defaults, examples, and limitations](../code/sandbox-execution.md).

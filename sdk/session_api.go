@@ -10,6 +10,9 @@ import (
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
+// Root returns the root of the host-owned agent tree.
+func (a *Session) Root() *Session { return a.session.root }
+
 // WorkingDir returns the shared runtime working directory.
 func (a *Session) WorkingDir() string { return a.session.WorkingDir() }
 
@@ -86,6 +89,12 @@ func (a *Session) Work(id string) (work.Handle, bool) {
 // Busy, failed, or closed sessions reject admission without starting work.
 func (a *Session) Start(message string) error { _, err := a.startTask(message); return err }
 
+// StartAssignment admits a host-supervised assignment and returns its exact
+// task handle. It can start a prepared child of an idle host coordinator.
+func (a *Session) StartAssignment(message string) (*Task, error) {
+	return a.admitInput(UserMessage{Text: message}, true)
+}
+
 // Wait waits for current subtree work, completion delivery, and summaries to settle.
 // It returns this session's latest retained assignment result, or ErrNotStarted if
 // no assignment has started. Canceling ctx stops only this waiter and returns no
@@ -127,12 +136,13 @@ func (a *Session) WaitIdle(ctx context.Context) error {
 		s.noticeMu.Unlock()
 		s.mu.Lock()
 		busy := false
+		var wakeErr error
 		for _, child := range s.agents {
 			if !a.containsLocked(child) {
 				continue
 			}
 			child.mu.Lock()
-			inboxPending := !s.delivery.DisableIdleWakeup && child.inbox != nil && child.inboxVersion != child.inboxChecked
+			inboxPending := child.inboxCanWakeLocked()
 			active := child.active != nil || child.scheduling || child.editing != nil || child.deleting
 			if !child.closed && child.ctx.Err() == nil {
 				active = active || len(child.pending) > 0
@@ -149,6 +159,9 @@ func (a *Session) WaitIdle(ctx context.Context) error {
 				default:
 					active = true
 				}
+			}
+			if active && child.sleeping && child.waking == nil && !child.scheduling && child.residencyErr != nil {
+				wakeErr = errors.Join(wakeErr, child.residencyErr)
 			}
 			busy = busy || active
 			child.mu.Unlock()
@@ -168,6 +181,9 @@ func (a *Session) WaitIdle(ctx context.Context) error {
 		}
 		deletionErr := a.deletionErrorLocked()
 		s.mu.Unlock()
+		if wakeErr != nil {
+			return errors.Join(wakeErr, deletionErr)
+		}
 		if !busy {
 			return deletionErr
 		}

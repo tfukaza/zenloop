@@ -17,8 +17,13 @@ class _Tools:
         request = json.dumps(value, ensure_ascii=False).encode() + b"\n"
         if len(request) > _LIMIT:
             raise ToolError("tool request is too large")
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.connect(os.environ["ZENLOOP_TOOL_SOCKET"])
+        endpoint = os.environ["ZENLOOP_TOOL_SOCKET"]
+        if os.environ.get("ZENLOOP_TOOL_NETWORK") == "tcp4":
+            connection = socket.create_connection(("127.0.0.1", int(endpoint.rsplit(":", 1)[1])))
+        else:
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connection.connect(endpoint)
+        with connection:
             connection.sendall(request)
             with connection.makefile("rb") as reader:
                 response = reader.readline(_LIMIT + 1)

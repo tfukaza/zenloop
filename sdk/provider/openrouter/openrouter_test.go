@@ -38,7 +38,7 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client, err := openrouter.NewClient(openrouter.ClientConfig{BaseURL: server.URL})
+	client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 	if _, err = other.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{user, first.Message, tool}})); err == nil {
 		t.Fatal("model mismatch accepted")
 	}
-	endpointClient, err := openrouter.NewClient(openrouter.ClientConfig{BaseURL: server.URL + "/different"})
+	endpointClient, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL + "/different"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestMalformedRepliesAndEmbeddedErrors(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 			defer server.Close()
-			c, err := openrouter.NewClient(openrouter.ClientConfig{BaseURL: server.URL})
+			c, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -195,7 +195,7 @@ func TestUnsupportedGeneratedOutputRetainsReplay(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"index":0,"message":%s,"finish_reason":"stop"}]}`, native)
 			}))
 			defer server.Close()
-			client, err := openrouter.NewClient(openrouter.ClientConfig{BaseURL: server.URL})
+			client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -234,7 +234,7 @@ func TestDefaultEndpointAndHTTPError(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 401, Header: http.Header{"X-Request-Id": []string{"req"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"unauthorized","code":"auth"}}`)), Request: r}, nil
 	})}
-	client, err := openrouter.NewClient(openrouter.ClientConfig{HTTPClient: httpClient})
+	client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), HTTPClient: httpClient})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestToolsAndStructuredOutputWire(t *testing.T) {
 		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}]}`)
 	}))
 	defer server.Close()
-	client, err := openrouter.NewClient(openrouter.ClientConfig{BaseURL: server.URL})
+	client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestFinishReasons(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"text"},"finish_reason":%q}]}`, tc.finish)
 			}))
 			defer server.Close()
-			client, err := openrouter.NewClient(openrouter.ClientConfig{BaseURL: server.URL})
+			client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
 			if err != nil {
 				t.Fatal(err)
 			}

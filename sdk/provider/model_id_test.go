@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/anthropic"
 	"github.com/tfukaza/zenloop/sdk/provider/google"
 	"github.com/tfukaza/zenloop/sdk/provider/inception"
@@ -16,16 +17,16 @@ func TestConfiguredModelID(t *testing.T) {
 		create func(string) (model.Model, error)
 	}{
 		{"openai", func(id string) (model.Model, error) {
-			return bindOpenAIModel(openai.ClientConfig{}, openai.ModelConfig{Model: id})
+			return bindOpenAIModel(openai.ClientConfig{Connection: provider.EnvironmentConnection()}, openai.ModelConfig{Model: id})
 		}},
 		{"anthropic", func(id string) (model.Model, error) {
-			return bindAnthropicModel(anthropic.ClientConfig{}, anthropic.ModelConfig{Model: id})
+			return bindAnthropicModel(anthropic.ClientConfig{Connection: provider.EnvironmentConnection()}, anthropic.ModelConfig{Model: id})
 		}},
 		{"google", func(id string) (model.Model, error) {
-			return bindGoogleModel(google.ClientConfig{}, google.ModelConfig{Model: id})
+			return bindGoogleModel(google.ClientConfig{Connection: provider.EnvironmentConnection()}, google.ModelConfig{Model: id})
 		}},
 		{"inception", func(id string) (model.Model, error) {
-			return bindInceptionModel(inception.ClientConfig{}, inception.ModelConfig{Model: id})
+			return bindInceptionModel(inception.ClientConfig{Connection: provider.EnvironmentConnection()}, inception.ModelConfig{Model: id})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

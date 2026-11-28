@@ -111,9 +111,6 @@ func (g Search) Run(c tool.Context, args SearchInput) (*SearchOutput, error) {
 	if maxFile < 1 || maxFile == math.MaxInt64 {
 		return nil, fmt.Errorf("invalid search file-size limit")
 	}
-	if c.Files == nil {
-		return nil, fmt.Errorf("search requires a session working directory")
-	}
 	scope := args.Path
 	if scope == "" {
 		scope = "."
@@ -142,7 +139,7 @@ func (g Search) Run(c tool.Context, args SearchInput) (*SearchOutput, error) {
 		Literal, IgnoreCase                    bool
 		Limit, HostResults, OutputBytes        int
 		FileBytes                              int64
-	}{args.Pattern, args.Mode, scope, host, c.Files.WorkingDir() + resourceVersion(c), normalizedGlob, args.Literal, args.IgnoreCase, limit, hostResults, maxOutput, maxFile})
+	}{args.Pattern, args.Mode, scope, host, c.Files.WorkingDir() + paginationVersion(c), normalizedGlob, args.Literal, args.IgnoreCase, limit, hostResults, maxOutput, maxFile})
 	if err != nil {
 		return nil, err
 	}
@@ -396,11 +393,7 @@ func (s *searchScanner) scan(ctx context.Context, file io.Reader, match func(int
 }
 
 // walkHostSearch follows symlinks and skips only ancestor directory cycles.
-func walkHostSearch(ctx context.Context, scope string, visit func(string, string) error) error {
-	return walkHostSearchAfter(ctx, scope, nil, false, visit)
-}
-
-func walkHostSearchAfter(ctx context.Context, scope string, after *searchPosition, includeCurrent bool, visit func(string, string) error) error {
+func walkHostSearchAfter(ctx context.Context, files *workspace.FS, scope string, after *searchPosition, includeCurrent bool, visit func(string, string) error) error {
 	var ancestors []os.FileInfo
 	var walk func(string, string) error
 	walk = func(name, relative string) error {
@@ -416,7 +409,7 @@ func walkHostSearchAfter(ctx context.Context, scope string, after *searchPositio
 				return nil
 			}
 		}
-		info, err := os.Stat(name)
+		info, err := files.Stat(name)
 		if err != nil {
 			return err
 		}
@@ -439,7 +432,7 @@ func walkHostSearchAfter(ctx context.Context, scope string, after *searchPositio
 		}
 		ancestors = append(ancestors, info)
 		defer func() { ancestors = ancestors[:len(ancestors)-1] }()
-		entries, err := os.ReadDir(name)
+		entries, err := files.ReadDir(name)
 		if err != nil {
 			return err
 		}
@@ -455,7 +448,7 @@ func walkHostSearchAfter(ctx context.Context, scope string, after *searchPositio
 
 func walkResourceOrHost(c tool.Context, scope string, after *searchPosition, includeCurrent bool, visit func(string, string) error) error {
 	if !resource.IsURI(scope) {
-		return walkHostSearchAfter(c, scope, after, includeCurrent, visit)
+		return walkHostSearchAfter(c, c.Files, scope, after, includeCurrent, visit)
 	}
 	if c.Resources == nil {
 		return fmt.Errorf("resource catalog unavailable")

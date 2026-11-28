@@ -128,9 +128,12 @@ func (a *Session) DeliverPending(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	defer finish()
+	if err := a.wake(ctx); err != nil {
+		return 0, err
+	}
 	a.mu.Lock()
 	switch {
-	case a.active != nil || a.editing != nil || a.scheduling:
+	case a.sleeping || a.active != nil || a.editing != nil || a.scheduling:
 		err = ErrBusy
 	case a.failed:
 		err = ErrAgentFailed

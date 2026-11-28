@@ -22,13 +22,13 @@ import (
 // DefaultMaxSkillBytes is the default UTF-8 skill load limit.
 const DefaultMaxSkillBytes int64 = 1 << 20
 
-// Definition registers one disk or Go-defined skill. Path and Instructions are
-// mutually exclusive. Files and Scripts belong to the Instructions form; sources
+// Definition registers a skill from a path, supplied filesystem, or Go instructions. Files and Scripts belong to the Instructions form; sources
 // and implementations remain application-owned and must support concurrent use.
 type Definition struct {
 	Name         string
 	Description  string
 	Path         string
+	Source       fs.FS
 	Instructions string
 	Files        fs.FS
 	Scripts      []tool.Tool
@@ -53,11 +53,17 @@ func NewCatalog(definitions []Definition) (*Catalog, error) {
 		if !utf8.ValidString(definition.Description) || strings.TrimSpace(definition.Description) == "" || utf8.RuneCountInString(definition.Description) > 1024 {
 			return nil, fmt.Errorf("skill %q description must contain 1–1024 UTF-8 characters", definition.Name)
 		}
-		if (definition.Path == "") == (definition.Instructions == "") {
-			return nil, fmt.Errorf("skill %q requires exactly one of Path or Instructions", definition.Name)
+		forms := 0
+		for _, present := range []bool{definition.Path != "", definition.Source != nil, definition.Instructions != ""} {
+			if present {
+				forms++
+			}
 		}
-		if definition.Path != "" && (definition.Files != nil || len(definition.Scripts) > 0) {
-			return nil, fmt.Errorf("disk skill cannot supply compiled files or scripts")
+		if forms != 1 {
+			return nil, fmt.Errorf("skill %q requires one source", definition.Name)
+		}
+		if definition.Instructions == "" && (definition.Files != nil || len(definition.Scripts) > 0) {
+			return nil, fmt.Errorf("loaded skill cannot supply compiled files or scripts")
 		}
 		if definition.Instructions != "" && !utf8.ValidString(definition.Instructions) {
 			return nil, fmt.Errorf("skill instructions must be UTF-8")
@@ -215,17 +221,20 @@ func boundedPaths(paths []string) []string {
 // Mount registers one skill's directory in a resource catalog.
 func Mount(ctx tool.Context, resolver *resource.FS, s Definition) error {
 	prefix := "skills://" + s.Name
+	if s.Source != nil {
+		return resolver.Mount(ctx, prefix, s.Source)
+	}
 	if s.Path != "" {
 		if ctx.Files == nil {
 			return fmt.Errorf("skill loading requires a session filesystem")
 		}
-		dir, err := ctx.Files.Resolve(skillDirectory(s.Path))
+		source, err := resource.WorkspaceDisk(ctx.Files, skillDirectory(s.Path))
 		if err != nil {
 			return err
 		}
-		err = resolver.Mount(ctx, prefix, resource.Disk(dir))
+		err = resolver.Mount(ctx, prefix, source)
 		if errors.Is(err, fs.ErrNotExist) {
-			return resolver.ReserveFile(prefix+"/SKILL.md", resource.Disk(dir), "SKILL.md")
+			return resolver.ReserveFile(prefix+"/SKILL.md", source, "SKILL.md")
 		}
 		return err
 	}

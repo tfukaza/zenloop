@@ -7,8 +7,8 @@ description: Write, refactor, and review Go for readability, minimal specified f
 
 Optimize for the reader's understanding with explicit data flow and accurate
 names. Read relevant repository instructions and the [overview](../../../README.md).
-Consult the [session design](../../../docs/session-agent-design.md) or
-[provider contracts](../../../docs/reasoning-providers.md) when those areas change.
+Consult the [session design](../../../docs/sdk/session-agent-design.md) or
+[provider contracts](../../../docs/sdk/reasoning-providers.md) when those areas change.
 
 ## Implement only the specified capability
 

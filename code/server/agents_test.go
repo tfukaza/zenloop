@@ -13,22 +13,15 @@ import (
 
 	"github.com/tfukaza/zenloop/code/api"
 	"github.com/tfukaza/zenloop/sdk"
-	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 )
 
 func TestProjectMessaging(t *testing.T) {
-	dir := t.TempDir()
+	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
 	newBackend := func() *Server {
 		t.Helper()
-		s, err := New(t.Context(), Config{
-			Token: "test", WorkingDir: dir,
-			NewSession: func(ctx context.Context, broker messaging.Broker) (*sdk.Session, error) {
-				return sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: fakeModel{}}}, sdk.SessionConfig{
-					WorkingDir: dir, Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true},
-				})
-			},
-		})
+		cfg := testProjectConfig(t, "test", fakeModel{}, "session:\n  delivery: {disable_idle_wakeup: true}\n")
+		s, err := New(t.Context(), cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,13 +48,13 @@ func TestProjectMessaging(t *testing.T) {
 	create := func(s *Server) *sdk.Session {
 		t.Helper()
 		var v api.Session
-		request(s, http.MethodPost, "/api/v1/sessions", 201, &v)
+		request(s, http.MethodPost, "/api/v2/sessions", 201, &v)
 		return s.sessions[v.ID].session
 	}
 	s := newBackend()
 	a, b := create(s), create(s)
 	var agents []api.ProjectAgent
-	request(s, http.MethodGet, "/api/v1/agents", 200, &agents)
+	request(s, http.MethodGet, "/api/v2/agents", 200, &agents)
 	if len(agents) != 2 || agents[0].Inbox == "" || agents[1].Inbox == "" {
 		t.Fatalf("directory = %+v", agents)
 	}
@@ -81,8 +74,11 @@ func TestProjectMessaging(t *testing.T) {
 		t.Fatalf("cross-backend publish: %v", err)
 	}
 	inbox := a.Inbox()
-	if err := a.Close(t.Context()); err != nil {
-		t.Fatal(err)
+	path := "/api/v2/sessions/" + a.ID()
+	var closed map[string]bool
+	request(s, http.MethodPost, path+"/close", 200, &closed)
+	if !closed["closed"] {
+		t.Fatal("session was not closed")
 	}
 	if _, err := b.Publish(t.Context(), inbox, out); !errors.Is(err, messaging.ErrUnknownQueue) {
 		t.Fatalf("closed recipient publish: %v", err)
@@ -91,13 +87,35 @@ func TestProjectMessaging(t *testing.T) {
 	if _, err := b.Publish(t.Context(), c.Inbox(), out); err != nil {
 		t.Fatal(err)
 	}
-	request(s, http.MethodGet, "/api/v1/agents", 200, &agents)
+	request(s, http.MethodGet, "/api/v2/agents", 200, &agents)
 	if len(agents) != 2 || agents[0].ID == a.ID() || agents[1].ID == a.ID() {
 		t.Fatalf("directory after close = %+v", agents)
+	}
+	var restored api.Session
+	request(s, http.MethodPost, path+"/restore", 200, &restored)
+	if restored.ID != a.ID() || restored.RootAgentID != a.ID() {
+		t.Fatalf("restored identity = %+v", restored)
+	}
+	request(s, http.MethodGet, "/api/v2/agents", 200, &agents)
+	var restoredInbox messaging.QueueID
+	for _, agent := range agents {
+		if agent.ID == a.ID() {
+			restoredInbox = messaging.QueueID(agent.Inbox)
+		}
+	}
+	if restoredInbox == "" || restoredInbox == inbox {
+		t.Fatalf("restored inbox = %q, prior = %q", restoredInbox, inbox)
+	}
+	if _, err := b.Publish(t.Context(), inbox, out); !errors.Is(err, messaging.ErrUnknownQueue) {
+		t.Fatalf("old inbox became reachable after restore: %v", err)
+	}
+	if _, err := b.Publish(t.Context(), restoredInbox, out); err != nil {
+		t.Fatalf("restored inbox is unreachable: %v", err)
 	}
 }
 
 func TestDefaultHostedMessagingCatalog(t *testing.T) {
+	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, ".zenloop")
 	if err := os.Mkdir(configDir, 0700); err != nil {
@@ -112,7 +130,7 @@ func TestDefaultHostedMessagingCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close(context.Background())
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions", strings.NewReader("{}"))
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/sessions", strings.NewReader("{}"))
 	req.Header.Set("Authorization", "Bearer test")
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, req)

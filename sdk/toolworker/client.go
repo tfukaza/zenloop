@@ -28,6 +28,8 @@ import (
 // worker workspace and session. A Client must not be copied.
 type Client struct {
 	maxPayloadBytes int
+	scopedTools     []string
+	nestedTools     []string
 	tracing         *tracing.Provider
 	conn            *grpc.ClientConn
 	rpc             wire.ToolWorkerClient
@@ -77,7 +79,11 @@ func Dial(ctx context.Context, config ClientConfig) (*Client, error) {
 	if tc.MinVersion < tls.VersionTLS13 {
 		tc.MinVersion = tls.VersionTLS13
 	}
-	conn, err := grpc.NewClient(config.Endpoint, grpc.WithTransportCredentials(credentials.NewTLS(tc)), grpc.WithDisableRetry(), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(frameLimit(limit)), grpc.MaxCallSendMsgSize(frameLimit(limit))))
+	options := []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(tc)), grpc.WithDisableRetry(), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(frameLimit(limit)), grpc.MaxCallSendMsgSize(frameLimit(limit)))}
+	if config.DialContext != nil {
+		options = append(options, grpc.WithContextDialer(config.DialContext))
+	}
+	conn, err := grpc.NewClient(config.Endpoint, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +119,7 @@ func Dial(ctx context.Context, config ClientConfig) (*Client, error) {
 	}
 	limit = negotiated
 	lifetime, cancel := context.WithCancel(context.Background())
-	c := &Client{maxPayloadBytes: limit, tracing: config.Tracing, conn: conn, rpc: rpc, session: opened.SessionId, ctx: lifetime, cancel: cancel, done: make(chan struct{})}
+	c := &Client{scopedTools: slices.Clone(config.ScopedTools), nestedTools: slices.Clone(config.NestedTools), maxPayloadBytes: limit, tracing: config.Tracing, conn: conn, rpc: rpc, session: opened.SessionId, ctx: lifetime, cancel: cancel, done: make(chan struct{})}
 	for _, name := range originals.Names() {
 		original, _ := originals.Lookup(name)
 		proxy := remoteTool{client: c, name: name, definition: executionBase(original).Definition()}
@@ -202,6 +208,18 @@ func (t remoteTool) Execute(c tool.Context, args json.RawMessage) (tool.Result, 
 		span.End(tracing.Result{Outcome: outcome, Attributes: resultAttributes})
 	}()
 	outgoing := metadata.NewOutgoingContext(ctx, nil)
+	if slices.Contains(t.client.scopedTools, t.name) {
+		scope, err := encodeFileScope(c)
+		if err != nil {
+			return tool.Result{}, err
+		}
+		outgoing = metadata.AppendToOutgoingContext(outgoing, fileScopeHeader, scope)
+	}
+	for _, name := range t.client.nestedTools {
+		if c.AllowTool != nil && c.AllowTool(name) {
+			outgoing = metadata.AppendToOutgoingContext(outgoing, "zenloop-nested-tool", name)
+		}
+	}
 	if parent := tracing.Traceparent(ctx); parent != "" {
 		outgoing = metadata.AppendToOutgoingContext(outgoing, "traceparent", parent)
 	}

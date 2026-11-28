@@ -22,7 +22,7 @@ func StartTaskForTest(a *Session, instruction string) (*Task, error) {
 	a.pending = append(a.pending, pendingOperation{operation: Operation{Message: &instruction, Urgency: messaging.Urgent}, handle: &OperationHandle{done: make(chan struct{})}, bytes: len(instruction)})
 	a.pendingBytes += len(instruction)
 	a.suppressResume = false
-	return s.startTaskLocked(a, nil, "", id)
+	return s.startTaskLocked(a, nil, "", id, nil)
 }
 
 // SpawnForTest exercises the immediate model-tool spawning path.

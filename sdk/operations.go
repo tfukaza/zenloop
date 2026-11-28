@@ -30,6 +30,9 @@ type Operation struct {
 	// NotifyOnError adds request-only feedback if an admitted update is rejected
 	// at application. It is valid only with Update; the handle still reports error.
 	NotifyOnError bool
+	// Checkpoint durably records each admission and disposition of a user message
+	// when the session has a checkpoint sink.
+	Checkpoint bool
 }
 
 // OperationID identifies an admitted operation independently of history messages.
@@ -133,6 +136,9 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if n != 1 || op.Urgency > messaging.Normal {
 		return nil, &ConfigError{errors.New("exactly one operation payload and a valid urgency are required")}
 	}
+	if op.Checkpoint && op.Input == nil && op.Message == nil {
+		return nil, &ConfigError{errors.New("only user messages can request an admission checkpoint")}
+	}
 	if op.NotifyOnError && op.Update == nil && op.reload == nil {
 		return nil, &ConfigError{errors.New("NotifyOnError requires an update")}
 	}
@@ -151,11 +157,7 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 		bytes = len(v)
 	}
 	if op.Update != nil {
-		patch := *op.Update
-		if err := a.enrichSubagentPatch(ctx, &patch); err != nil {
-			return nil, &ConfigError{Err: err}
-		}
-		v, err := snapshotUpdate(ctx, patch, a.Parameters())
+		v, err := snapshotUpdate(ctx, *op.Update, a.Parameters())
 		if err != nil {
 			return nil, &ConfigError{err}
 		}
@@ -199,7 +201,11 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 		return nil, messaging.ErrFull
 	}
 	h := &OperationHandle{id: OperationID(newInternalID()), done: make(chan struct{})}
-	a.pending = append(a.pending, pendingOperation{op, h, bytes})
+	pending := pendingOperation{op, h, bytes}
+	if err := a.session.commitOperation(a.id, pending, "", "pending", nil); err != nil {
+		return nil, err
+	}
+	a.pending = append(a.pending, pending)
 	a.pendingBytes += bytes
 	a.session.signal()
 	return h, nil
@@ -266,7 +272,7 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 				p.handle.finish(nil, reloadErr)
 				if op.NotifyOnError {
 					a.mu.Lock()
-					a.updateNotices = append(a.updateNotices, updateErrorNotice(reloadErr))
+					a.updateNotices = append(a.updateNotices, updateErrorNotice(nil))
 					a.mu.Unlock()
 					applied = true
 				}
@@ -276,40 +282,35 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 		}
 		if op.Update != nil {
 			before := a.configuration()
-			next, validationErr := prepareUpdate(ctx, before, *op.Update)
-			if validationErr == nil {
-				if op.Update.Skills != nil || op.Update.Policy != nil || len(op.Update.Capabilities.Skills) > 0 || op.Update.Docs != nil {
-					next.resources, validationErr = a.refreshResources(ctx, next, before.resources, op.Update.Skills != nil || op.Update.Policy != nil || len(op.Update.Capabilities.Skills) > 0, op.Update.Docs != nil)
-				} else if next != before {
-					next.resources = before.resources
-				}
+			refresh := reloadRequest{}
+			if op.reload != nil {
+				refresh = *op.reload
 			}
+			next, validationErr := a.prepareUpdateWithResources(ctx, before, *op.Update, refresh.skills, refresh.docs)
 			if validationErr != nil {
 				p.handle.finish(nil, &ConfigError{validationErr})
 				if op.NotifyOnError {
-					notice := updateErrorNotice(validationErr)
+					if op.reload != nil {
+						validationErr = nil
+					}
 					a.mu.Lock()
-					a.updateNotices = append(a.updateNotices, notice)
+					a.updateNotices = append(a.updateNotices, updateErrorNotice(validationErr))
 					a.mu.Unlock()
 					applied = true
 				}
 				continue
 			}
-			catalogChange := op.Update.Skills != nil || op.Update.Subagents != nil
-			var notice string
-			if catalogChange {
-				notice = catalogNotice(before, next, *op.Update)
-			}
+			catalogChange := op.Update.changesSkills() || op.Update.Subagents != nil || refresh.skills
+
+			var message model.Message
 			if !catalogChange {
-				err = a.appendMessage(model.NewMessage(model.MessageInput{Role: model.User, Text: "[System notice]\nAgent configuration updated."}))
+				message = model.NewMessage(model.MessageInput{Role: model.User, Text: "[System notice]\nAgent configuration updated."})
 			}
-			if err == nil {
+			err = a.commitTransition(message, nil, next)
+			if err == nil && catalogChange {
+				notice := catalogNotice(before, next, *op.Update)
 				a.mu.Lock()
-				a.reconcileDeferredLocked(next)
-				a.preparedDefinition = next
-				if catalogChange {
-					a.updateNotices = append(a.updateNotices, notice)
-				}
+				a.updateNotices = append(a.updateNotices, notice)
 				a.mu.Unlock()
 			}
 		} else {
@@ -325,13 +326,21 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 			}
 			err = ctx.Err()
 			if err == nil {
-				err = a.appendMessage(model.NewMessage(model.MessageInput{Role: model.User, Text: text, Content: content}))
+				taskID := ""
+				if task != nil {
+					taskID = task.id
+				}
+				receipt := operationCheckpoint(a.id, p, taskID, "applied", nil)
+				err = a.commitTransition(model.NewMessage(model.MessageInput{Role: model.User, Text: text, Content: content}), receipt, nil)
 			}
+		}
+		if err != nil {
+			err = a.checkpointRejection(p, err)
 		}
 		p.handle.finish(task, err)
 		if err != nil {
 			for _, rest := range batch[i+1:] {
-				rest.handle.finish(nil, err)
+				rest.handle.finish(nil, a.checkpointRejection(rest, err))
 			}
 			return applied, err
 		}
@@ -339,9 +348,16 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 	}
 	return applied, nil
 }
+func (a *Session) checkpointRejection(p pendingOperation, err error) error {
+	if rejectErr := a.session.commitOperation(a.id, p, "", "rejected", err); rejectErr != nil {
+		return errors.Join(err, rejectErr)
+	}
+	return err
+}
+
 func (a *Session) rejectPending(err error) {
 	for _, p := range a.pending {
-		p.handle.finish(nil, err)
+		p.handle.finish(nil, a.checkpointRejection(p, err))
 	}
 	a.pending = nil
 	a.pendingBytes = 0

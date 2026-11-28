@@ -58,7 +58,7 @@ def prepare(state, task=None):
         env = os.environ.copy()
         env.update(CGO_ENABLED="0", GOOS="linux", GOARCH="amd64")
         run_command(["go", "build", "-trimpath", "-tags", "zenloop_anthropic",
-                     "-o", str(build / "zlc"), "./code/cli"], env=env, cwd=ROOT, timeout=600)
+                     "-o", str(build / "zlc"), "./code/cmd/zlc"], env=env, cwd=ROOT, timeout=600)
         run_command(["go", "build", "-trimpath", "-o", str(build / "resource-collector"),
                      "./experiments/swebench/resources"], env=env, cwd=ROOT, timeout=600)
         setup["collector_sha256"] = hashlib.sha256((build / "resource-collector").read_bytes()).hexdigest()

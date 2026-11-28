@@ -30,7 +30,7 @@ var pythonModule []byte
 
 // Run owns one script, its local bridge, and all transport goroutines. Closing
 // input cancels execution. The caller must close input when canceling its context.
-func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
+func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bool) error {
 	start, err := wire.Read(input)
 	if err != nil {
 		return err
@@ -51,7 +51,11 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 	if err := os.WriteFile(filepath.Join(dir, "zenloop_tools.py"), pythonModule, 0600); err != nil {
 		return err
 	}
-	listener, err := net.Listen("unix", filepath.Join(dir, "tools.sock"))
+	network, address := "unix", filepath.Join(dir, "tools.sock")
+	if loopback {
+		network, address = "tcp4", "127.0.0.1:0"
+	}
+	listener, err := net.Listen(network, address)
 	if err != nil {
 		return err
 	}
@@ -192,7 +196,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer) error {
 	} else {
 		command = exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-c", start.Source)
 	}
-	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8", "PYTHONPATH=" + dir, "PYTHONDONTWRITEBYTECODE=1", "ZENLOOP_FRAME_LIMIT=" + fmt.Sprint(frameLimit), "ZENLOOP_TOOL_SOCKET=" + filepath.Join(dir, "tools.sock")}
+	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + dir, "TMPDIR=" + dir, "LANG=C.UTF-8", "PYTHONPATH=" + dir, "PYTHONDONTWRITEBYTECODE=1", "ZENLOOP_FRAME_LIMIT=" + fmt.Sprint(frameLimit), "ZENLOOP_TOOL_SOCKET=" + listener.Addr().String(), "ZENLOOP_TOOL_NETWORK=" + network}
 	stdout, stderr := &capture{}, &capture{}
 	command.Stdout = stdout
 	command.Stderr = stderr

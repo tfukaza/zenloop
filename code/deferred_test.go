@@ -3,6 +3,7 @@ package code_test
 import (
 	"context"
 	"encoding/json"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"reflect"
 	"slices"
 	"strings"
@@ -39,12 +40,12 @@ func TestDeferredConfigSnapshotsAndSelections(t *testing.T) {
 		t.Fatal("deferred config aliases source")
 	}
 	empty := []string{}
-	resolved, err = code.ResolveAgentConfig(resolved, code.AgentConfigUpdate{DeferredTools: &empty})
+	resolved, err = code.ResolveAgentConfig(resolved, agentrecipe.AgentConfigUpdate{DeferredTools: &empty})
 	if err != nil || len(resolved.DeferredTools) != 0 {
 		t.Fatalf("explicit clear: %v %v", resolved.DeferredTools, err)
 	}
 	for _, names := range [][]string{{"read"}, {"hidden", "hidden"}, {""}} {
-		_, err = code.ResolveAgentConfig(code.DefaultAgentConfig(), code.AgentConfigUpdate{DeferredTools: &names})
+		_, err = code.ResolveAgentConfig(code.DefaultAgentConfig(), agentrecipe.AgentConfigUpdate{DeferredTools: &names})
 		if err == nil {
 			t.Fatalf("invalid deferred selection accepted: %v", names)
 		}
@@ -56,7 +57,7 @@ func TestDeferredConfigSnapshotsAndSelections(t *testing.T) {
 
 func TestDeferredBindingAndAtomicClassificationUpdates(t *testing.T) {
 	m := &apiModel{}
-	setup, err := code.BindSession(t.Context(), code.Config{Root: code.AgentConfigUpdate{Tools: new([]string{"write"}), DeferredTools: new([]string{"hidden"}), Compaction: code.CompactionOverrides{Enabled: new(false)}, Execution: map[string]code.ExecutionOverrides{"hidden": {Timeout: new(time.Second)}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m, Tools: []tool.Tool{hiddenCatalogTool{}}})
+	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Tools: new([]string{"write"}), DeferredTools: new([]string{"hidden"}), Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}, Execution: map[string]agentrecipe.ExecutionOverrides{"hidden": {Timeout: new(time.Second)}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m, Tools: []tool.Tool{hiddenCatalogTool{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func TestDeferredBindingAndAtomicClassificationUpdates(t *testing.T) {
 			t.Fatal("deferred schema leaked into prompt")
 		}
 	}
-	apply := func(patch code.AgentConfigUpdate) {
+	apply := func(patch agentrecipe.AgentConfigUpdate) {
 		t.Helper()
 		op, err := code.ApplyAgentConfig(t.Context(), s, patch, code.Bindings{})
 		if err != nil {
@@ -98,26 +99,26 @@ func TestDeferredBindingAndAtomicClassificationUpdates(t *testing.T) {
 		}
 	}
 	check(false)
-	apply(code.AgentConfigUpdate{Tools: new([]string{"write", "hidden"}), DeferredTools: new([]string{})})
+	apply(agentrecipe.AgentConfigUpdate{Tools: new([]string{"write", "hidden"}), DeferredTools: new([]string{})})
 	check(true)
-	apply(code.AgentConfigUpdate{Tools: new([]string{"write"}), DeferredTools: new([]string{"hidden"})})
+	apply(agentrecipe.AgentConfigUpdate{Tools: new([]string{"write"}), DeferredTools: new([]string{"hidden"})})
 	check(false)
-	if _, err = code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{Tools: new([]string{"hidden"}), DeferredTools: new([]string{"hidden"})}, code.Bindings{}); err == nil {
+	if _, err = code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Tools: new([]string{"hidden"}), DeferredTools: new([]string{"hidden"})}, code.Bindings{}); err == nil {
 		t.Fatal("overlap accepted")
 	}
 	check(false)
-	apply(code.AgentConfigUpdate{DeferredTools: new([]string{"hidden"}), Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"hidden": false, "load_tools": false, "search_tools": false}}})
+	apply(agentrecipe.AgentConfigUpdate{DeferredTools: new([]string{"hidden"}), Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"hidden": false, "load_tools": false, "search_tools": false}}})
 	for _, name := range []string{"hidden", "load_tools", "search_tools"} {
 		if s.Capabilities().Tools[name] {
 			t.Fatalf("explicit disabling of %s lost during selection patch", name)
 		}
 	}
 	check(false)
-	apply(code.AgentConfigUpdate{DeferredTools: new([]string{})})
+	apply(agentrecipe.AgentConfigUpdate{DeferredTools: new([]string{})})
 	if s.Capabilities().Tools["hidden"] {
 		t.Fatal("clear did not disable access")
 	}
-	if _, err = code.ApplyAgentConfig(t.Context(), s, code.AgentConfigUpdate{DeferredTools: new([]string{"unknown"})}, code.Bindings{}); err == nil {
+	if _, err = code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{DeferredTools: new([]string{"unknown"})}, code.Bindings{}); err == nil {
 		t.Fatal("unknown deferred tool accepted")
 	}
 }

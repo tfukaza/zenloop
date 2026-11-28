@@ -1,0 +1,8 @@
+**
+!go.work
+!sdk
+!sdk/**
+
+!code/
+!go.mod
+!go.sum

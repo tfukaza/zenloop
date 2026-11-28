@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/tfukaza/zenloop/sdk/resource"
 	"io/fs"
@@ -19,10 +20,9 @@ import (
 // preparedDefinition holds immutable session-owned bindings. Edges preserve the
 // source graph's cycles and shared nodes; no source definition pointers are retained.
 type preparedDefinition struct {
-	promptSkills map[string]bool
-	clients      *model.ClientSet
-	docs         fs.FS
-	resources    *resource.FS
+	clients   *model.ClientSet
+	docs      fs.FS
+	resources *resource.FS
 
 	policy, ceiling        CapabilityPolicy
 	capabilities, selected CapabilityUpdate
@@ -33,6 +33,10 @@ type preparedDefinition struct {
 	catalogSkills          []skill.Definition
 	catalogSubagents       []*preparedDefinition
 	catalogKey             string
+	sourcePath             string
+	sourceTarget           string
+	hostInputs             []string
+	checkpointBinding      json.RawMessage
 	name                   string
 	description            string
 	outputSchema           map[string]any
@@ -158,8 +162,9 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 			toolNames = append(toolNames, name)
 		}
 	}
-	if len(setup.Skills) > 0 {
-		toolNames = append(toolNames, "load_skill")
+	_, loadSkillOverridden := setup.Capabilities.Tools[skill.LoadSkillName]
+	if len(setup.Skills) > 0 || loadSkillOverridden {
+		toolNames = append(toolNames, skill.LoadSkillName)
 	}
 	if len(setup.Subagents) > 0 {
 		toolNames = append(toolNames, "spawn_agent")
@@ -187,26 +192,16 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 			setup.Skills = append(setup.Skills, v)
 		}
 	}
+	if len(setup.Skills) == 0 {
+		if _, registered := registeredTools.Lookup(skill.LoadSkillName); !registered && selectedTools[skill.LoadSkillName] {
+			selectedTools[skill.LoadSkillName] = false
+		}
+	}
 	catalog, err := skill.NewCatalog(setup.Skills)
 	if err != nil {
 		return nil, err
 	}
-	promptNames := setup.promptSkills
-	if promptNames == nil {
-		promptNames = make(map[string]bool)
-		for _, s := range setup.Skills {
-			if s.Instructions != "" {
-				promptNames[s.Name] = true
-			}
-		}
-	}
-	var advertised []skill.Definition
-	for _, s := range setup.Skills {
-		if promptNames[s.Name] {
-			advertised = append(advertised, s)
-		}
-	}
-	promptCatalog, _ := skill.NewCatalog(advertised)
+	hasScripts := slices.ContainsFunc(setup.Skills, func(s skill.Definition) bool { return len(s.Scripts) > 0 })
 	var tools []tool.Tool
 	var allTools []tool.Tool
 	for _, name := range registeredTools.Names() {
@@ -216,11 +211,8 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 		}
 		switch tool.Implementation(t).(type) {
 		case skill.Dispatcher, *skill.Dispatcher:
-			hasScripts := false
-			for _, s := range setup.Skills {
-				hasScripts = hasScripts || len(s.Scripts) > 0
-			}
 			if !hasScripts {
+				selectedTools[name] = false
 				continue
 			}
 			t = skill.Dispatcher{Catalog: catalog}
@@ -239,7 +231,7 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 		}
 		tools = append(tools, submission)
 	}
-	if len(setup.Skills) > 0 && selectedTools["load_skill"] {
+	if len(setup.Skills) > 0 && selectedTools[skill.LoadSkillName] {
 		tools = append(tools, catalog.LoadTool())
 	}
 	for _, name := range []string{"search_tools", "load_tools"} {
@@ -274,7 +266,7 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 		if err != nil {
 			return nil, err
 		}
-		staticPrompt, err = renderCapabilities(definitions, promptCatalog)
+		staticPrompt, err = renderCapabilities(definitions, catalog)
 		if err != nil {
 			return nil, err
 		}
@@ -286,18 +278,23 @@ func prepareDefinitionWithPolicy(setup Agent, ceiling CapabilityPolicy) (*prepar
 		}
 		prompt := staticPrompt
 		if dynamicDescriptions {
-			prompt, err = renderCapabilities(definitions, promptCatalog)
+			prompt, err = renderCapabilities(definitions, catalog)
 		}
 		if outputSchema != nil {
 			prompt += "\n<result-submission>\nText is commentary. To finish, call submit_result alone with the final result object. Do not combine it with other tool calls. Submission proposes completion; further work or feedback may require a fresh submission.\n</result-submission>"
 		}
 		return prompt, definitions, err
 	}
+	if len(setup.CheckpointBinding) > 0 && !json.Valid(setup.CheckpointBinding) {
+		return nil, fmt.Errorf("invalid checkpoint binding")
+	}
 	return &preparedDefinition{
-		clients: setup.Clients, docs: setup.Docs, promptSkills: promptNames,
+		checkpointBinding: slices.Clone(setup.CheckpointBinding),
+		clients:           setup.Clients, docs: setup.Docs,
 		policy: setup.Policy.clone(), ceiling: ceiling, capabilities: setup.Capabilities.clone(), selected: CapabilityUpdate{Tools: selectedTools, Skills: selectedSkills}, catalogTools: allTools, catalogSkills: allSkills,
-		catalogKey:           setup.CatalogKey,
-		catalogDeferredTools: snapshotToolList(registeredTools, deferredNames), deferredNames: deferredNames, promptCatalog: promptCatalog,
+		catalogKey: setup.CatalogKey,
+		sourcePath: setup.SourcePath, sourceTarget: setup.SourceTarget, hostInputs: slices.Clone(setup.HostInputs),
+		catalogDeferredTools: snapshotToolList(registeredTools, deferredNames), deferredNames: deferredNames, promptCatalog: catalog,
 		skills:              slices.Clone(setup.Skills),
 		name:                setup.Name,
 		description:         setup.Description,

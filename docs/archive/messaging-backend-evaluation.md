@@ -14,7 +14,7 @@ Subsequent review selected embedded local queues and a small client to shared
 ZenGarden/Valkey for IPC. Phase 1B now implements the common API and embedded
 inboxes; the relay remains a later phase. The figures below still describe the
 original prototypes, not the new production broker. See the
-[current hybrid plan](../agent-messaging-plan.md).
+[current hybrid plan](../plans/agent-messaging-plan.md).
 
 All 57 resource trials passed: 19 mode/topology combinations, each repeated three
 times. No LLM calls or credentials were used. Prototypes, runnable demo, commands,

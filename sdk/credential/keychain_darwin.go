@@ -79,13 +79,13 @@ import (
 	"unsafe"
 )
 
-func macNativeKeychain(ctx context.Context, op keychainOperation, provider, key string) (string, KeychainState, error) {
+func macNativeKeychain(ctx context.Context, op keychainOperation, serviceName, provider, key string) (string, KeychainState, error) {
 	var allowUI C.int
 	if op == keychainAuthorize {
 		op = keychainRead
 		allowUI = 1
 	}
-	service, account := C.CString(keychainService), C.CString(provider)
+	service, account := C.CString(serviceName), C.CString(provider)
 	defer C.free(unsafe.Pointer(service))
 	defer C.free(unsafe.Pointer(account))
 	var input *C.uchar
@@ -141,7 +141,7 @@ var macSetInteractionAllowed = func(allowed bool) error {
 }
 var macKeychainOperation = macNativeKeychain
 
-func platformKeychain(ctx context.Context, op keychainOperation, provider, key string) (value string, state KeychainState, err error) {
+func platformKeychain(ctx context.Context, op keychainOperation, serviceName, provider, key string) (value string, state KeychainState, err error) {
 	select {
 	case macKeychainGate <- struct{}{}:
 	case <-ctx.Done():
@@ -166,5 +166,5 @@ func platformKeychain(ctx context.Context, op keychainOperation, provider, key s
 	if err := ctx.Err(); err != nil {
 		return "", KeychainUnavailable, err
 	}
-	return macKeychainOperation(ctx, op, provider, key)
+	return macKeychainOperation(ctx, op, serviceName, provider, key)
 }

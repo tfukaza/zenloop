@@ -7,12 +7,17 @@ import (
 	"slices"
 
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
 func allowsBridgeTool(d *preparedDefinition, name string) bool {
 	if !d.policy.Tools.permits(name) || !d.ceiling.Tools.permits(name) {
 		return false
+	}
+	if name == skill.LoadSkillName || name == skill.RunSkillScriptName {
+		_, bound := d.tools.Lookup(name)
+		return bound
 	}
 	selected, registered := d.selected.Tools[name]
 	return !registered || selected

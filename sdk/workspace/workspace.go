@@ -4,8 +4,10 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,9 +23,12 @@ const DefaultMaxReadBytes int64 = 1 << 20
 // for concurrent use; WriteText and UpdateText serialize with each other. The
 // session owns Close. OpenRead returns a separate file owned by its caller.
 type FS struct {
+	owner   *FS
+	scope   *pathScope
 	stateMu sync.RWMutex
 	closed  bool
 	dir     string
+	root    *os.Root
 	writeMu sync.Mutex
 }
 
@@ -55,6 +60,84 @@ func Open(dir string) (*FS, error) {
 	return &FS{dir: abs}, nil
 }
 
+// OpenRooted constrains filesystem operations to dir, including symlink resolution.
+func OpenRooted(dir string) (*FS, error) {
+	files, err := Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	files.root, err = os.OpenRoot(files.dir)
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// DirectoryFS returns a rooted subtree view for resource catalogs, if enabled.
+func (f *FS) DirectoryFS(dir string) fs.FS {
+	if f.root == nil {
+		return nil
+	}
+	return rootedDirectory{files: f, dir: dir}
+}
+
+type rootedDirectory struct {
+	files *FS
+	dir   string
+}
+
+func (d rootedDirectory) WorkspacePath(name string) string {
+	return d.dir + string(os.PathSeparator) + filepath.FromSlash(name)
+}
+
+func (d rootedDirectory) Open(name string) (fs.File, error) {
+	if !fs.ValidPath(name) {
+		return nil, fs.ErrInvalid
+	}
+	if err := d.files.checkPath(d.dir); err != nil {
+		return nil, err
+	}
+	dir, err := d.files.rootName(d.dir)
+	if err != nil {
+		return nil, err
+	}
+	subtree, err := d.files.root.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer subtree.Close()
+	return openRoot(subtree, filepath.FromSlash(name), os.O_RDONLY, 0)
+}
+
+func (f *FS) rootName(name string) (string, error) {
+	if filepath.IsAbs(name) {
+		rel, err := filepath.Rel(f.dir, name)
+		if err != nil {
+			return "", err
+		}
+		name = rel
+	}
+	return name, nil
+}
+
+func (f *FS) openPath(name string, flag int, perm os.FileMode) (*os.File, error) {
+	if err := f.checkPath(name); err != nil {
+		return nil, err
+	}
+	if f.root != nil {
+		name, err := f.rootName(name)
+		if err != nil {
+			return nil, err
+		}
+		return openRoot(f.root, name, flag, perm)
+	}
+	path, err := f.Resolve(name)
+	if err != nil {
+		return nil, err
+	}
+	return open(path, flag, perm)
+}
+
 // WorkingDir returns the absolute directory selected by Open, even after Close.
 func (f *FS) WorkingDir() string {
 	if f == nil {
@@ -65,16 +148,25 @@ func (f *FS) WorkingDir() string {
 
 // Close marks the filesystem closed. Already opened files remain caller-owned.
 func (f *FS) Close() error {
-	if f == nil {
+	if f == nil || f.owner != nil {
 		return nil
 	}
 	f.stateMu.Lock()
 	defer f.stateMu.Unlock()
+	if f.closed {
+		return nil
+	}
 	f.closed = true
+	if f.root != nil {
+		return f.root.Close()
+	}
 	return nil
 }
 
 func (f *FS) checkPath(name string) error {
+	if f != nil && f.owner != nil {
+		return f.owner.checkPath(name)
+	}
 	if f == nil {
 		return &os.PathError{Op: "workspace", Path: name, Err: os.ErrClosed}
 	}
@@ -103,6 +195,30 @@ func (f *FS) Resolve(name string) (string, error) {
 
 // Stat follows symlinks using the session's path semantics.
 func (f *FS) Stat(name string) (os.FileInfo, error) {
+	if f.hasScopeRules() {
+		expected, err := f.checkScoped(name, false)
+		if err != nil {
+			return nil, err
+		}
+		info, err := f.owner.Stat(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := f.verifyScoped(name, expected, info, false); err != nil {
+			return nil, err
+		}
+		return info, nil
+	}
+	if err := f.checkPath(name); err != nil {
+		return nil, err
+	}
+	if f.root != nil {
+		name, err := f.rootName(name)
+		if err != nil {
+			return nil, err
+		}
+		return f.root.Stat(name)
+	}
 	resolved, err := f.Resolve(name)
 	if err != nil {
 		return nil, err
@@ -119,15 +235,33 @@ func (f *FS) openRegular(name string, flag int, perm os.FileMode) (*os.File, err
 	if err := f.checkPath(name); err != nil {
 		return nil, err
 	}
-	resolved, err := f.Resolve(name)
-	if err != nil {
-		return nil, err
+	var expected fs.FileInfo
+	var target *creationTarget
+	write := flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC) != 0
+	if f.hasScopeRules() {
+		if flag&os.O_CREATE != 0 {
+			target = &creationTarget{}
+		}
+		var err error
+		expected, err = f.resolveScoped(name, write, target)
+		if err != nil {
+			return nil, err
+		}
 	}
-	file, err := open(resolved, flag&^os.O_TRUNC, perm)
+	var file *os.File
+	var err error
+	if target != nil && expected == nil {
+		file, err = f.openScopedCreate(name, *target, flag&^os.O_TRUNC, perm)
+	} else {
+		file, err = f.openPath(name, flag&^os.O_TRUNC, perm)
+	}
 	if err != nil {
 		return nil, err
 	}
 	info, err := file.Stat()
+	if err == nil {
+		err = f.verifyScoped(name, expected, info, write)
+	}
 	if err == nil && !info.Mode().IsRegular() {
 		err = fmt.Errorf("%s is not a regular file", name)
 	}
@@ -147,18 +281,37 @@ func (f *FS) ReadDir(name string) ([]os.DirEntry, error) {
 	if err := f.checkPath(name); err != nil {
 		return nil, err
 	}
-	resolved, err := f.Resolve(name)
-	if err != nil {
-		return nil, err
+	var expected fs.FileInfo
+	if f.hasScopeRules() {
+		var err error
+		expected, err = f.checkScoped(name, false)
+		if err != nil {
+			return nil, err
+		}
 	}
-	file, err := open(resolved, os.O_RDONLY, 0)
+	file, err := f.openPath(name, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	if f.hasScopeRules() {
+		info, err := file.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if err := f.verifyScoped(name, expected, info, false); err != nil {
+			return nil, err
+		}
+	}
 	entries, err := file.ReadDir(-1)
 	if err != nil {
 		return nil, err
+	}
+	if f.hasScopeRules() {
+		entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+			_, err := f.checkScoped(name+string(os.PathSeparator)+entry.Name(), false)
+			return errors.Is(err, fs.ErrNotExist)
+		})
 	}
 	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	return entries, nil
@@ -216,8 +369,12 @@ func (f *FS) WriteText(ctx context.Context, name, content string) (int, error) {
 	if err := f.checkPath(name); err != nil {
 		return 0, err
 	}
-	f.writeMu.Lock()
-	defer f.writeMu.Unlock()
+	owner := f
+	if f.owner != nil {
+		owner = f.owner
+	}
+	owner.writeMu.Lock()
+	defer owner.writeMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -258,8 +415,12 @@ func (f *FS) UpdateText(ctx context.Context, name string, maxBytes int64, transf
 	if err := f.checkPath(name); err != nil {
 		return 0, err
 	}
-	f.writeMu.Lock()
-	defer f.writeMu.Unlock()
+	owner := f
+	if f.owner != nil {
+		owner = f.owner
+	}
+	owner.writeMu.Lock()
+	defer owner.writeMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}

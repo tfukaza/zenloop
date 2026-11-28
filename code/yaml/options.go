@@ -2,6 +2,7 @@ package yaml
 
 import (
 	"fmt"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"strings"
 
 	"github.com/tfukaza/zenloop/code"
@@ -20,12 +21,12 @@ func resolveModelOptions(config *code.Config, host *model.ClientSet) error {
 		definitions = code.DefaultClientDefinitions()
 	}
 	base := config.Defaults.Model.Client
-	resolve := func(update *code.AgentConfigUpdate) error {
+	resolve := func(update *agentrecipe.AgentConfigUpdate) error {
 		provider := base
 		if update.Model.Client != nil {
 			provider = update.Model.Client
 		}
-		decode := func(model *code.ModelOverrides, inherit *string) error {
+		decode := func(model *agentrecipe.ModelOverrides, inherit *string) error {
 			if model.Options == nil {
 				return nil
 			}

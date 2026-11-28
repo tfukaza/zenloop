@@ -459,7 +459,7 @@ func run() error {
 	}
 	s := &state{namespace: *namespace, sharedContext: sharedContext, variant: *variant, workflow: *workflow, matches: *matches, complex: *complex, simpleArguments: *simpleArguments, active: map[string]bool{}, executed: map[string]string{}, log: log}
 	s.build()
-	cfg := anthropic.ClientConfig{BaseURL: *endpoint, HTTPClient: &http.Client{Transport: captureTransport{http.DefaultTransport, log}}}
+	cfg := anthropic.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: *endpoint, HTTPClient: &http.Client{Transport: captureTransport{http.DefaultTransport, log}}}
 	if *endpoint != "" {
 		cfg.Connection = provider.ConnectionConfig{Gateway: &provider.GatewayConfig{URL: *endpoint, Credential: credential.Config{Source: credential.None}}}
 		cfg.BaseURL = ""

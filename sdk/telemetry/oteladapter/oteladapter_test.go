@@ -94,7 +94,7 @@ func newWireProvider(t *testing.T, sampler string, extra ...tracing.Processor) (
 	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "600000")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	processor, err := oteladapter.NewProcessor(ctx, oteladapter.Config{ServiceName: "wire-test"})
+	processor, err := oteladapter.NewEnvironmentProcessor(ctx, oteladapter.Config{ServiceName: "wire-test"})
 	if err != nil {
 		t.Fatal(err)
 	}

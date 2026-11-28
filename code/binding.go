@@ -18,18 +18,19 @@ import (
 // graphBinder constructs selected file recipes once, preserving shared edges and cycles.
 // Only bindRoot receives the host's root model override.
 type graphBinder struct {
-	config   Bindings
-	agents   map[string]fileAgent
-	skills   map[string]skill.Definition
-	selected map[string]*sdk.Agent
+	modelRunDocument Config
+	config           Bindings
+	agents           map[string]fileAgent
+	skills           map[string]skill.Definition
+	selected         map[string]*sdk.Agent
 }
 
-func newGraphBinder(cfg Bindings, agents map[string]fileAgent, skills map[string]skill.Definition) *graphBinder {
-	return &graphBinder{config: cfg, agents: agents, skills: skills, selected: make(map[string]*sdk.Agent)}
+func newGraphBinder(cfg Bindings, document Config, agents map[string]fileAgent, skills map[string]skill.Definition) *graphBinder {
+	return &graphBinder{config: cfg, modelRunDocument: document, agents: agents, skills: skills, selected: make(map[string]*sdk.Agent)}
 }
 
 func (b *graphBinder) bindRoot(ctx context.Context, settings AgentConfig) (*sdk.Agent, error) {
-	root, err := b.bindDefinition(ctx, fileAgent{path: "root", settings: settings}, b.config.Model)
+	root, err := b.bindDefinition(ctx, fileAgent{path: "root", root: true, settings: settings}, b.config.Model)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +102,14 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	sourcePath := b.modelRunDocument.AgentSources[settings.Name]
+	if entry.root {
+		sourcePath = b.modelRunDocument.RootSource
+	}
 	definition := &sdk.Agent{
+		SourcePath:   sourcePath,
+		SourceTarget: b.modelRunDocument.SourceTargets[sourcePath],
+		HostInputs:   slices.Clone(b.modelRunDocument.HostInputs),
 		Clients:      b.config.Clients,
 		Docs:         b.config.Docs,
 		OutputSchema: settings.OutputSchema,
@@ -150,7 +158,7 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 	}
 	_, imageExplicit := settings.Capabilities.Tools["view_image"]
 	for _, name := range toolNames {
-		if name == "execute_code" && b.config.Sandbox == nil && !slices.Contains(settings.Tools, name) && !slices.Contains(settings.DeferredTools, name) {
+		if name == "execute_code" && b.config.Sandbox == nil && !slices.ContainsFunc(b.config.Tools, func(t tool.Tool) bool { return t.Definition().Name == name }) && !slices.Contains(settings.Tools, name) && !slices.Contains(settings.DeferredTools, name) {
 			continue
 		}
 		if _, set := definition.Capabilities.Tools[name]; !set {
@@ -161,7 +169,7 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 			return nil, fmt.Errorf("%s: tool %q: %w", entry.path, name, err)
 		}
 		if name == "view_image" && !settings.toolsExplicit && !imageExplicit {
-			selected = defaultViewImage{}
+			selected = defaultViewImage{selected}
 		}
 		if policy, ok := settings.Execution[name]; ok {
 			selected, err = tool.WithExecution(selected, tool.ExecutionOptions{Mode: executionModes[policy.Mode], Lifetime: ParseLifetime(policy.Lifetime), Timeout: policy.Timeout})
@@ -175,15 +183,28 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 			definition.Tools = append(definition.Tools, selected)
 		}
 	}
-	if definition.Capabilities.Skills == nil {
-		definition.Capabilities.Skills = make(map[string]bool)
+	if err := b.bindModelRunTools(definition, entry); err != nil {
+		return nil, err
 	}
-	for _, name := range slices.Sorted(maps.Keys(b.skills)) {
-		if _, set := definition.Capabilities.Skills[name]; !set {
-			definition.Capabilities.Skills[name] = capabilityAllowed(name, settings.Policy.Skills, b.config.sessionPolicy.Skills)
+	skillNames := slices.Sorted(maps.Keys(b.skills))
+	selections, err := selectSkills(settings.Skills, settings.Capabilities.Skills)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", entry.path, err)
+	}
+	for name := range selections {
+		if _, known := b.skills[name]; !known {
+			return nil, fmt.Errorf("%s: unknown skill %q", entry.path, name)
 		}
+	}
+	for _, name := range skillNames {
+		allowed := capabilityAllowed(name, settings.Policy.Skills, b.config.sessionPolicy.Skills)
+		if !allowed && settings.Capabilities.Skills[name] {
+			return nil, fmt.Errorf("%s: skill %q is forbidden", entry.path, name)
+		}
+		selections[name] = selections[name] && allowed
 		definition.Skills = append(definition.Skills, b.skills[name])
 	}
+	definition.Capabilities.Skills = selections
 	if definition.Capabilities.Subagents == nil {
 		definition.Capabilities.Subagents = make(map[string]bool)
 	}

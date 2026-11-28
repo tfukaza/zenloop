@@ -37,7 +37,7 @@ func rgSearchFixture(ctx context.Context, executable, dir, mode string, files *w
 		out.Counts = []SearchCount{}
 	}
 	var cpu time.Duration
-	err := walkHostSearch(ctx, dir, func(name, relative string) error {
+	err := walkHostSearchAfter(ctx, files, dir, nil, false, func(name, relative string) error {
 		file, err := files.OpenRead(name)
 		if err != nil {
 			return err

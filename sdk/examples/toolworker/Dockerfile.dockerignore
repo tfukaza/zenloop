@@ -1,0 +1,9 @@
+**
+!go.work
+!code/
+!go.mod
+!go.sum
+!sdk/
+!sdk/**
+sdk/examples/toolworker/.local/
+sdk/examples/toolworker/.local/**

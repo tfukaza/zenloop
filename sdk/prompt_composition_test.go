@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -197,7 +197,7 @@ func TestPromptWorkingDirectoryResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, configured, want string }{
-		{"omitted", "", cwd},
+		{"omitted", "", ""},
 		{"relative", relative, dir},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

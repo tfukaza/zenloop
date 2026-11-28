@@ -10,8 +10,11 @@ import (
 
 func updateErrorNotice(err error) string {
 	var b strings.Builder
-	b.WriteString("<configuration-update-error>\nThe queued update was rejected; the previous configuration remains active.\n")
-	writePromptText(&b, err.Error())
+	b.WriteString("<configuration-update-error>\nThe queued update was rejected; the previous configuration remains active.")
+	if err != nil {
+		b.WriteByte('\n')
+		writePromptText(&b, err.Error())
+	}
 	b.WriteString("\n</configuration-update-error>")
 	return b.String()
 }
@@ -21,7 +24,7 @@ func catalogNotice(before, after *preparedDefinition, patch AgentUpdate) string 
 	var b strings.Builder
 	b.WriteString("Agent configuration updated.\n<catalog-update>\n")
 	changed := false
-	if patch.Skills != nil {
+	if patch.changesSkills() {
 		old := make(map[string]skill.Definition, len(before.skills))
 		for _, s := range before.skills {
 			old[s.Name] = s

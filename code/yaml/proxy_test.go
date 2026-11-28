@@ -3,6 +3,7 @@ package yaml
 import (
 	"context"
 	"fmt"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +15,7 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/code"
-	"github.com/tfukaza/zenloop/internal/testfixture"
+	"github.com/tfukaza/zenloop/code/internal/testfixture"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -63,7 +64,7 @@ func TestGatewayConfiguration(t *testing.T) {
 			}
 		})
 	}
-	if _, err := parseAgentFile("---\nname: child\ndescription: helper\nproxy: {auth: {source: none}}\n---\nHelp."); err == nil {
+	if _, err := agentrecipe.LoadMarkdown(strings.NewReader("---\nname: child\ndescription: helper\nproxy: {auth: {source: none}}\n---\nHelp.")); err == nil {
 		t.Fatal("child proxy accepted")
 	}
 }

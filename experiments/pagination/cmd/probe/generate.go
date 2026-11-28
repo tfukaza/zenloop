@@ -1,3 +1,3 @@
 package main
 
-//go:generate go run github.com/tfukaza/zenloop/cmd/zenloop-toolgen .
+//go:generate go run github.com/tfukaza/zenloop/sdk/cmd/zenloop-toolgen .

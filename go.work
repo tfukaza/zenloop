@@ -1,0 +1,8 @@
+go 1.26.0
+
+use (
+	.
+	./sdk
+)
+
+replace github.com/tfukaza/zenloop/sdk v0.1.0 => ./sdk

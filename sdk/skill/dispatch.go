@@ -10,8 +10,11 @@ import (
 // Dispatcher is bound to an agent's permitted compiled skills at registration.
 type Dispatcher struct{ Catalog *Catalog }
 
+// RunSkillScriptName is the name of the compiled script dispatcher.
+const RunSkillScriptName = "run_skill_script"
+
 func (d Dispatcher) Definition() tool.Definition {
-	return tool.Definition{Name: "run_skill_script", Description: "Run a compiled skill script using its documented JSON arguments. Load the skill to inspect script schemas.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"skill": map[string]any{"type": "string"}, "script": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}}, "required": []any{"skill", "script", "arguments"}, "additionalProperties": false}, OutputSchema: map[string]any{"type": "object"}}
+	return tool.Definition{Name: RunSkillScriptName, Description: "Run an assigned compiled skill script using its documented JSON arguments.", Parameters: map[string]any{"type": "object", "properties": map[string]any{"skill": map[string]any{"type": "string"}, "script": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object"}}, "required": []any{"skill", "script", "arguments"}, "additionalProperties": false}, OutputSchema: map[string]any{"type": "object"}}
 }
 func (d Dispatcher) PrepareInvocation(raw json.RawMessage) (tool.PreparedCall, error) {
 	var in struct {

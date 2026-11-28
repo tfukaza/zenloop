@@ -49,7 +49,7 @@ Freeze fixture hashes, model settings, and order before starting.
 Use a local HTTP fixture and a fake clock to verify request construction,
 one refresh per treatment, no refresh after cancellation, and one real resume
 before paid inference. The existing
-[immediate-reuse probe](../../internal/integration/prompt_caching_live_test.go)
+[immediate-reuse probe](../../code/internal/integration/prompt_caching_live_test.go)
 is a reference for usage capture. If the zero-output request is incompatible
 with the normal tool configuration, report that limitation and qualify any
 alternate request shape separately before interpreting a timed miss.

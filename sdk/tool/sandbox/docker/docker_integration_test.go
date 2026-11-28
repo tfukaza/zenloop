@@ -49,7 +49,7 @@ func TestDockerIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	backend := testDocker(t, Config{Image: image})
+	backend := testDocker(t, Config{DiscoverEndpoint: true, Image: image})
 	e, err := sandbox.New(sandbox.Config{Backend: backend, Tools: []tool.Tool{builtin.ReadFile{}}})
 	if err != nil {
 		t.Fatal(err)

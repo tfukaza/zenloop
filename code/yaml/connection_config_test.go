@@ -2,12 +2,13 @@ package yaml
 
 import (
 	"context"
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/tfukaza/zenloop/internal/testfixture"
+	"github.com/tfukaza/zenloop/code/internal/testfixture"
 )
 
 func TestProjectCredentialDefinitions(t *testing.T) {
@@ -54,7 +55,7 @@ func TestProjectCredentialDefinitions(t *testing.T) {
 
 		})
 	}
-	if _, err := parseAgentFile("---\nname: child\ndescription: child\ncredentials: {openai: {source: auto}}\n---\nPrompt"); err == nil {
+	if _, err := agentrecipe.LoadMarkdown(strings.NewReader("---\nname: child\ndescription: child\ncredentials: {openai: {source: auto}}\n---\nPrompt")); err == nil {
 		t.Fatal("child credentials accepted")
 	}
 }

@@ -1094,3 +1094,59 @@ func TestHostOutgoingMetadataDoesNotCrossToolBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAuthenticatedWorkerScopesApplyToEachCaller(t *testing.T) {
+	pki := certificates(t)
+	dir := t.TempDir()
+	for _, name := range []string{"alpha", "beta"} {
+		if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := builtin.ReadFile{}
+	tools := []tool.Tool{read}
+	server, err := NewServer(ServerConfig{
+		TLS: pki.server, AllowedClients: []string{"spiffe://zenloop.test/app"},
+		Workspace: dir, Tools: tools, ScopedTools: []string{"read"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, stop := startServer(t, server, "127.0.0.1:0")
+	t.Cleanup(stop)
+	client, err := Dial(t.Context(), ClientConfig{Endpoint: addr, TLS: pki.client, Tools: tools, ScopedTools: []string{"read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close(context.Background()) })
+	registry, err := tool.NewRegistry(client.Tools())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := workspace.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = files.Close() })
+	readFile := func(view *workspace.FS, name string) (tool.Result, error) {
+		args, _ := json.Marshal(map[string]string{"path": name + ".md"})
+		return registry.Invoke(tool.Context{Context: t.Context(), Files: view}, model.NewToolCall(model.ToolCallInput{Name: "read", Arguments: args}))
+	}
+	for i, name := range []string{"alpha", "beta"} {
+		other := []string{"beta", "alpha"}[i]
+		view := files.Scoped(workspace.Scope{Revision: uint64(i + 1), Rules: []workspace.Rule{{Path: name + ".md", Read: true}, {Path: other + ".md"}}})
+		if result, err := readFile(view, name); err != nil || !strings.Contains(string(result.Data), name) {
+			t.Fatalf("assigned %s: %s, %v", name, result.Data, err)
+		}
+		if _, err := readFile(view, other); err == nil {
+			t.Fatalf("unassigned %s was readable", other)
+		}
+	}
+	if _, err := readFile(files, "alpha"); err == nil {
+		t.Fatal("unscoped client read succeeded")
+	}
+	_, err = client.rpc.Execute(t.Context(), &wire.ExecuteRequest{SessionId: client.session, ExecutionId: "missing-scope", Tool: "read", Arguments: []byte(`{"path":"alpha.md"}`)})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("worker missing-scope result: %v", err)
+	}
+}

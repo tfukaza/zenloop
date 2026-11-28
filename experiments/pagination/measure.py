@@ -170,7 +170,8 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     root = fixtures(args.output / 'fixtures').resolve()
     worker = args.worker.resolve()
-    source_files = sorted(p for base in ['sdk','internal','experiments/pagination'] for p in Path(base).rglob('*') if p.suffix in ['.go','.py']) + [Path('go.mod'),Path('go.sum')]
+    source_files = sorted(p for base in ['sdk','internal','experiments/pagination'] for p in Path(base).rglob('*') if p.suffix in ['.go','.py'])
+    source_files += [Path(name) for name in ['go.mod', 'go.sum', 'sdk/go.mod', 'sdk/go.sum']]
     source_hash = hashlib.sha256()
     for source in source_files:
         source_hash.update(str(source).encode()+b'\0'+source.read_bytes())

@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/tfukaza/zenloop/code"
-	"github.com/tfukaza/zenloop/internal/testfixture"
+	"github.com/tfukaza/zenloop/code/internal/testfixture"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 

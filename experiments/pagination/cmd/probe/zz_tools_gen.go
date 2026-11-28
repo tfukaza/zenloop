@@ -15,25 +15,21 @@ func (t exampleTool1) Definition() tool.Definition {
 	return d
 }
 func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	data, err := t.executeObject(ctx, raw)
-	return tool.Result{Data: data}, err
-}
-func (t exampleTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var input struct {
 		Cursor string "json:\"cursor\""
 	}
 	if err := tool.DecodeArguments(raw, &input); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	output, err := t.Run(ctx, input)
 	data, encodeErr := json.Marshal(output)
 	if encodeErr != nil {
-		return nil, fmt.Errorf("cannot encode tool result")
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
 	}
 	if string(data) == "null" && err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
-	return data, err
+	return tool.Result{Data: data}, err
 }
 
 var _ tool.Tool = (*mainTool1)(nil)
@@ -44,11 +40,7 @@ func (t mainTool1) Definition() tool.Definition {
 	return d
 }
 func (t mainTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	data, err := t.executeObject(ctx, raw)
-	return tool.Result{Data: data}, err
-}
-func (t mainTool1) executeObject(ctx tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	input := raw
 	output, err := t.Run(ctx, input)
-	return output, err
+	return tool.Result{Data: output}, err
 }

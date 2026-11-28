@@ -15,12 +15,17 @@ import (
 // and payload. Login, caching, and refresh remain application-owned.
 type AuthenticateFunc func(context.Context, *http.Request) error
 
-// ConnectionConfig selects environment credentials by default, or explicit authentication.
+// ConnectionConfig selects credentials or explicit authentication.
 // Constructors snapshot configuration; callback captures remain shared.
 type ConnectionConfig struct {
 	Credential   credential.Config
 	Authenticate AuthenticateFunc
 	Gateway      *GatewayConfig
+}
+
+// EnvironmentConnection selects the provider's standard credential variables.
+func EnvironmentConnection() ConnectionConfig {
+	return ConnectionConfig{Credential: credential.Config{Source: credential.Environment}}
 }
 
 // GatewayConfig routes native provider requests to one explicitly authenticated API root.

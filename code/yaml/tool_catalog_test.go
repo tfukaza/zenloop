@@ -1,6 +1,7 @@
 package yaml_test
 
 import (
+	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestToolCatalogNamesAndConstruction(t *testing.T) {
-	want := []string{"bash", "cancel_background", "edit", "execute_code", "glob", "list_background", "read", "search", "view_image", "wait_agent", "wait_tool", "write"}
+	want := []string{"bash", "cancel_background", "edit", "execute_code", "fork_agent", "glob", "list_background", "read", "search", "view_image", "wait_agent", "wait_tool", "write"}
 	names := code.ToolNames()
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("tool names=%v", names)
@@ -29,7 +30,7 @@ func TestToolCatalogNamesAndConstruction(t *testing.T) {
 	}
 	loaded, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{
 		WorkingDir: t.TempDir(), Model: harnessModel(nil), Sandbox: executor,
-		RootOverrides: code.AgentConfigUpdate{Tools: &want},
+		RootOverrides: agentrecipe.AgentConfigUpdate{Tools: &want},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,9 +51,9 @@ func TestToolCatalogEnforcesForegroundControls(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{
 				WorkingDir: t.TempDir(), Model: harnessModel(nil),
-				RootOverrides: code.AgentConfigUpdate{
+				RootOverrides: agentrecipe.AgentConfigUpdate{
 					Tools:     new([]string{name}),
-					Execution: map[string]code.ExecutionOverrides{name: {Mode: new("model-choice")}},
+					Execution: map[string]agentrecipe.ExecutionOverrides{name: {Mode: new("model-choice")}},
 				},
 			})
 			if err == nil || !strings.Contains(err.Error(), "must run in the foreground") {

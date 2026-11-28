@@ -29,13 +29,12 @@ func (v UserMessage) freeze() (UserMessage, int, error) {
 
 // StartInput starts an assignment with independently owned multipart input.
 func (a *Session) StartInput(v UserMessage) error {
-	v, _, err := v.freeze()
-	if err != nil {
-		return err
-	}
-	_, err = a.startInput(v)
+	_, err := a.startInput(v)
 	return err
 }
+
+// StartInputTask starts a multipart assignment and returns its exact handle.
+func (a *Session) StartInputTask(v UserMessage) (*Task, error) { return a.startInput(v) }
 
 func sameImageMessages(a, b model.Request) bool {
 	if a.Messages().Len() != b.Messages().Len() {

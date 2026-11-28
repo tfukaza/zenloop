@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/internal/tooltest"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 func TestNamedCapabilitiesRetainDisabledCatalog(t *testing.T) {
@@ -120,7 +120,7 @@ func TestGeneratedCapabilityToolsRespectPolicy(t *testing.T) {
 		}
 		return completion("done"), nil
 	})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Policy: sdk.CapabilityPolicy{Tools: sdk.NameRules{Deny: []string{"load_skill", "spawn_agent"}}}, Skills: []skill.Definition{{Name: "example", Description: "Example", Path: "example/SKILL.md"}}, Subagents: []*sdk.Agent{{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: m}}}})
+	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Policy: sdk.CapabilityPolicy{Tools: sdk.NameRules{Deny: []string{"load_skill", "spawn_agent"}}}, Skills: []skill.Definition{{Name: "example", Description: "Example", Instructions: "Read the instructions."}}, Subagents: []*sdk.Agent{{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: m}}}})
 	task, err := sdk.StartTaskForTest(s, "inspect")
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestSessionPolicyAppliesToChildModelRequest(t *testing.T) {
 
 func TestNamedSkillAndSubagentSelections(t *testing.T) {
 	m := modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{{Name: "example", Description: "Example", Path: "example/SKILL.md"}}, Subagents: []*sdk.Agent{{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: m}}}})
+	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{{Name: "example", Description: "Example", Instructions: "Read the instructions."}}, Subagents: []*sdk.Agent{{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: m}}}})
 	for _, enabled := range []bool{false, true} {
 		patch := sdk.CapabilityUpdate{Skills: map[string]bool{"example": enabled}, Subagents: map[string]bool{"child": enabled}}
 		op, err := s.Update(t.Context(), sdk.AgentUpdate{Capabilities: patch})
@@ -214,7 +214,7 @@ func TestEmptyAllowlistAndUnknownDisable(t *testing.T) {
 
 func TestDisabledDefinitionCanBeReused(t *testing.T) {
 	m := modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("echo")}}, Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"echo": false}}, Skills: []skill.Definition{{Name: "example", Description: "Example", Path: "example/SKILL.md"}}, Subagents: []*sdk.Agent{{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: m}}}})
+	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("echo")}}, Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"echo": false}}, Skills: []skill.Definition{{Name: "example", Description: "Example", Instructions: "Read the instructions."}}, Subagents: []*sdk.Agent{{Name: "child", Description: "Child", Parameters: agentctx.AgentParameters{Model: m}}}})
 	next := mustSession(t, *s.Definition())
 	if next.Capabilities().Tools["echo"] {
 		t.Fatal("reused recipe reenabled tool")

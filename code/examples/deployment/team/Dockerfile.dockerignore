@@ -1,0 +1,15 @@
+**
+!go.mod
+!go.sum
+!go.work
+!sdk
+!sdk/**
+!code
+!code/**
+!internal
+!internal/brokerwire
+!internal/brokerwire/**
+!examples
+!code/examples/deployment
+!code/examples/deployment/team
+!code/examples/deployment/team/**

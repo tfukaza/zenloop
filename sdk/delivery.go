@@ -15,6 +15,10 @@ import (
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
+func (a *Session) inboxCanWakeLocked() bool {
+	return !a.session.delivery.DisableIdleWakeup && !a.awaitAssignment && a.inbox != nil && a.inboxVersion != a.inboxChecked
+}
+
 func (s *sessionRuntime) watchInbox(a *Session) {
 	s.workers.Add(1)
 	a.workers.Add(1)

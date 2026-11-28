@@ -22,7 +22,7 @@ func TestConnectionValidation(t *testing.T) {
 		{"remote no auth", "https://gateway.example", credential.Config{Source: credential.None}, false},
 		{"DNS localhost is not literal", "http://localhost:8080", env, false},
 		{"missing auth", "https://gateway.example", credential.Config{}, false},
-		{"keychain", "https://gateway.example", credential.Config{Source: credential.Keychain}, true},
+		{"keychain", "https://gateway.example", credential.Config{Source: credential.Keychain, Store: "test-service"}, true},
 		{"keychain variable", "https://gateway.example", credential.Config{Source: credential.Keychain, Variable: "X"}, false},
 		{"missing env name", "https://gateway.example", credential.Config{Source: credential.Environment}, false},
 		{"invalid env name", "https://gateway.example", credential.Config{Source: credential.Environment, Variable: "A=B"}, false},
@@ -44,7 +44,7 @@ func TestConnectionValidation(t *testing.T) {
 	for _, cfg := range []ConnectionConfig{
 		{Credential: credential.Config{Source: credential.None}},
 		{Credential: credential.Config{Source: "command"}},
-		{Gateway: &GatewayConfig{URL: "https://gateway.example", Credential: env}, Credential: credential.Config{Source: credential.Keychain}},
+		{Gateway: &GatewayConfig{URL: "https://gateway.example", Credential: env}, Credential: credential.Config{Source: credential.Keychain, Store: "test-service"}},
 	} {
 		if cfg.Validate() == nil {
 			t.Fatal("invalid selection accepted")
@@ -74,7 +74,7 @@ func TestCustomAuthenticationConfiguration(t *testing.T) {
 	for _, c := range []ConnectionConfig{
 		{Authenticate: auth, Credential: credential.Config{Source: credential.Environment}},
 		{Authenticate: auth, Gateway: &GatewayConfig{URL: "https://gateway.example", Authenticate: auth}},
-		{Gateway: &GatewayConfig{URL: "https://gateway.example", Authenticate: auth, Credential: credential.Config{Source: credential.Keychain}}},
+		{Gateway: &GatewayConfig{URL: "https://gateway.example", Authenticate: auth, Credential: credential.Config{Source: credential.Keychain, Store: "test-service"}}},
 		{Credential: credential.FromFunc(nil)},
 	} {
 		if c.Validate() == nil {

@@ -21,10 +21,11 @@ const (
 type Status string
 
 const (
-	Running   Status = "running"
-	Completed Status = "completed"
-	Failed    Status = "failed"
-	Canceled  Status = "canceled"
+	Running     Status = "running"
+	Completed   Status = "completed"
+	Failed      Status = "failed"
+	Canceled    Status = "canceled"
+	Interrupted Status = "interrupted"
 )
 
 // Info is an independently owned background-work snapshot.
