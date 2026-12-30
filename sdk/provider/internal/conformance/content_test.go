@@ -1095,11 +1095,11 @@ func TestBoundModelLoadsAndReusesInputLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	models, err := model.NewClientSet(map[string]model.Client{"gemini": client})
+	models, err := model.NewClientSet(map[string]model.Client{"google": client})
 	if err != nil {
 		t.Fatal(err)
 	}
-	bound, err := models.SelectModel("gemini", google.ModelConfig{Model: "gemini-fixture", MaxOutputTokens: 1000})
+	bound, err := models.SelectModel("google", google.ModelConfig{Model: "gemini-fixture", MaxOutputTokens: 1000})
 	if err != nil || calls != 0 {
 		t.Fatalf("binding made %d requests and returned %v", calls, err)
 	}

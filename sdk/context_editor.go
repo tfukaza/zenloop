@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -90,7 +91,7 @@ func (e *ContextEditor) Get(id MessageID) (m ContextMessage, err error) {
 // AppendUser appends user-role text and returns its stable identity.
 func (e *ContextEditor) AppendUser(text string) (id MessageID, err error) {
 	err = e.apply(func() error {
-		entry := ContextMessage{ID: MessageID(newInternalID()), Message: model.NewMessage(model.MessageInput{Role: model.User, Text: text})}
+		entry := ContextMessage{ID: MessageID(identity.Opaque()), Message: model.NewMessage(model.MessageInput{Role: model.User, Text: text})}
 		err := e.commit(contextMutation{Kind: "append", Message: &entry}, func() { e.list.appendEntry(entry) })
 		if err == nil {
 			id = entry.ID
@@ -107,7 +108,7 @@ func (e *ContextEditor) InsertUserBefore(anchor MessageID, text string) (id Mess
 		if a == nil {
 			return editError("unknown message %q", anchor)
 		}
-		entry := ContextMessage{ID: MessageID(newInternalID()), Message: model.NewMessage(model.MessageInput{Role: model.User, Text: text})}
+		entry := ContextMessage{ID: MessageID(identity.Opaque()), Message: model.NewMessage(model.MessageInput{Role: model.User, Text: text})}
 		err := e.commit(contextMutation{Kind: "insert", Message: &entry, Before: anchor}, func() {
 			e.list.appendEntry(entry)
 			n := e.list.nodes[entry.ID]
@@ -207,7 +208,7 @@ func (e *ContextEditor) Replace(window ContextWindow) error {
 				}
 			}
 			if entry.ID == "" {
-				entry.ID = MessageID(newInternalID())
+				entry.ID = MessageID(identity.Opaque())
 			} else if e.list.nodes[entry.ID] == nil {
 				return editError("unknown replacement message %q", entry.ID)
 			}

@@ -40,9 +40,9 @@ Median peak RSS and client CPU seconds, excluding startup and final exit:
 |---|---:|---:|
 | Fake model, four agents | 29.70 → 23.98 | 0.05 → 0.04 |
 | OpenAI, four agents, remote | 30.91 → 28.98 | 0.66 → 0.48 |
-| Claude, four agents, remote | 31.28 → 28.75 | 0.66 → 0.49 |
-| Gemini, four agents, remote | 31.81 → 28.70 | 0.66 → 0.51 |
-| Mercury, four agents, remote | 31.20 → 28.59 | 0.61 → 0.47 |
+| Anthropic, four agents, remote | 31.28 → 28.75 | 0.66 → 0.49 |
+| Google, four agents, remote | 31.81 → 28.70 | 0.66 → 0.51 |
+| Inception, four agents, remote | 31.20 → 28.59 | 0.61 → 0.47 |
 | Fake model, 16 MiB tool history | 124.89 → 55.88 | 0.46 → 0.09 |
 | OpenAI, 16 MiB tool history | 280.86 → 196.81 | 7.65 → 7.33 |
 | Remote queue only, 16 KiB messages | 18.70 → 18.72 | 0.06 → 0.05 |

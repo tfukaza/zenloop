@@ -51,8 +51,8 @@ arbitrarily large conversation.
 focused map/list encoder. Requests without such values use the standard encoder;
 the first universal implementation regressed ordinary requests and was rejected.
 Cycles and deeply nested ordinary values retain standard-library handling.
-An additional Claude projection change exposes its native blocks to this same
-path. Representative native OpenAI and Claude history microbenchmarks reduce
+An additional Anthropic projection change exposes its native blocks to this same
+path. Representative native OpenAI and Anthropic history microbenchmarks reduce
 allocated bytes by approximately 31–34%; large plain-text requests retain the
 standard path. Full-process results remain the acceptance evidence.
 
@@ -77,7 +77,7 @@ the immediately preceding optimized build as the baseline:
 | Workload | Peak RSS before → after, MiB | Client CPU before → after, seconds | Allocations before → after, MiB |
 |---|---:|---:|---:|
 | OpenAI, four agents, remote | 29.45 → 26.80 | 0.47 → 0.44 | 425.10 → 326.58 |
-| Claude, four agents, remote | 28.47 → 26.86 | 0.46 → 0.47 | 421.01 → 385.90 |
+| Anthropic, four agents, remote | 28.47 → 26.86 | 0.46 → 0.47 | 421.01 → 385.90 |
 | OpenAI, 16 MiB tool history | 192.25 → 161.62 | 7.25 → 6.09 | 32,266.12 → 21,220.77 |
 | Fake model, 16 MiB tool history | 56.36 → 53.22 | 0.09 → 0.10 | 251.18 → 260.64 |
 | Transcript workload | 24.59 → 22.89 | 0.08 → 0.07 | 104.57 → 80.71 |
@@ -90,7 +90,7 @@ and 512 primary calls, and no HTTP or auxiliary summary calls.
 
 The fake growth workload allocated about 3.8% more despite lower peak RSS and
 the compaction improvements. Fake-core CPU increased by about 7 ms and fake-growth
-CPU by about 8 ms. Claude CPU was essentially flat. These results do not establish
+CPU by about 8 ms. Anthropic CPU was essentially flat. These results do not establish
 a universal CPU improvement. Queue-only median RSS was 19.16 → 18.84 MiB in the
 final run; the earlier intermediate run went in the opposite direction. All
 observations remain available.
@@ -117,7 +117,7 @@ macOS and remains null; logical file bytes and AOF size are not physical disk
 traffic. Separate profiling and race runs do not enter primary aggregates.
 
 The earlier [48-trial intermediate comparison](../../../bin/immutable-cutover/integrated/report.md)
-is retained, including the Claude allocation regression that motivated the final
+is retained, including the Anthropic allocation regression that motivated the final
 encoder projection change. Rejected HTTP buffer/decoder and encoding experiments
 remain under `bin/httpbody-optimization`, `bin/empty-consume-optimization`, and
 `bin/provider-direct-json`. Source, raw trials, outliers, failures, and validation
@@ -125,7 +125,7 @@ logs are retained rather than overwritten.
 
 Root and real-Valkey Garden race suites and vet passed, as did build-combination
 and provider/sandbox isolation checks. Provider race/vet checks passed again after
-the final Claude projection change. Python evaluation checks passed 35 tests,
+the final Anthropic projection change. Python evaluation checks passed 35 tests,
 with two Linux-only cases skipped on macOS; all five Search controller tests passed.
 Separate reviews covered test designs, implementations, and the final raw
 measurement calculations. Earlier gate failures and their corrected regressions

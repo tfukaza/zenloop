@@ -50,9 +50,9 @@ func (a *Session) agentStatusLocked() (AgentStatus, string) {
 	if a.active != nil {
 		taskID = a.active.id
 	}
-	if a.deleting {
+	if a.teardown.Deleting() {
 		select {
-		case <-a.deleted:
+		case <-a.teardown.Deleted():
 			return AgentDeleted, taskID
 		default:
 			return AgentDeleting, taskID

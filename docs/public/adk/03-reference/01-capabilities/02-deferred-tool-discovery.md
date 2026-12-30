@@ -21,13 +21,13 @@ In Go, assign a slice of `sdk.DeferredTool` values to `Agent.DeferredTools`. Eac
 
 ## Provider retrieval
 
-OpenAI Responses, Anthropic Messages, and Gemini Interactions can search declared deferred tools on selected direct models. The API can retrieve a schema and ask ZenLoop to execute the tool in the same response. ZenLoop retains the provider's search records at their original positions so later stateless requests can replay them. Managed gateways and unsupported model selections use the portable path.
+OpenAI Responses, Anthropic Messages, and Google Interactions can search declared deferred tools on selected direct models. The API can retrieve a schema and ask ZenLoop to execute the tool in the same response. ZenLoop retains the provider's search records at their original positions so later stateless requests can replay them. Managed gateways and unsupported model selections use the portable path.
 
-The default selects provider search on supported direct OpenAI, Anthropic, and Gemini models. Other bindings use ZenLoop search. Set `model.discovery: provider` (Go `model.ToolDiscoveryProvider`) to require hosted search, or `model.discovery: zenloop` (Go `model.ToolDiscoveryZenLoop`) to require ZenLoop search. An explicit unsupported provider selection fails at binding.
+The default selects provider search on supported direct OpenAI, Anthropic, and Google models. Other bindings use ZenLoop search. Set `model.discovery: provider` (Go `model.ToolDiscoveryProvider`) to require hosted search, or `model.discovery: zenloop` (Go `model.ToolDiscoveryZenLoop`) to require ZenLoop search. An explicit unsupported provider selection fails at binding.
 
-With ZenLoop discovery, `model.options.native_tool_loading: true` enables supported OpenAI or Anthropic inline updates or Gemini client retrieval.
+With ZenLoop discovery, `model.options.native_tool_loading: true` enables supported OpenAI or Anthropic inline updates or Google client retrieval.
 
-Gemini's native client search returns a bounded set of schemas. Narrow a broad
+Google's native client search returns a bounded set of schemas. Narrow a broad
 search or use the exact canonical name to find a later match. Metadata paging is
 available through portable `search_tools`.
 
@@ -37,9 +37,9 @@ When hosted search is active, the provider controls startup visibility and both 
 | --- | --- |
 | OpenAI Responses | Standalone functions expose names and descriptions. Namespaces and MCP servers expose a group summary. [OpenAI tool search](https://developers.openai.com/api/docs/guides/tools-tool-search#use-namespaces-where-possible) |
 | Anthropic Messages | Individual deferred definitions enter the model context when retrieved. [Anthropic tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool) |
-| Gemini Interactions | Deferred functions expose names and short descriptions. [Gemini tool retrieval](https://aistudio.google.com/docs/tool-retrieval#server-side) |
+| Google Interactions | Deferred functions expose names and short descriptions. [Gemini tool retrieval](https://aistudio.google.com/docs/tool-retrieval#server-side) |
 
-With Gemini client search and OpenAI inline loading without hosted search, ZenLoop manages discovery and applies the configured modes.
+With Google client search and OpenAI inline loading without hosted search, ZenLoop manages discovery and applies the configured modes.
 
 ## Namespaces
 
@@ -74,7 +74,7 @@ definitions. Replacing a schema under the same name can trigger a cache miss
 even when earlier items stay in place. Anthropic translates changes into
 native tool addition and removal blocks.
 
-Gemini carries relevant discovered schemas through compaction. A change to an
+Google carries relevant discovered schemas through compaction. A change to an
 already exposed schema can restart the native prefix at a completed exchange
 boundary. ZenLoop preserves the signed records in retained history and
 declares the current callable schema in the new request. That restart can
@@ -110,7 +110,7 @@ Native calls can use the tools only after the current tool batch completes.
 Batch related loads together to avoid unnecessary tool-list changes.
 
 Portable search and load results contain metadata only. Loading exposes the schema
-for a later native call and does not execute the tool. In Gemini client mode, the
+for a later native call and does not execute the tool. In Google client mode, the
 native search result itself carries the schemas.
 
 Loaded names belong to the invoking agent and persist across follow-up tasks.

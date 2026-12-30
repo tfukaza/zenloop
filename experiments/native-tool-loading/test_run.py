@@ -60,7 +60,7 @@ class BenchmarkTest(unittest.TestCase):
                 return {'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': receipt[0]}]}
             blocks = [{'type': 'tool_use', 'name': tool, 'id': 'call-' + phase, 'input': {'ticket': ticket}}]
             if phase == 'first':
-                blocks[:0] = [{'type': 'server_tool_use', 'name': bench.CLAUDE_SEARCH['name'], 'id': 'server-first',
+                blocks[:0] = [{'type': 'server_tool_use', 'name': bench.ANTHROPIC_SEARCH['name'], 'id': 'server-first',
                                'input': {'query': purpose}},
                               {'type': 'tool_search_tool_result', 'tool_use_id': 'server-first', 'content': {
                                   'type': 'tool_search_tool_search_result', 'tool_references': [

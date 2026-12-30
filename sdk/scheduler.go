@@ -258,7 +258,7 @@ func (a *Session) WaitIdle(ctx context.Context) error {
 			child.mu.Lock()
 			// An idle wait keeps waiting for work that only lacks a free subagent slot.
 			const assumeCapacity = true
-			ending := child.endingLocked()
+			ending := child.teardown.Ending()
 			waiting := child.reservedLocked() || child.schedulableLocked(assumeCapacity)
 			// A failed wake matters only while it keeps live work from being served.
 			if waiting && !ending && child.sleeping && child.waking == nil && !child.scheduling && child.residencyErr != nil {

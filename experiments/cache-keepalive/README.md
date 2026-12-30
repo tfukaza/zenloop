@@ -1,4 +1,4 @@
-# Claude prompt-cache refresh during tool waits
+# Anthropic prompt-cache refresh during tool waits
 
 Plan and public-source review, 2026-11-20. See [live pilot results](results.md).
 

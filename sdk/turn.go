@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 )
@@ -173,10 +174,15 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 		if !invoked {
 			return result, err
 		}
-		var state *retainedToolState
+		var state *toolreplay.State
 		var nativeExposed map[string]bool
 		if caps := model.ToolLoadingCapabilitiesOf(cfg.Model); model.HostedDeferredSearch(cfg.Model) || caps.InlineUpdates || caps.ClientSearch {
-			state, nativeExposed = exposedSearchTools(cfg.Model, tools, a.ContextWindow(), prepared, response)
+			identity := model.IdentityOf(cfg.Model)
+			var timeline toolreplay.Timeline
+			for i, entry := range a.ContextWindow().All() {
+				timeline.Add(entry.toolState, identity, i)
+			}
+			state, nativeExposed = timeline.AfterResponse(identity, tools, prepared, response.LoadedTools)
 		}
 		responseMessage := ContextMessage{Message: response.Message, toolState: state}
 		if a.session.tracing != nil {
@@ -357,7 +363,7 @@ func (a *Session) manageContext(ctx context.Context, task *Task, call int, d *pr
 	var currentToolExposure func(ToolExposure) bool
 	caps := model.ToolLoadingCapabilitiesOf(d.parameters.Model)
 	if caps.ClientSearch || caps.RetainToolExposures {
-		current := definitionsByName(model.NewList(tools))
+		current := toolreplay.DefinitionsByName(model.NewList(tools))
 		identity := model.IdentityOf(d.parameters.Model)
 		currentToolExposure = func(exposure ToolExposure) bool {
 			if !exposure.matches(identity) {
@@ -469,7 +475,7 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 			calls[i] = call
 		}
 		for i := range calls {
-			id, allocationErr := a.session.ids.Next(ctx, calls[i].Name())
+			id, allocationErr := a.session.ids.Tool.Next(ctx, calls[i].Name())
 			if allocationErr != nil {
 				return response, &identityAllocationError{err: fmt.Errorf("allocate tool identity: %w", allocationErr)}, invoked
 			}

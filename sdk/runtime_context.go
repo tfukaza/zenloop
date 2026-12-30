@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -25,7 +26,7 @@ type RuntimeContextRecord struct {
 }
 
 func runtimeEntry(kind, text string, record RuntimeContextRecord) ContextMessage {
-	return ContextMessage{ID: MessageID(newInternalID()), Kind: kind, Runtime: record,
+	return ContextMessage{ID: MessageID(identity.Opaque()), Kind: kind, Runtime: record,
 		Message: model.NewMessage(model.MessageInput{Role: model.Developer, Text: text})}
 }
 

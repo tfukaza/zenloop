@@ -1,5 +1,21 @@
 # ZenLoop SDK internals
 
+## Runtime package boundaries
+
+| Responsibility | Start here |
+| --- | --- |
+| Identity allocation | [SDK authority selection](internal/identity/identity.go) chooses the authority for session and tool IDs. [The session entry point](session.go) owns cancellation and shutdown tracking. [Word IDs](wordid/wordid.go) supplies the readable allocator. |
+| System prompt rendering | [Prompt rendering](internal/prompt/render.go) assembles resolved guidance and escapes runtime text. [Model request preparation](model_request.go) invokes callbacks and resolves tools. |
+| Agent teardown | [Teardown state](internal/lifecycle/teardown.go) coordinates the close and delete transitions and completion signals. [Session lifecycle](lifecycle.go) owns locking, child shutdown, and resource cleanup. |
+| Provider tool replay | [Tool replay](internal/toolreplay/replay.go) tracks the declarations, updates, and deferred exposures carried between model requests. [Request preparation](model_request.go) selects the conversation entries to replay. |
+| Agent filesystem views | [Workspace views](internal/workspaceview/view.go) combine path reservations and cache per-agent scopes. [Runtime path selection](managed_paths.go) chooses which definitions and skills each agent can read. |
+| Tool schemas | [Tool schema internals](internal/toolschema/) derive and compile schemas. [Tool authoring APIs](tool/) expose the typed contracts and registry that applications use. |
+
+The internal packages have focused tests beside their implementation. The
+session-level tests cover behavior across those boundaries.
+
+## Runtime context
+
 The SDK records changes to model-visible capabilities in the agent context.
 Start with [runtime catalog updates](runtime_catalog.go), the
 [runtime context record types](runtime_context.go), and the

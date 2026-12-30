@@ -28,8 +28,8 @@ bin/zlc --client openai --model "$ZENLOOP_MODEL" \
 
 The CLI prints the agent's answer when the task completes. [CLI command reference](03-reference/01-cli.md) · [Provider credentials](03-reference/02-project/03-provider-credentials.md)
 
-## Explore the other interfaces
+## Use Code from Go
 
-The optional browser workspace runs one `zlc serve` process per project. Sessions in the same project share files and keep independent conversation histories. [Browser workspace setup](../../../code/ui/README.md).
+Start a [supervised worker](03-reference/01-cli.md#serve-a-project) to create sessions and submit tasks with the [Go client](../../examples/worker-client/README.md).
 
 Go applications can use the same harness without launching the CLI. [Embed the coding harness in Go](03-reference/02-project/01-project-configuration.md)

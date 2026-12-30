@@ -4,6 +4,7 @@ import (
 	"iter"
 	"slices"
 
+	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -18,7 +19,7 @@ type ContextMessage struct {
 	// Ordinary user and assistant messages leave this field empty.
 	Kind          string               `json:",omitempty"`
 	Runtime       RuntimeContextRecord `json:",omitzero"`
-	toolState     *retainedToolState
+	toolState     *toolreplay.State
 	toolExposures []ToolExposure
 }
 
@@ -101,7 +102,7 @@ func (w ContextWindow) Equal(other ContextWindow) bool {
 	}
 	for i, m := range w.All() {
 		n := other.At(i)
-		if m.ID != n.ID || m.Kind != n.Kind || m.Runtime != n.Runtime || !m.Message.Equal(n.Message) || !slices.Equal(m.toolExposures, n.toolExposures) || !m.toolState.equal(n.toolState) {
+		if m.ID != n.ID || m.Kind != n.Kind || m.Runtime != n.Runtime || !m.Message.Equal(n.Message) || !slices.Equal(m.toolExposures, n.toolExposures) || !m.toolState.Equal(n.toolState) {
 			return false
 		}
 	}

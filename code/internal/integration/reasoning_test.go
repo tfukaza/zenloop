@@ -298,16 +298,16 @@ func TestInvalidProviderOptions(t *testing.T) {
 		{"extension thinking contradiction", func() (model.Model, error) {
 			return bindAnthropicModel(anthropic.ClientConfig{Connection: testConnection(t, "key")}, anthropic.ModelConfig{Model: "fake", Options: anthropic.Options{Thinking: &anthropic.ThinkingOptions{Type: "disabled"}, ExtraBody: map[string]json.RawMessage{"thinking": json.RawMessage(`{"display":"summarized"}`)}}})
 		}},
-		{"gemini reserved", func() (model.Model, error) {
+		{"google reserved", func() (model.Model, error) {
 			return bindGoogleModel(google.ClientConfig{Connection: testConnection(t, "key")}, google.ModelConfig{Model: "fake", Options: google.Options{ExtraBody: map[string]json.RawMessage{"generation_config": json.RawMessage(`{"max_output_tokens":1}`)}}})
 		}},
-		{"gemini null generation", func() (model.Model, error) {
+		{"google null generation", func() (model.Model, error) {
 			return bindGoogleModel(google.ClientConfig{Connection: testConnection(t, "key")}, google.ModelConfig{Model: "fake", Options: google.Options{ExtraBody: map[string]json.RawMessage{"generation_config": json.RawMessage(`null`)}}})
 		}},
-		{"gemini wrong API", func() (model.Model, error) {
+		{"google wrong API", func() (model.Model, error) {
 			return bindGoogleModel(google.ClientConfig{Connection: testConnection(t, "key")}, google.ModelConfig{Model: "fake", Options: google.Options{ExtraBody: map[string]json.RawMessage{"generation_config": json.RawMessage(`{"thinking_budget":1024}`)}}})
 		}},
-		{"gemini explicit cache", func() (model.Model, error) {
+		{"google explicit cache", func() (model.Model, error) {
 			return bindGoogleModel(google.ClientConfig{Connection: testConnection(t, "key")}, google.ModelConfig{Model: "fake", Options: google.Options{ExtraBody: map[string]json.RawMessage{"cached_content": json.RawMessage(`"cached"`)}}})
 		}},
 	} {

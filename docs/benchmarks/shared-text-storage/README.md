@@ -89,14 +89,14 @@ the existing provider benchmarks:
 | Anthropic, short | 0.0065 → 0.0089 | 0.0072 → 0.0136 |
 | Anthropic, history50 | 0.361 → 0.258 | 1.215 → 0.486 |
 | Anthropic, 4 MiB context | 1.872 → 0.076 | 4.479 → 0.014 |
-| Gemini, short | 0.0072 → 0.0095 | 0.0074 → 0.0135 |
-| Gemini, history50 | 0.060 → 0.198 | 0.116 → 0.395 |
-| Gemini, 4 MiB context | 1.864 → 0.078 | 4.278 → 0.013 |
-| Mercury, short | 0.040 → 0.043 | 0.013 → 0.017 |
-| Mercury, history50 | 0.078 → 0.112 | 0.081 → 0.147 |
-| Mercury, 4 MiB context | 2.805 → 0.525 | 6.498 → 0.051 |
+| Google, short | 0.0072 → 0.0095 | 0.0074 → 0.0135 |
+| Google, history50 | 0.060 → 0.198 | 0.116 → 0.395 |
+| Google, 4 MiB context | 1.864 → 0.078 | 4.278 → 0.013 |
+| Inception, short | 0.040 → 0.043 | 0.013 → 0.017 |
+| Inception, history50 | 0.078 → 0.112 | 0.081 → 0.147 |
+| Inception, 4 MiB context | 2.805 → 0.525 | 6.498 → 0.051 |
 
-Mercury's existing benchmark uses a local HTTP server; the others use fake
+Inception's existing benchmark uses a local HTTP server; the others use fake
 transports. Compare before/after within each row, not latency across providers.
 
 ## Reproduce and validate

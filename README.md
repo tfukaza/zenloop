@@ -9,7 +9,7 @@ The repository contains two Go modules joined by `go.work`: the SDK in
 `sdk/` and ZenLoop Code at the repository root.
 
 - **[SDK](sdk/)** provides the agent runtime, recipes, workflows, skills, tools, and messaging contracts. Try the [standalone workflow example](sdk/examples/workflow).
-- **[ZenLoop Code](code/)** provides project discovery, the [browser workspace](code/ui/README.md), and the coding CLI. Its [optional broker](docs/public/code/04-guides/03-message-broker/01-run-the-message-broker.md) connects multiple Code processes over a Unix socket or authenticated HTTPS.
+- **[ZenLoop Code](code/)** provides project discovery, a headless coding CLI, and a supervised worker API. Its [optional broker](docs/public/code/04-guides/03-message-broker/01-run-the-message-broker.md) connects multiple Code processes over a Unix socket or authenticated HTTPS.
 
 SDK hosts choose their resource sources and may supply any implementation of `messaging.Broker`. Code uses in-process messaging by default.
 

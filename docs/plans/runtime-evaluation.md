@@ -26,7 +26,7 @@ the projection design and the earlier short-run results.
 
 Run the [native tool retrieval matrix](../../experiments/native-tool-loading/README.md)
 against live providers for correctness, cost, and latency. The existing matrix
-has scripted coverage, and eligible direct Gemini models already default to
+has scripted coverage, and eligible direct Google models already default to
 server retrieval. Use the OpenAI replacement benchmark for the live observations
 already recorded.
 

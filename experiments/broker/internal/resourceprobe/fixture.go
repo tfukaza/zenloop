@@ -231,7 +231,7 @@ func (f *Fixture) generate(w http.ResponseWriter, r *http.Request) error {
 	}
 	if provider == "google" {
 		if r.Header.Get("X-Goog-Api-Key") != "test-key" {
-			return fmt.Errorf("missing synthetic Gemini key")
+			return fmt.Errorf("missing synthetic Google key")
 		}
 	} else if r.Header.Get("Authorization") != "Bearer test-key" {
 		return fmt.Errorf("missing synthetic authorization")

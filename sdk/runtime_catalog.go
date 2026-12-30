@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tfukaza/zenloop/sdk/internal/prompt"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
@@ -143,7 +144,7 @@ func definitionCatalog(d *preparedDefinition) (map[string]RuntimeCatalogFact, []
 	}
 	addServer := func(server string) {
 		if server != "" {
-			add(runtimeMCPKey(server), runtimeText("MCP server: ", server, ". Use its available tools and resource discovery."), "")
+			add(runtimeMCPKey(server), prompt.Text("MCP server: ", server, ". Use its available tools and resource discovery."), "")
 		}
 	}
 	for _, name := range d.tools.Names() {
@@ -168,7 +169,7 @@ func definitionCatalog(d *preparedDefinition) (map[string]RuntimeCatalogFact, []
 		}
 	}
 	for _, entry := range d.skills {
-		add(runtimeSkillKey(entry.Name), runtimeText("Skill: ", entry.Name, ". Discover with ", skill.LoadSkillName, " or skills:// where available."), runtimeFingerprint([]string{entry.Description, entry.Instructions, entry.Path}))
+		add(runtimeSkillKey(entry.Name), prompt.Text("Skill: ", entry.Name, ". Discover with ", skill.LoadSkillName, " or skills:// where available."), runtimeFingerprint([]string{entry.Description, entry.Instructions, entry.Path}))
 	}
 	if d.outputSchema != nil {
 		add(runtimeResultSubmissionKey, resultContract, runtimeFingerprint(d.outputSchema))
@@ -195,23 +196,23 @@ func (a *Session) definitionFacts(d *preparedDefinition, loaded map[string]bool)
 					}
 					line = line[:end]
 				}
-				text := runtimeText("Suggested tool: ", name, ".")
+				text := prompt.Text("Suggested tool: ", name, ".")
 				if line != "" {
-					text += runtimeText(" ", line)
+					text += prompt.Text(" ", line)
 				}
 				add(runtimeDeferredToolKey(name), text, "")
 			}
 		}
 	}
-	add(runtimeIdentityKey, runtimeText("This agent ID: ", a.id, ". Definition name: ", d.name, "."), "")
+	add(runtimeIdentityKey, prompt.Text("This agent ID: ", a.id, ". Definition name: ", d.name, "."), "")
 	for _, child := range d.subagents {
-		add(runtimeAgentDefinitionKey(child.name), runtimeText("Declared subagent: ", child.name, "."), child.catalogKey+"\x00"+child.description)
+		add(runtimeAgentDefinitionKey(child.name), prompt.Text("Declared subagent: ", child.name, "."), child.catalogKey+"\x00"+child.description)
 	}
 	callable := func(name string) bool {
 		return d.selected.Tools[name] && (!d.deferredNames[name] || !hosted && loaded[name])
 	}
 	if callable(skill.RunSkillScriptName) && callable(skill.LoadSkillName) {
-		add(runtimeSkillScriptsKey, runtimeText("Use ", skill.RunSkillScriptName, " for compiled scripts described by ", skill.LoadSkillName, "."), "")
+		add(runtimeSkillScriptsKey, prompt.Text("Use ", skill.RunSkillScriptName, " for compiled scripts described by ", skill.LoadSkillName, "."), "")
 	}
 	return facts
 }
@@ -268,7 +269,7 @@ func (a *Session) runtimeFacts(d *preparedDefinition) map[string]RuntimeCatalogF
 			continue
 		}
 		key := runtimeAgentInstanceKey(agent.ID)
-		facts[key] = RuntimeCatalogFact{Key: key, Text: runtimeText("Addressable agent ID: ", agent.ID, ". Name: ", agent.Name, ".")}
+		facts[key] = RuntimeCatalogFact{Key: key, Text: prompt.Text("Addressable agent ID: ", agent.ID, ". Name: ", agent.Name, ".")}
 	}
 	return facts
 }
@@ -281,7 +282,7 @@ func catalogEntry(fact RuntimeCatalogFact, revision uint64, removed, baseline bo
 	if removed {
 		disposition, text = "removed", ""
 	}
-	text = fmt.Sprintf("[Runtime context]\n<resource key=\"%s\" revision=\"%d\" state=\"%s\">%s</resource>", runtimeText(fact.Key), revision, disposition, text)
+	text = fmt.Sprintf("[Runtime context]\n<resource key=\"%s\" revision=\"%d\" state=\"%s\">%s</resource>", prompt.Text(fact.Key), revision, disposition, text)
 	return runtimeEntry(kind, text, RuntimeContextRecord{Key: fact.Key, Revision: revision, Removed: removed})
 }
 
@@ -416,7 +417,7 @@ func catalogFacts(facts map[string]RuntimeCatalogFact) []RuntimeCatalogFact {
 }
 
 func channelFact(id messaging.QueueID, name string) RuntimeCatalogFact {
-	return RuntimeCatalogFact{Key: runtimeChannelKey(id), Text: runtimeText("Channel ID: ", string(id), ". Name: ", name, ".")}
+	return RuntimeCatalogFact{Key: runtimeChannelKey(id), Text: prompt.Text("Channel ID: ", string(id), ". Name: ", name, ".")}
 }
 
 func (a *Session) observeChannel(id messaging.QueueID, name string, removed bool) {

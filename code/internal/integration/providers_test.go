@@ -576,7 +576,7 @@ func TestProviderHTTPRequestsAndErrors(t *testing.T) {
 							return nil, errors.New("missing authentication or JSON content type")
 						}
 						if a.name == "anthropic" && r.Header.Get("Anthropic-Version") != "2026-10-21" {
-							return nil, errors.New("Claude API version missing or changed")
+							return nil, errors.New("Anthropic API version missing or changed")
 						}
 						if _, err := io.ReadAll(r.Body); err != nil {
 							return nil, err

@@ -31,8 +31,8 @@ func TestSchedulableLocked(t *testing.T) {
 		a.history.appendEntry(ContextMessage{ID: "orphan", Message: model.NewMessage(model.MessageInput{Role: model.Tool})})
 	}
 	unrecordable := func(a *Session) { a.unrecordable = true }
-	closed := func(a *Session) { a.closed = true }
-	deleting := func(a *Session) { a.deleting = true }
+	closed := func(a *Session) { a.teardown.BeginClose() }
+	deleting := func(a *Session) { a.teardown.BeginDelete() }
 	for _, test := range []struct {
 		name     string
 		state    []func(*Session)
@@ -102,8 +102,8 @@ func TestInterruptionReason(t *testing.T) {
 	}{
 		{"open agent", t.Context(), func(*Session) {}, ErrAgentFailed},
 		{"backend ended before the close ran", ended, func(*Session) {}, ErrSessionClosed},
-		{"closed agent", t.Context(), func(a *Session) { a.closed = true }, ErrSessionClosed},
-		{"deleted agent", ended, func(a *Session) { a.deleting = true }, ErrAgentDeleted},
+		{"closed agent", t.Context(), func(a *Session) { a.teardown.BeginClose() }, ErrSessionClosed},
+		{"deleted agent", ended, func(a *Session) { a.teardown.BeginDelete() }, ErrAgentDeleted},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a := &Session{session: &sessionRuntime{ctx: test.session}, ctx: test.session}

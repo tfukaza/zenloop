@@ -10,6 +10,11 @@ aliases:
 
 model.Model is the provider-independent generation boundary. Create a provider client with NewClient, select its model with SelectModel, and pass the result to Agent.Parameters.Model. ClientConfig owns transport and authentication; ModelConfig owns generation settings. OpenAI, Anthropic, Google, Inception, and OpenRouter each expose typed options.
 
+Providers are named for their companies. Code uses the lowercase IDs
+`anthropic`, `google`, `inception`, `openai`, and `openrouter` in configuration
+and build tags. A named client chooses a provider, and a model selection
+specifies the client and the model ID, such as `claude-haiku-4-5`.
+
 ## Model APIs
 
 | API or setting | Behavior |
@@ -24,8 +29,8 @@ model.Model is the provider-independent generation boundary. Create a provider c
 For runnable examples, see [Configure a model](01-provider-models.md).
 
 ZenLoop owns conversation history and tool execution. OpenAI uses Responses with
-`store=false`; Gemini uses Interactions with `store=false`, full step replay and
-no `previous_interaction_id`; Claude uses Messages with full content replay. Mercury
+`store=false`; Google uses Interactions with `store=false`, full step replay and
+no `previous_interaction_id`; Anthropic uses Messages with full content replay. Inception
 uses Chat Completions with complete native assistant-message replay.
 Provider-specific options are configured in Go when constructing an adapter or
 through Code's typed model configuration. Effort and level fields live beside
@@ -41,7 +46,7 @@ provider did not report that limit. `UsableInputTokens` reserves the configured
 response size for shared windows and also applies any separate input ceiling.
 The published output ceiling does not change the configured generation cap.
 
-Anthropic, Gemini, Inception, and OpenRouter supply limits in their model APIs.
+Anthropic, Google, Inception, and OpenRouter supply limits in their model APIs.
 OpenRouter reports the advertised top provider, and routes can have different
 limits. OpenAI joins its available model IDs with checked-in official model-card
 limits. For example, GPT-6.1 Terra has a 1,050,000-token shared window, publishes a
@@ -59,9 +64,9 @@ on direct provider routes.
 These are two independent outputs:
 
 - Opaque reasoning state must survive tool calls and later turns. ZenLoop retains
-  OpenAI output items (including `encrypted_content`), Claude content blocks
-  (including thinking signatures and redacted thinking), and Gemini interaction
-  steps (including thought signatures) in immutable `Message.Replay()`. Mercury retains
+  OpenAI output items (including `encrypted_content`), Anthropic content blocks
+  (including thinking signatures and redacted thinking), and Google's Interactions
+  steps (including thought signatures) in immutable `Message.Replay()`. Inception retains
   complete assistant messages, including unknown fields; its documented API
   specifies no thought-signature field.
 - Readable summaries appear in `Message.Reasoning()` and `ModelEnd` events when the
@@ -82,7 +87,7 @@ segmented JSON body. Immutable prepared message text, canonical tool envelopes,
 and native replay share their retained storage with independent HTTP readers.
 The body has a known content length and can be replayed for allowed redirects.
 Retained native replay remains byte-exact. Outgoing blocks replay verbatim except
-when Claude's selected cache breakpoint receives a transport-only annotation;
+when Anthropic's selected cache breakpoint receives a transport-only annotation;
 that overlay preserves native fields, signatures, and JSON numeric values.
 Responses are read
 completely, closed, and decoded into an envelope once; narrow native blocks and
@@ -168,7 +173,7 @@ ZenLoop retains every turn regardless. The encrypted-reasoning include setting i
 kept for compatibility with older Responses implementations. Cache prewarming,
 server-managed conversations and server-side compaction are not agent-loop modes.
 
-Claude example (imports `sdk/provider/anthropic`):
+Anthropic example (imports `sdk/provider/anthropic`):
 
 ```go
 client, err := anthropic.NewClient(anthropic.ClientConfig{Connection: provider.EnvironmentConnection()})
@@ -188,7 +193,7 @@ m, err := client.SelectModel(anthropic.ModelConfig{
 })
 ```
 
-Claude also exposes manual thinking budgets, tool choice and parallel-use
+Anthropic also exposes manual thinking budgets, tool choice and parallel-use
 restrictions, strict tools, structured output, sampling, stop sequences, service
 tier and `Betas`. Supported thinking modes and sampling controls vary by model.
 Manual `enabled` thinking requires a budget of at least 1,024 tokens and only
@@ -204,7 +209,7 @@ when their text is empty. `Display: "updates"` automatically adds
 reject invalidated reasoning. ZenLoop never changes that choice to `drop_block`
 or retries after stripping signatures. Caller-supplied beta headers are retained.
 
-Gemini example (imports `sdk/provider/google`):
+Google example (imports `sdk/provider/google`):
 
 ```go
 client, err := google.NewClient(google.ClientConfig{Connection: provider.EnvironmentConnection()})
@@ -224,7 +229,7 @@ m, err := client.SelectModel(google.ModelConfig{
 })
 ```
 
-Gemini also exposes seed, stop sequences, text/JSON-schema output and service tier.
+Google also exposes seed, stop sequences, text/JSON-schema output and service tier.
 Interactions represents reasoning with dedicated `thought` steps, unlike
 `generateContent`, which attaches `thoughtSignature` to parts. Interactions can
 operate entirely with client-managed context; server-managed history is optional.
@@ -244,7 +249,7 @@ and request projection. The SDK owns the assigned tools and their history.
 The hooks validate the adapter's session protocol and turn those facts into
 an immutable request for counting and generation.
 
-Mercury example (imports `sdk/provider/inception`):
+Inception example (imports `sdk/provider/inception`):
 
 ```go
 client, err := inception.NewClient(inception.ClientConfig{Connection: provider.EnvironmentConnection()})
@@ -262,7 +267,7 @@ m, err := client.SelectModel(inception.ModelConfig{
 })
 ```
 
-Mercury also exposes temperature, stop sequences, tool choice, strict tools,
+Inception also exposes temperature, stop sequences, tool choice, strict tools,
 and text/JSON/schema response formats. `ReasoningEffort` accepts the model's
 supported effort levels (`instant`, `low`, `medium`, `high` in the current API).
 Summary generation and waiting are independent provider controls; summaries appear
@@ -274,7 +279,7 @@ keychain, or callback; custom request authentication is also available.
 See the [Mercury API reference](https://docs.inceptionlabs.ai/api-reference/chat/create-a-chat-completion)
 and [reasoning controls](https://docs.inceptionlabs.ai/capabilities/reasoning-efforts).
 
-OpenAI and Mercury base URLs include `/v1`; Claude and Gemini use service roots.
+OpenAI and Inception base URLs include `/v1`. Anthropic and Google use service roots.
 Defaults are `https://api.openai.com/v1`, `https://api.anthropic.com`,
 `https://generativelanguage.googleapis.com`, and `https://api.inceptionlabs.ai/v1`.
 Explicit OpenAI `Config.BaseURL` overrides `OPENAI_BASE_URL`. For compatibility,
@@ -296,13 +301,13 @@ visible answer appears.
 provider fields. Keys follow the provider's request JSON names. Nested objects
 merge only at disjoint leaves; duplicate leaves fail configuration. ZenLoop-owned
 history, prompts, tools, model, output limits, storage and execution lifecycle
-fields cannot be overridden. Gemini generation extensions belong under
+fields cannot be overridden. Google generation extensions belong under
 `generation_config`. Extensions do not enable hosted tools or new response kinds;
 unsupported generated actions still stop the run before any local tool executes.
 
 `ModelEnd` events expose readable `Reasoning` plus `Metadata`: response ID, model,
 service tier, native stop reason/status, effective OpenAI reasoning context,
-Claude input transformations and OpenAI cache diagnostics when returned. Callbacks
+Anthropic input transformations and OpenAI cache diagnostics when returned. Callbacks
 receive independent copies of mutable diagnostics and token counters. Unsupported
 native replies are retained for inspection in failed histories when available;
 they are not eligible for automatic continuation.
@@ -310,11 +315,11 @@ they are not eligible for automatic continuation.
 `Usage` retains the original provider-native input/output/total counts and adds
 optional `ReasoningTokens`, `CachedInputTokens`, and `CacheWriteTokens`. Nil means
 unreported; an explicit zero remains distinguishable. OpenAI reasoning is a subset
-of its output count. Gemini reports thought tokens separately from output tokens;
+of its output count. Google reports thought tokens separately from output tokens;
 its supplied total is authoritative, and the fallback includes separately reported
-thought tokens. Mercury maps prompt/completion/total usage and reasoning/cache
+thought tokens. Inception maps prompt/completion/total usage and reasoning/cache
 details; nested detail fields take precedence over legacy flat fields, and
-reasoning tokens are already included in completion totals. Claude includes thinking in output but does not generally report
+reasoning tokens are already included in completion totals. Anthropic includes thinking in output but does not generally report
 a separate reasoning count. Detail counters sum only reported values across model
 calls and must not be added to the total again.
 
@@ -323,7 +328,7 @@ ZenLoop does not log summaries or signatures automatically.
 
 ## Context changes
 
-Retaining signatures does not make a transcript freely editable. Current Claude
+Retaining signatures does not make a transcript freely editable. Anthropic's
 preserved-thinking checks can bind reasoning to its preceding system prompt,
 tool definitions and conversation prefix. A dynamic system-prompt callback that
 changes the top-level prompt can therefore invalidate old reasoning. Keep that

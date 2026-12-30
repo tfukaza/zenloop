@@ -246,11 +246,11 @@ Compaction intentionally changes the conversation prefix. The optional
 for that change. This is a lossy boundary; ordinary turns still preserve native
 replay unchanged.
 
-- OpenAI and Mercury reset to visible portable text and tool exchanges.
+- OpenAI and Inception reset to visible portable text and tool exchanges.
 - Anthropic removes stale thinking from copied native blocks while preserving
   other retained content. Manual-thinking active tool continuations and
   thinking-only retained turns are rejected.
-- Gemini client retrieval carries still-relevant tool exposures in the typed
+- Google client retrieval carries still-relevant tool exposures in the typed
   baseline by default. The compactor folds completed searches outside the
   protected tail. The agent can search again for an eligible exposure discarded
   by the compaction model. If the retained tail requires signed Interactions

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
@@ -219,7 +220,7 @@ func (a *Session) admitInput(input UserMessage, supervised bool) (_ *Task, err e
 		handle := &OperationHandle{done: make(chan struct{})}
 		if s.checkpoint != nil {
 			op.Checkpoint = true
-			handle.id = OperationID(newInternalID())
+			handle.id = OperationID(identity.Opaque())
 		}
 		pending := pendingOperation{operation: op, handle: handle, bytes: size}
 		node.pending = append(node.pending, pending)
@@ -487,7 +488,7 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 			parent := s.agentIndex[a.parentID]
 			if parent != nil {
 				parent.mu.Lock()
-				if !parent.deleting && (parent.started || !task.supervised) {
+				if !parent.teardown.Deleting() && (parent.started || !task.supervised) {
 					parent.completions = append(parent.completions, completion{id: task.id, kind: work.AgentKind, name: task.info.Name, status: terminalStatus(err, canceled), text: result.Text, err: err})
 				}
 				parent.mu.Unlock()

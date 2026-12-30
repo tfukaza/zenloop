@@ -2,8 +2,9 @@
 
 ## Native ZenLoop Code workspace
 
-Build a macOS-first workspace using the existing authenticated loopback HTTP/SSE
-backend and `code/client`. Keep desktop dependencies out of SDK and CLI builds.
+Desktop work is deferred while development focuses on the headless runtime.
+The macOS design uses the authenticated loopback HTTP/SSE backend and
+`code/client`. Keep desktop dependencies out of SDK and CLI builds.
 
 - Provide project navigation, saved conversations, root and child agent
   conversations, queue controls, tool activity, cancellation, and settings.
@@ -11,8 +12,7 @@ backend and `code/client`. Keep desktop dependencies out of SDK and CLI builds.
   and configuration failures, and restoration errors in the workspace.
 - Supervise one backend worker per open project. Stop workers on quit and restore
   conversations on reopening without restarting interrupted work.
-- Package the compatible backend executable with the app. Retire the bundled
-  browser app after the desktop workspace ships and retain the HTTP/SSE contract.
+- Package the compatible backend executable with the app.
 - Exercise project opening, conversation switching, sending, cancellation,
   restart, and backend failure with deterministic test fixtures.
 
@@ -33,8 +33,8 @@ earlier design.
 
 ## Editable message queues
 
-The SDK and Code backend already expose queue snapshots, and the browser
-workspace displays them. Add editing and withdrawal to the existing queue.
+The SDK and Code backend already expose queue snapshots. Add editing and
+withdrawal to the existing queue.
 See the [original browser plan](../.archive/web-ui-plan/README.md).
 
 ### Outcome and public API
@@ -82,7 +82,7 @@ operation IDs and preserve the existing delivery order.
 Expose edit and withdrawal through the authenticated Code API and Go client.
 Use the existing session and agent scope and return a clear conflict when
 execution has claimed the message. Publish changes through the current SSE
-invalidation mechanism. In the workspace, preserve the user's draft when an
+invalidation mechanism. In a future workspace, preserve the user's draft when an
 edit fails and refresh the queue after a claim conflict.
 
 ### SDK example
@@ -129,4 +129,5 @@ Release the gate only after the mutation being tested has completed.
 
 Run the focused SDK tests with `-race`, then existing operation, lifecycle, and
 queue-boundary tests. Exercise the API conflict and client invalidation against a
-gated task. Cover the workspace edit and withdrawal controls with a scripted API.
+gated task. When workspace development resumes, cover its edit and withdrawal
+controls with a scripted API.

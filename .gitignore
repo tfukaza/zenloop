@@ -9,10 +9,6 @@ __pycache__/
 /website/node_modules/
 /website/dist/
 /website/.astro/
-/code/ui/web/node_modules/
-/code/ui/web/dist/
-/code/ui/web/test-results/
-/code/ui/web/playwright-report/
 
 /sdk/examples/toolworker/.local/
 

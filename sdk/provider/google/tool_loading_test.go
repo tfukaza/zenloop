@@ -30,7 +30,7 @@ func retrievalModel(t *testing.T, mode string, httpClient *http.Client) model.Mo
 	return m
 }
 
-func TestGeminiClientRetrievalReturnsTypedSchemas(t *testing.T) {
+func TestGoogleClientRetrievalReturnsTypedSchemas(t *testing.T) {
 	var requests []providertest.ToolRequest
 	httpClient := &http.Client{Transport: providertest.RoundTripper(func(r *http.Request) (*http.Response, error) {
 		var body providertest.ToolRequest
@@ -75,7 +75,7 @@ func TestGeminiClientRetrievalReturnsTypedSchemas(t *testing.T) {
 	}
 }
 
-func TestGeminiToolReplacementRestartsCompletedPrefix(t *testing.T) {
+func TestGoogleToolReplacementRestartsCompletedPrefix(t *testing.T) {
 	for _, mode := range []string{"client", "server"} {
 		t.Run(mode, func(t *testing.T) {
 			var sent []providertest.ToolRequest
@@ -174,7 +174,7 @@ func TestGeminiToolReplacementRestartsCompletedPrefix(t *testing.T) {
 	}
 }
 
-func TestGeminiPrefixRestartKeepsToolResultImage(t *testing.T) {
+func TestGooglePrefixRestartKeepsToolResultImage(t *testing.T) {
 	screenshot, encoded := providertest.PNG(t)
 	single := []model.ContentPart{{Text: "captured"}, {Image: screenshot}}
 	double := []model.ContentPart{{Text: "captured"}, {Image: screenshot}, {Text: "after"}, {Image: screenshot}}
@@ -319,7 +319,7 @@ func TestGeminiPrefixRestartKeepsToolResultImage(t *testing.T) {
 	}
 }
 
-func TestGeminiNeverSendsAssistantToolResultImages(t *testing.T) {
+func TestGoogleNeverSendsAssistantToolResultImages(t *testing.T) {
 	screenshot, encoded := providertest.PNG(t)
 	user := model.NewMessage(model.MessageInput{Role: model.User, Text: "Capture the screen"})
 	stray := model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "noted", ToolResults: []model.ToolResult{

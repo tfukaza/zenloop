@@ -124,7 +124,7 @@ Follow the [three-reviewer workflow](../04-guides/01-three-reviewer-workflow.md)
 
 ## Serve a project
 
-Start `zlc serve --cwd /path/to/project --listen 127.0.0.1:0` under a supervisor. Send a JSON line with a random `token` to stdin and keep stdin open for the worker's lifetime. The first stdout line reports API version 1 and the loopback URL. Build the worker, client, and browser UI from the same ZenLoop revision.
+Start `zlc serve --cwd /path/to/project --listen 127.0.0.1:0` under a supervisor. Send a JSON line with a random `token` to stdin and keep stdin open for the worker's lifetime. The first stdout line reports API version 1 and the loopback URL. Use the worker and Go client from the same ZenLoop revision.
 
 | Flag | Behavior |
 | --- | --- |

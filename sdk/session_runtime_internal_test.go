@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/messaging/embedded"
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/wordid"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
@@ -138,7 +138,7 @@ func TestCapacityBlockedScheduling(t *testing.T) {
 			// No scheduler loop reads this runtime's wake channel, so a requested
 			// scheduling pass stays visible in it.
 			runtime := &sessionRuntime{ctx: s.ctx, cancel: func() {}, id: s.session.id, files: s.session.files, limits: s.session.limits, workLimits: s.session.workLimits,
-				delivery: s.session.delivery, ids: ids, wake: make(chan struct{}, 1), changed: make(chan struct{}), agentIndex: make(map[string]*Session), done: make(chan struct{})}
+				delivery: s.session.delivery, ids: identity.Allocators{Session: ids, Tool: ids}, wake: make(chan struct{}, 1), changed: make(chan struct{}), agentIndex: make(map[string]*Session), done: make(chan struct{})}
 			runtime.runningSubagents = runtime.workLimits.MaxSubagentTasks
 			h := &OperationHandle{done: make(chan struct{})}
 			instruction := "queued"
@@ -159,7 +159,7 @@ func TestCapacityBlockedScheduling(t *testing.T) {
 			}
 			runtime.mu.Lock()
 			runtime.runningSubagents = 0
-			runtime.ids = wordid.Local()
+			runtime.ids = identity.New(nil, false)
 			runtime.mu.Unlock()
 			runtime.scheduleAgent(a)
 			task, err := h.Wait(ctx)

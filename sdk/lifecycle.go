@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tracing"
@@ -38,7 +39,7 @@ func (s *sessionRuntime) closedLocked() bool { return s.closed || s.ctx.Err() !=
 
 // finishShutdown releases what the agents share once every agent has ended.
 func (s *sessionRuntime) finishShutdown() {
-	<-s.root.teardownDone
+	<-s.root.teardown.Closed()
 	s.workers.Wait()
 	s.mu.Lock()
 	cleanupErr := s.root.subtreeCleanup.join()
@@ -71,20 +72,19 @@ func (s *sessionRuntime) endSubtreeLocked(root *Session, remove bool) {
 	outcomes := make(teardownOutcomes)
 	for _, a := range subtree {
 		a.mu.Lock()
-		if a.deleting || (a.closed && !remove) {
-			a.mu.Unlock()
-			continue
-		}
-		s.workers.Add(1)
 		if remove {
-			closing := a.closed
-			a.deleting = true
+			started, closing := a.teardown.BeginDelete()
+			if !started {
+				a.mu.Unlock()
+				continue
+			}
+			s.workers.Add(1)
 			a.recordCleanupLocked(a.commitAgentLocked(), true)
 			a.rejectPending(ErrAgentDeleted)
 			a.cancel()
 			go a.removeAfterTeardown(outcomes, closing, children[a.id])
-		} else {
-			a.closed = true
+		} else if a.teardown.BeginClose() {
+			s.workers.Add(1)
 			a.rejectPending(ErrSessionClosed)
 			a.cancel()
 			go a.closeAfterTeardown(outcomes, children[a.id])
@@ -118,7 +118,7 @@ func (a *Session) closeAfterTeardown(outcomes teardownOutcomes, children []*Sess
 	defer s.workers.Done()
 	a.workers.Wait()
 	for _, child := range children {
-		<-child.teardownDone
+		<-child.teardown.Closed()
 	}
 	err := a.release(true)
 	s.mu.Lock()
@@ -126,7 +126,7 @@ func (a *Session) closeAfterTeardown(outcomes teardownOutcomes, children []*Sess
 	a.recordCleanupLocked(err, false)
 	s.mu.Unlock()
 	a.span.End(tracing.Result{Outcome: tracing.Outcome(spanErr)})
-	close(a.teardownDone)
+	a.teardown.FinishClose()
 	s.signal()
 }
 
@@ -137,11 +137,11 @@ func (a *Session) removeAfterTeardown(outcomes teardownOutcomes, closing bool, c
 	defer s.workers.Done()
 	a.workers.Wait()
 	if closing {
-		<-a.teardownDone
+		<-a.teardown.Closed()
 	}
 	var childErrs cleanupErrors
 	for _, child := range children {
-		<-child.deleted
+		<-child.teardown.Deleted()
 		child.mu.Lock()
 		childErrs.add(child.deleteErr...)
 		child.mu.Unlock()
@@ -163,10 +163,7 @@ func (a *Session) removeAfterTeardown(outcomes teardownOutcomes, closing bool, c
 	s.mu.Unlock()
 	// A close that owned the agent has already ended its span.
 	a.span.End(tracing.Result{Outcome: tracing.Outcome(spanErr)})
-	close(a.deleted)
-	if !closing {
-		close(a.teardownDone)
-	}
+	a.teardown.FinishDelete(closing)
 	s.signal()
 }
 
@@ -293,9 +290,9 @@ func (a *Session) lifecycleErrorLocked(order fenceOrder) error {
 	switch {
 	case order == sessionFirst && sessionClosed:
 		return ErrSessionClosed
-	case a.deleting:
+	case a.teardown.Deleting():
 		return ErrAgentDeleted
-	case sessionClosed || a.closed || a.ctx.Err() != nil:
+	case sessionClosed || a.teardown.Closing() || a.ctx.Err() != nil:
 		return ErrSessionClosed
 	}
 	return nil
@@ -305,23 +302,6 @@ func (a *Session) lifecycleError(order fenceOrder) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.lifecycleErrorLocked(order)
-}
-
-// endingLocked reports whether the agent's teardown has started and not finished.
-// agent.mu is held.
-func (a *Session) endingLocked() bool {
-	finished := a.teardownDone
-	if a.deleting {
-		finished = a.deleted
-	} else if !a.closed {
-		return false
-	}
-	select {
-	case <-finished:
-		return false
-	default:
-		return true
-	}
 }
 
 // Closed reports whether this session has closed admission.
@@ -352,14 +332,8 @@ func (a *Session) WaitClosed(ctx context.Context) error {
 	if ctx == nil {
 		return errNilContext
 	}
-	select {
-	case <-a.closeDone:
-	default:
-		select {
-		case <-a.closeDone:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := lifecycle.Wait(ctx, a.closeDone); err != nil {
+		return err
 	}
 	s := a.session
 	if a == s.root {
@@ -394,7 +368,7 @@ func (a *Session) Delete(ctx context.Context) error {
 	s := a.session
 	s.mu.Lock()
 	a.mu.Lock()
-	started := a.deleting
+	started := a.teardown.Deleting()
 	a.mu.Unlock()
 	if !started {
 		if s.closedLocked() {
@@ -405,14 +379,8 @@ func (a *Session) Delete(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 	s.signal()
-	select {
-	case <-a.deleted:
-	default:
-		select {
-		case <-a.deleted:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := lifecycle.Wait(ctx, a.teardown.Deleted()); err != nil {
+		return err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

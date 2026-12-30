@@ -63,10 +63,10 @@ func TestLiveProviders(t *testing.T) {
 			budget := int64(1024)
 			return bindAnthropicModel(anthropic.ClientConfig{Connection: connection}, anthropic.ModelConfig{Model: id, MaxOutputTokens: 4096, Options: anthropic.Options{Thinking: &anthropic.ThinkingOptions{Type: "enabled", BudgetTokens: &budget}}})
 		}},
-		{"google", "ZENLOOP_GEMINI_MODEL", false, func(connection provider.ConnectionConfig, id string) (model.Model, error) {
+		{"google", "ZENLOOP_GOOGLE_MODEL", false, func(connection provider.ConnectionConfig, id string) (model.Model, error) {
 			return bindGoogleModel(google.ClientConfig{Connection: connection}, google.ModelConfig{Model: id, MaxOutputTokens: 4096, Options: google.Options{}, ThinkingLevel: "low"})
 		}},
-		{"inception", "ZENLOOP_MERCURY_MODEL", false, func(connection provider.ConnectionConfig, id string) (model.Model, error) {
+		{"inception", "ZENLOOP_INCEPTION_MODEL", false, func(connection provider.ConnectionConfig, id string) (model.Model, error) {
 			summary, wait := true, true
 			return bindInceptionModel(inception.ClientConfig{Connection: connection}, inception.ModelConfig{Model: id, MaxOutputTokens: 4096, Options: inception.Options{ReasoningSummary: &summary, ReasoningSummaryWait: &wait}, ReasoningEffort: "low"})
 		}},
@@ -143,7 +143,7 @@ func TestLiveProviders(t *testing.T) {
 }
 
 // Paid, bounded cache qualification. Implicit caches are service-dependent: their
-// observed counters are logged, while Claude's explicit cache must write and hit.
+// observed counters are logged, while Anthropic's explicit cache must write and hit.
 func TestLivePromptCaching(t *testing.T) {
 	if os.Getenv("ZENLOOP_LIVE_TESTS") != "1" {
 		t.Skip("set ZENLOOP_LIVE_TESTS=1 to enable paid API smoke tests")
@@ -156,8 +156,8 @@ func TestLivePromptCaching(t *testing.T) {
 	for _, vendor := range []struct{ name, modelEnv string }{
 		{"anthropic", "ZENLOOP_ANTHROPIC_MODEL"},
 		{"openai", "ZENLOOP_OPENAI_MODEL"},
-		{"google", "ZENLOOP_GEMINI_MODEL"},
-		{"inception", "ZENLOOP_MERCURY_MODEL"},
+		{"google", "ZENLOOP_GOOGLE_MODEL"},
+		{"inception", "ZENLOOP_INCEPTION_MODEL"},
 	} {
 		t.Run(vendor.name, func(t *testing.T) {
 			id := os.Getenv(vendor.modelEnv)
@@ -228,26 +228,26 @@ func liveEnvironmentConnection(t *testing.T, providerName string) provider.Conne
 	return connection
 }
 
-// TestLiveGeminiToolResultImageRestart sends one request whose tool definition
+// TestLiveGoogleToolResultImageRestart sends one request whose tool definition
 // changed after an image-bearing tool result. The prefix restart rebuilds that
 // result as historical context, so the image must still reach the model.
-func TestLiveGeminiToolResultImageRestart(t *testing.T) {
+func TestLiveGoogleToolResultImageRestart(t *testing.T) {
 	if os.Getenv("ZENLOOP_LIVE_TESTS") != "1" {
 		t.Skip("set ZENLOOP_LIVE_TESTS=1 to enable paid API smoke tests")
 	}
-	id := os.Getenv("ZENLOOP_GEMINI_MODEL")
+	id := os.Getenv("ZENLOOP_GOOGLE_MODEL")
 	if id == "" {
-		t.Skip("set ZENLOOP_GEMINI_MODEL")
+		t.Skip("set ZENLOOP_GOOGLE_MODEL")
 	}
 	connection := liveEnvironmentConnection(t, "google")
 	// Native tool loading binds for every model and reports whether this one
-	// supports Gemini tool retrieval, which the prefix restart requires.
+	// supports Google tool retrieval, which the prefix restart requires.
 	probe, err := bindGoogleModel(google.ClientConfig{Connection: connection}, google.ModelConfig{Model: id, Options: google.Options{NativeToolLoading: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !model.ToolLoadingCapabilitiesOf(probe).ClientSearch {
-		t.Skipf("%s has no Gemini tool retrieval, so no prefix restart; set ZENLOOP_GEMINI_MODEL to a model that supports it", id)
+		t.Skipf("%s has no Google tool retrieval, so no prefix restart; set ZENLOOP_GOOGLE_MODEL to a model that supports it", id)
 	}
 	m, err := bindGoogleModel(google.ClientConfig{Connection: connection},
 		google.ModelConfig{Model: id, MaxOutputTokens: 1024, ThinkingLevel: "low", Discovery: model.ToolDiscoveryProvider})

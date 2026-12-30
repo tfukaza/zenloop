@@ -8,6 +8,7 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -63,7 +64,7 @@ func newAgent(s *sessionRuntime, setup *Agent, id string) (*Session, error) {
 		return nil, &ConfigError{err}
 	}
 	if id == "" {
-		id, err = s.NewID(s.ctx, agentIDPrefix(definition.name))
+		id, err = s.NewID(s.ctx, identity.AgentPrefix(definition.name))
 		if err != nil {
 			return nil, err
 		}

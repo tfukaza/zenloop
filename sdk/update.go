@@ -12,6 +12,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
+	"github.com/tfukaza/zenloop/sdk/internal/prompt"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -554,7 +555,7 @@ func configurationRejectionText(err error) string {
 	b.WriteString("<configuration-update-error>\nThe queued update was rejected; the previous configuration remains active.")
 	if err != nil {
 		b.WriteByte('\n')
-		writePromptText(&b, err.Error())
+		prompt.WriteText(&b, err.Error())
 	}
 	b.WriteString("\n</configuration-update-error>")
 	return b.String()

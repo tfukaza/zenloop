@@ -15,11 +15,11 @@ at that point and returns actual declarations for matching search results.
 
 | Comparison | Arms | Changed variable |
 | --- | --- | --- |
-| Gemini `retrieval` | `server`, `client`, `leading` | Hosted deferred schemas, native client search, or leading native schemas |
-| Gemini `client-vs-leading` | `client`, `leading` | Run the client comparison without enabling hosted-search billing |
-| Gemini `directory` | `directory-append`, `directory-rewrite` | Extend history with a short directory update or replace the leading directory. The native client catalog is identical. |
-| Gemini `compaction` | `client-keep`, `client-reload` | Restore retrieved schemas as typed declarations across the same summary boundary or search again. Both arms use the same local registry. |
-| OpenAI and Claude `mutation` | `inline`, `leading` | Add the same later tool in conversation or eagerly in the leading list. OpenAI uses `additional_tools`. Claude uses a `tool_addition` block. |
+| Google `retrieval` | `server`, `client`, `leading` | Hosted deferred schemas, native client search, or leading native schemas |
+| Google `client-vs-leading` | `client`, `leading` | Run the client comparison without enabling hosted-search billing |
+| Google `directory` | `directory-append`, `directory-rewrite` | Extend history with a short directory update or replace the leading directory. The native client catalog is identical. |
+| Google `compaction` | `client-keep`, `client-reload` | Restore retrieved schemas as typed declarations across the same summary boundary or search again. Both arms use the same local registry. |
+| OpenAI and Anthropic `mutation` | `inline`, `leading` | Add the same later tool in conversation or eagerly in the leading list. OpenAI uses `additional_tools`. Anthropic uses a `tool_addition` block. |
 
 The runner uses the provider's stateless wire directly. The compaction comparison
 substitutes an identical fixed summary on both arms and reseeds the retained
@@ -54,8 +54,8 @@ worst documented charge for one request and sends requests sequentially. Each
 manifest must include the following.
 
 - `provider`, `model`, `currency` (`USD`), `date` (`YYYY-MM-DD`), and `service_tier`.
-  Request tiers are `default` or `flex` for OpenAI, `standard_only` for Claude,
-  and `default` for Gemini. Use `reported_model` when the API returns a pinned
+  Request tiers are `default` or `flex` for OpenAI, `standard_only` for Anthropic,
+  and `default` for Google. Use `reported_model` when the API returns a pinned
   snapshot ID different from the request ID.
 - `input_ceiling`, `output_ceiling`, and `bound_source`. Use documented billing
   ceilings for the selected model and request configuration. Include billable
@@ -63,7 +63,7 @@ manifest must include the following.
 - `tiers`, ascending by `up_to_input`. Each row has `uncached`, `cached`,
   `written`, and `output` in USD per million tokens. Include every relevant
   long-context price band. The final band must cover the declared input ceiling.
-- For the Gemini hosted `server` arm, `search_input_ceiling` and
+- For the Google hosted `server` arm, `search_input_ceiling` and
   `search_bound_source`. This must bound aggregate billable internal search
   input for a single API request. One search's context limit does not bound a
   request that can perform multiple searches. If a provider-enforced aggregate
@@ -78,8 +78,8 @@ ZENLOOP_LIVE_TESTS=1 python3 experiments/native-tool-loading/run.py --live \
 
 The default schedule uses two repetitions per size, rotates arm order, and does
 not replace failures. Confirm eligibility before running the
-mutations. The OpenAI arm requires Responses `additional_tools`, the Claude arm
-requires hosted BM25 search and the inline tool changes beta, and the Gemini arms
+mutations. The OpenAI arm requires Responses `additional_tools`, the Anthropic arm
+requires hosted BM25 search and the inline tool changes beta, and the Google arms
 require Interactions tool retrieval.
 [OpenAI tool search](https://developers.openai.com/api/docs/guides/tools-tool-search) · [Claude inline tool changes](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages) · [Gemini tool retrieval](https://aistudio.google.com/docs/tool-retrieval)
 
@@ -93,7 +93,7 @@ searches, cache reads, model and task time, successes, estimated whole-session
 cost, spend per success, and matched deltas. A request with unavailable accounting
 stops the run and leaves its reservation visible.
 
-Gemini adds `total_tool_use_tokens` to hosted-search billing at the input rate.
+Google adds `total_tool_use_tokens` to hosted-search billing at the input rate.
 It reports thought tokens separately from generated output, so the experiment
 also charges those at the output rate. Cached input remains separate from both.
 [Gemini tool-retrieval pricing](https://aistudio.google.com/docs/tool-retrieval#pricing)

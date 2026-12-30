@@ -249,7 +249,7 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 		r.mu.Unlock()
 		s.mu.Lock()
 		a.mu.Lock()
-		if !a.deleting {
+		if !a.teardown.Deleting() {
 			a.completions = append(a.completions, completion{id: r.ID(), kind: work.ToolKind, name: call.Name(), status: status, data: text, err: err})
 		}
 		a.mu.Unlock()

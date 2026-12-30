@@ -307,11 +307,11 @@ func resolveModelOptions(config *code.Config, host *model.ClientSet) error {
 	} else if definitions == nil {
 		definitions = code.DefaultClientDefinitions()
 	}
-	base := config.Defaults.Model.Client
+	defaultClient := config.Defaults.Model.Client
 	resolve := func(update *agentrecipe.AgentConfigUpdate) error {
-		provider := base
+		client := defaultClient
 		if update.Model.Client != nil {
-			provider = update.Model.Client
+			client = update.Model.Client
 		}
 		decode := func(model *agentrecipe.ModelOverrides, inherit *string) error {
 			if model.Options == nil {
@@ -329,7 +329,7 @@ func resolveModelOptions(config *code.Config, host *model.ClientSet) error {
 				if len(names) == 1 {
 					selected = &names[0]
 				} else {
-					return fmt.Errorf("model options require provider")
+					return fmt.Errorf("model options require a client name")
 				}
 			}
 			definition, ok := definitions[*selected]
@@ -350,10 +350,10 @@ func resolveModelOptions(config *code.Config, host *model.ClientSet) error {
 			model.Options = options
 			return nil
 		}
-		if err := decode(&update.Model, provider); err != nil {
+		if err := decode(&update.Model, client); err != nil {
 			return err
 		}
-		return decode(&update.Compaction.Model, provider)
+		return decode(&update.Compaction.Model, client)
 	}
 	if err := resolve(&config.Defaults); err != nil {
 		return err

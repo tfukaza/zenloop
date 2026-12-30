@@ -8,29 +8,28 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/capability"
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
+	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
+	"github.com/tfukaza/zenloop/sdk/internal/workspaceview"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/tracing"
-	"github.com/tfukaza/zenloop/sdk/wordid"
 	"github.com/tfukaza/zenloop/sdk/work"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
 // Session owns one agent's conversation and task lifecycle. Do not copy it.
 type Session struct {
-	fileViewMu          sync.Mutex
-	fileView            *workspace.FS
-	fileResourceVersion uint64
+	fileView workspaceview.Cache
 	// Identity and lifetime are established before the agent is published.
 	span               *tracing.Span
 	session            *sessionRuntime
 	started            bool
 	initialInstruction string
-	closed             bool
-	// closeDone is what Done returns: teardownDone for a child, the runtime's done
-	// for the root. teardownDone closes when this agent's own teardown has finished.
-	closeDone    chan struct{}
-	teardownDone chan struct{}
-	released     bool
+	teardown           lifecycle.Teardown
+	// closeDone is the agent's cleanup boundary for a child and the shared
+	// runtime's shutdown boundary for the root.
+	closeDone <-chan struct{}
+	released  bool
 	// The subtree failures are guarded by session.mu.
 	subtreeCleanup  cleanupErrors
 	subtreeDeletion cleanupErrors
@@ -88,16 +87,14 @@ type Session struct {
 	runtimeSeeded         bool
 	liveNotices           []*SystemNotice
 
-	deleting  bool
-	deleted   chan struct{}
 	deleteErr cleanupErrors
 }
 
 // newNode creates an agent of the runtime that is not yet published. Its
 // completion channels exist from construction, so no later path creates them.
 func newNode(s *sessionRuntime, parentID, id string, ctx context.Context, cancel context.CancelFunc) *Session {
-	a := &Session{session: s, parentID: parentID, id: id, ctx: ctx, cancel: cancel, teardownDone: make(chan struct{}), deleted: make(chan struct{})}
-	a.closeDone = a.teardownDone
+	a := &Session{session: s, parentID: parentID, id: id, ctx: ctx, cancel: cancel, teardown: lifecycle.NewTeardown()}
+	a.closeDone = a.teardown.Closed()
 	if parentID == "" {
 		a.closeDone = s.done
 	}
@@ -112,6 +109,33 @@ func (a *Session) WorkingDir() string { return a.session.files.WorkingDir() }
 
 // Files borrows the shared runtime filesystem. Shutdown closes it after owned work finishes.
 func (a *Session) Files() *workspace.FS { return a.session.files }
+
+// NewID allocates a readable identifier in the session's identity namespace.
+// A messaging session without durable IDs uses its broker's authority. Allocation may perform I/O;
+// cancellation or authority failure returns an error, never a local fallback.
+func (s *sessionRuntime) NewID(ctx context.Context, prefix string) (string, error) {
+	if ctx == nil {
+		return "", errNilContext
+	}
+	s.mu.Lock()
+	if s.closedLocked() {
+		s.mu.Unlock()
+		return "", ErrSessionClosed
+	}
+	s.workers.Add(1)
+	s.mu.Unlock()
+	defer s.workers.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer cancel()
+	defer stop()
+	return s.ids.Session.Next(ctx, prefix)
+}
+
+// NewID allocates an identity within the shared runtime.
+func (a *Session) NewID(ctx context.Context, prefix string) (string, error) {
+	return a.session.NewID(ctx, prefix)
+}
 
 // SessionConfig holds session-wide settings. Limits are per agent, not shared caps.
 type SessionConfig struct {
@@ -144,13 +168,11 @@ type SessionConfig struct {
 // sessionRuntime is an in-process task context. Its backend context, rather than a
 // request or Wait context, owns the lifetime of its background work. Do not copy.
 type sessionRuntime struct {
-	managedMu        sync.Mutex
-	managedPaths     map[managedPath]struct{}
+	managedPaths     workspaceview.Registry
 	checkpoint       func(Checkpoint) error
 	hibernation      HibernationConfig
 	checkpointMu     sync.Mutex
 	checkpointErr    error
-	durableIDs       bool
 	tracing          *tracing.Provider
 	trace            *tracing.Trace
 	logger           *slog.Logger
@@ -171,7 +193,7 @@ type sessionRuntime struct {
 	files            *workspace.FS
 	docsRoot         string
 	id               string
-	ids              wordid.Allocator
+	ids              identity.Allocators
 	ctx              context.Context
 	cancel           context.CancelFunc
 	mu               sync.Mutex
@@ -239,18 +261,15 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 		}
 	}
 	ctx, cancel := context.WithCancel(backendCtx)
-	s := &sessionRuntime{tracing: cfg.Tracing, logger: cfg.Logger, done: make(chan struct{}), policy: cfg.Policy.Clone(), files: files, docsRoot: cfg.DocsRoot, id: newInternalID(), ctx: ctx, cancel: cancel, limits: limits, delivery: delivery, wake: make(chan struct{}, 1), changed: make(chan struct{}), workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
-	s.managedPaths = make(map[managedPath]struct{})
-	for _, rule := range cfg.ManagedPaths {
-		s.managedPaths[managedPath{Path: rule.Path, Tree: rule.Tree, Container: rule.Container, HostOnly: !rule.Container}] = struct{}{}
-	}
-	s.ids = wordid.Local()
+	s := &sessionRuntime{tracing: cfg.Tracing, logger: cfg.Logger, done: make(chan struct{}), policy: cfg.Policy.Clone(), files: files, docsRoot: cfg.DocsRoot, id: identity.Opaque(), ctx: ctx, cancel: cancel, limits: limits, delivery: delivery, wake: make(chan struct{}, 1), changed: make(chan struct{}), workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
+	s.managedPaths.ReserveHost(cfg.ManagedPaths)
+	var reserveIDs func(context.Context, int) ([]string, error)
 	if cfg.Messaging != nil {
-		s.ids = wordid.NewAllocator(cfg.Messaging.ReserveIDs)
+		reserveIDs = cfg.Messaging.ReserveIDs
 	}
+	s.ids = identity.New(reserveIDs, cfg.Checkpoint != nil || saved != nil)
 	s.checkpoint = cfg.Checkpoint
 	s.hibernation = cfg.Hibernation
-	s.durableIDs = cfg.Checkpoint != nil || saved != nil
 	s.broker = cfg.Messaging
 	defer func() {
 		if err == nil {

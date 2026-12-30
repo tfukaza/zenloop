@@ -304,9 +304,9 @@ func TestInvalidArgumentsPreserveNativeReplayAndUsage(t *testing.T) {
 	}
 }
 
-// BenchmarkGeminiHTTP measures one generation against a deterministic native
+// BenchmarkGoogleHTTP measures one generation against a deterministic native
 // response. Fixed histories are seeded before timing and never grow in the loop.
-func BenchmarkGeminiHTTP(b *testing.B) {
+func BenchmarkGoogleHTTP(b *testing.B) {
 	for _, workload := range []struct {
 		name                               string
 		rounds, inputBytes, reasoningBytes int

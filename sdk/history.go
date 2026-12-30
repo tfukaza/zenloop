@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -175,7 +176,7 @@ func (a *Session) appendMessage(msg model.Message) error {
 func (a *Session) commitTransition(entry ContextMessage, operation *OperationCheckpoint) error {
 	hasMessage := entry.Message.Role() != ""
 	if hasMessage && entry.ID == "" {
-		entry.ID = MessageID(newInternalID())
+		entry.ID = MessageID(identity.Opaque())
 	}
 	a.mu.Lock()
 	if hasMessage && a.transcript != nil {

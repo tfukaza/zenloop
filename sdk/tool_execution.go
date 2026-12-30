@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -143,7 +144,7 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 	if err == nil && call.Name() == searchToolsName && model.ToolLoadingCapabilitiesOf(e.definition.parameters.Model).ClientSearch {
 		var found struct{ Tools []struct{ Name string } }
 		if err = json.Unmarshal(value.Data, &found); err == nil {
-			definitions := definitionsByName(model.NewList(e.requestTools))
+			definitions := toolreplay.DefinitionsByName(model.NewList(e.requestTools))
 			for _, entry := range found.Tools {
 				if definition, known := definitions[entry.Name]; known && definition.Deferred() {
 					output.SchemaTools = append(output.SchemaTools, definition.WithDeferred(false))
@@ -232,7 +233,7 @@ func (a *Session) executeTool(ctx context.Context, d *preparedDefinition, taskID
 			diskSkills[def.Name] = def.SourceDirectory()
 		}
 	}
-	data, err = executeTool(ctx, prepared.Tool, tool.Context{Context: ctx, Agent: a.agentContext(d), CallID: call.ID(), Files: files, DiskSkills: diskSkills, Resources: d.resources.WithWorkspace(files), Work: scopedWork{a}, IDs: a.session.ids,
+	data, err = executeTool(ctx, prepared.Tool, tool.Context{Context: ctx, Agent: a.agentContext(d), CallID: call.ID(), Files: files, DiskSkills: diskSkills, Resources: d.resources.WithWorkspace(files), Work: scopedWork{a}, IDs: a.session.ids.Tool,
 		AllowTool:   func(name string) bool { return allowsBridgeTool(d, name) },
 		ResolveTool: d.tools.Lookup,
 		InvokeTool: func(nested context.Context, registry *tool.Registry, nestedCall model.ToolCall) (tool.Result, error) {

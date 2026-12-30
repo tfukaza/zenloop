@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -119,7 +120,7 @@ type checkpointMessageJSON struct {
 	Message       model.Message        `json:"message"`
 	Replay        *checkpointReplay    `json:"replay,omitempty"`
 	Runtime       RuntimeContextRecord `json:"runtime,omitzero"`
-	ToolState     *retainedToolState   `json:"tool_state,omitempty"`
+	ToolState     *toolreplay.State    `json:"tool_state,omitempty"`
 	ToolExposures []ToolExposure       `json:"tool_exposures,omitempty"`
 }
 

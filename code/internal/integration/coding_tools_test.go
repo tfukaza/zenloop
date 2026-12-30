@@ -390,7 +390,7 @@ func TestSkillToWrittenArtifact(t *testing.T) {
 	}
 }
 
-func TestMercurySessionUsesSystemRole(t *testing.T) {
+func TestInceptionSessionUsesSystemRole(t *testing.T) {
 	var requests atomic.Int32
 	var preparedPrompt atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -76,7 +76,7 @@ SEARCH = {'type': 'tool_search', 'execution': 'client', 'name': 'search_tools',
               'type': 'object', 'properties': {'filter': {'type': 'string'}},
               'required': [], 'additionalProperties': False,
           }}
-CLAUDE_SEARCH = {'type': 'tool_search_tool_bm25_20251119', 'name': 'tool_search_tool_bm25'}
+ANTHROPIC_SEARCH = {'type': 'tool_search_tool_bm25_20251119', 'name': 'tool_search_tool_bm25'}
 
 
 def tool_catalog(added):
@@ -117,12 +117,12 @@ def request(provider, model, tier, session, arm, system, history, catalog, basel
                 'parallel_tool_calls': True, 'max_output_tokens': MAX_OUTPUT,
                 'reasoning': {'effort': 'none'}, 'include': ['reasoning.encrypted_content'],
                 'prompt_cache_key': session, 'service_tier': tier}
-    tools = [claude_function(t, deferred=t != SHIPPING) for t in catalog if t != SHIPPING or arm == 'leading']
-    return {'model': model, 'system': system, 'messages': history, 'tools': [CLAUDE_SEARCH, *tools],
+    tools = [anthropic_function(t, deferred=t != SHIPPING) for t in catalog if t != SHIPPING or arm == 'leading']
+    return {'model': model, 'system': system, 'messages': history, 'tools': [ANTHROPIC_SEARCH, *tools],
             'cache_control': {'type': 'ephemeral', 'ttl': '5m'}, 'max_tokens': MAX_OUTPUT, 'service_tier': tier}
 
 
-def claude_function(tool, deferred=False):
+def anthropic_function(tool, deferred=False):
     result = {key: tool[key] for key in ('name', 'description')}
     result['input_schema'] = tool['parameters']
     if deferred:
@@ -215,7 +215,7 @@ def trial(provider, model, tier, namespace, arm, background, generate):
         history.append(assignment)
         if phase == 'change' and arm == 'inline' and provider == 'anthropic':
             history.append({'role': 'system', 'content': [{'type': 'tool_addition',
-                            'tool': {'type': 'tool_definition', 'definition': claude_function(SHIPPING)}}]})
+                            'tool': {'type': 'tool_definition', 'definition': anthropic_function(SHIPPING)}}]})
         want = {'product': PRODUCT['name'], 'shipping': SHIPPING['name']}[purpose]
         receipt = 'accepted-' + digest(f'{namespace}/{phase}/{want}/{ticket}')[:20]
         row = {'phase': phase, 'success': False, 'client_searches': 0, 'server_searches': 0, 'executions': 0}
@@ -224,7 +224,7 @@ def trial(provider, model, tier, namespace, arm, background, generate):
             response = generate(body, phase, step)
             items = native_items(provider, response)
             row['server_searches'] += sum(x.get('type') == 'tool_search_call' and x.get('execution', 'server') == 'server'
-                                          or x.get('type') == 'server_tool_use' and x.get('name') == CLAUDE_SEARCH['name']
+                                          or x.get('type') == 'server_tool_use' and x.get('name') == ANTHROPIC_SEARCH['name']
                                           for x in items)
             if not (calls := list(native_calls(provider, items))):
                 history.extend(replay(provider, items))

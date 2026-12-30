@@ -26,11 +26,11 @@ Hosted search can defer the provider-connected server's catalog. When ZenLoop ow
 
 ZenLoop uses the direct Messages API's MCP connector beta. It sends the URL and optional `authorization_token` in the matching `mcp_servers` entry. Anthropic uses the token to list and call tools over Streamable HTTP or legacy HTTP/SSE. An `mcp_toolset` controls which tools are enabled and can defer loading the catalog. When ZenLoop owns the connection and uses hosted search, it submits individual deferred function definitions. [Anthropic MCP connector](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector) · [Anthropic tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool)
 
-### Gemini Interactions
+### Google Interactions
 
-ZenLoop sends the URL in an `mcp_server` tool and puts the token in the tool's `headers` as `Authorization: Bearer <token>`. Gemini forwards the header when it lists and calls tools on a Streamable HTTP server. Google also offers credential IDs through its separate Managed Agents integration. [Gemini remote MCP](https://aistudio.google.com/docs/function-calling#mcp) · [Managed Agents credentials](https://aistudio.google.com/docs/agent-credentials#mcp-servers)
+ZenLoop sends the URL in an `mcp_server` tool and puts the token in the tool's `headers` as `Authorization: Bearer <token>`. Google forwards the header when it lists and calls tools on a Streamable HTTP server. Google also offers credential IDs through its separate Managed Agents integration. [Gemini remote MCP](https://aistudio.google.com/docs/function-calling#mcp) · [Managed Agents credentials](https://aistudio.google.com/docs/agent-credentials#mcp-servers)
 
-Gemini hosted retrieval can defer the entire remote catalog. When ZenLoop owns the connection, Gemini can search the individual functions ZenLoop supplies, or ZenLoop can search the catalog itself and return the matching definitions through client-side retrieval. [Gemini tool retrieval](https://aistudio.google.com/docs/tool-retrieval)
+Google hosted retrieval can defer the entire remote catalog. When ZenLoop owns the connection, Google can search the individual functions ZenLoop supplies, or ZenLoop can search the catalog itself and return the matching definitions through client-side retrieval. [Gemini tool retrieval](https://aistudio.google.com/docs/tool-retrieval)
 
 ### OpenRouter
 

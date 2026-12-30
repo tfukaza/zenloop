@@ -14,11 +14,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/tfukaza/zenloop/code/internal/projectpaths"
+	codeprovider "github.com/tfukaza/zenloop/code/provider"
 	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -1031,18 +1031,9 @@ func ParseLifetime(value string) work.Lifetime {
 	return work.SessionLifetime
 }
 
-// modelConstructors contains only adapters selected by the harness build tags.
-var modelConstructors = map[string]func(ModelDefinition) (model.Config, error){}
-var clientConstructors = map[string]func(ClientDefinition) (model.Client, error){}
-
 // Providers returns compiled adapter names in lexical order.
 func Providers() []string {
-	names := make([]string, 0, len(clientConstructors))
-	for name := range clientConstructors {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return codeprovider.Names()
 }
 
 // SelectModel selects a model through the session registry without inference.
@@ -1064,7 +1055,7 @@ func SelectModel(ctx context.Context, selected ModelDefinition, clients *model.C
 		return nil, fmt.Errorf("choose a registered client; %q is not registered", selected.Client)
 	}
 	kind := client.ProviderID()
-	constructor, ok := modelConstructors[kind]
+	adapter, ok := codeprovider.Lookup(kind)
 	if !ok {
 		return nil, fmt.Errorf("provider %q is not compiled in", kind)
 	}
@@ -1074,7 +1065,16 @@ func SelectModel(ctx context.Context, selected ModelDefinition, clients *model.C
 	if err := selected.validateReasoningFor(kind); err != nil {
 		return nil, err
 	}
-	config, err := constructor(selected)
+	config, err := adapter.NewModelConfig(codeprovider.ModelSettings{
+		ID:                       selected.ID,
+		MaxOutputTokens:          selected.MaxOutputTokens,
+		InputContextWindowTokens: selected.InputContextWindowTokens,
+		Discovery:                selected.Discovery,
+		ReasoningEffort:          selected.ReasoningEffort,
+		Effort:                   selected.Effort,
+		ThinkingLevel:            selected.ThinkingLevel,
+		Options:                  selected.Options,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1090,30 +1090,12 @@ func SelectModel(ctx context.Context, selected ModelDefinition, clients *model.C
 
 // NewModelOptions returns an empty provider-specific options value for a compiled
 // adapter. File adapters may populate it before passing it to SelectModel.
-func NewModelOptions(provider string) (any, error) {
-	factory, ok := modelOptions[provider]
+func NewModelOptions(providerID string) (any, error) {
+	adapter, ok := codeprovider.Lookup(providerID)
 	if !ok {
-		return nil, fmt.Errorf("provider %q is not compiled in", provider)
+		return nil, fmt.Errorf("provider %q is not compiled in", providerID)
 	}
-	return factory(), nil
-}
-
-var modelOptions = map[string]func() any{}
-
-func typedModelOptions[T any](value any) (T, error) {
-	var zero T
-	if value == nil {
-		return zero, nil
-	}
-	switch v := value.(type) {
-	case T:
-		return v, nil
-	case *T:
-		if v != nil {
-			return *v, nil
-		}
-	}
-	return zero, fmt.Errorf("invalid model options type %T; want %T", value, zero)
+	return adapter.NewModelOptions(), nil
 }
 
 // validateReasoning rejects controls belonging to a different provider.
@@ -1276,12 +1258,12 @@ func ConfigureClients(cfg Bindings, project map[string]ClientDefinition) (Bindin
 		}
 		clients := make(map[string]model.Client, len(project))
 		for name, d := range project {
-			constructor, ok := clientConstructors[d.Provider]
+			adapter, ok := codeprovider.Lookup(d.Provider)
 			if !ok {
 				return cfg, fmt.Errorf("client %q: provider %q is not compiled in", name, d.Provider)
 			}
 			d.Connection = projectConnection(d.Connection)
-			client, err := constructor(d)
+			client, err := adapter.NewClient(d.BaseURL, d.Connection)
 			if err != nil {
 				return cfg, fmt.Errorf("client %q: %w", name, err)
 			}

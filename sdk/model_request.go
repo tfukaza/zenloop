@@ -6,6 +6,8 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/tfukaza/zenloop/sdk/internal/prompt"
+	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
@@ -37,11 +39,7 @@ func (a *Session) composeSystemPrompt(ctx context.Context, run *Task, call int, 
 	if err != nil {
 		return "", nil, err
 	}
-	prompt := "<system-prompt>\n" + guidance + "\n</system-prompt>"
-	if cwd := a.WorkingDir(); cwd != "" {
-		prompt += "\n<working-directory>\nWorking directory: " + runtimeText(cwd) + "\n</working-directory>"
-	}
-	return prompt, definitions, nil
+	return prompt.System(guidance, a.WorkingDir()), definitions, nil
 }
 
 func (a *Session) nativeToolDefinitions(d *preparedDefinition, c tool.DescriptionContext) ([]model.ToolDefinition, error) {
@@ -98,16 +96,16 @@ func projectContextWindow(m model.Model, template model.RequestInput, window Con
 	hosted := model.HostedDeferredSearch(m)
 	identity := model.IdentityOf(m)
 	tracksTools := caps.InlineUpdates || hosted || caps.ClientSearch
-	var timeline toolTimeline
+	var timeline toolreplay.Timeline
 	var baseline strings.Builder
 	for i, entry := range window.All() {
 		if tracksTools {
-			timeline.add(entry.toolState, identity, len(template.Messages))
+			timeline.Add(entry.toolState, identity, len(template.Messages))
 			if i > 0 && caps.ClientSearch && entry.Message.Role() == model.Tool {
 				unit := ContextUnit{messages: model.NewList(window.messages[i-1 : i+1])}
 				for _, exposure := range unit.clientToolExposures() {
 					if exposure.matches(identity) {
-						timeline.recordExposure(exposure.Definition, len(template.Messages)+1, false)
+						timeline.RecordExposure(exposure.Definition, len(template.Messages)+1, false)
 					}
 				}
 			}
@@ -127,18 +125,12 @@ func projectContextWindow(m model.Model, template model.RequestInput, window Con
 		template.SystemPrompt += "\n<runtime-context-baseline>" + baseline.String() + "\n</runtime-context-baseline>"
 	}
 	if tracksTools {
-		current := append([]model.ToolDefinition{}, template.Tools...)
-		before := len(template.Messages)
-		timeline.add(timeline.next(current, identity), identity, before)
-		template.Tools, template.ToolUpdates = timeline.leading, timeline.updates
-		template.ActiveTools = current
-		template.ToolReplayStart = timeline.replayStart
 		for _, exposure := range window.ToolExposures() {
 			if exposure.matches(identity) {
 				template.ToolExposures = append(template.ToolExposures, model.ToolExposure{Definition: exposure.Definition, Baseline: true})
 			}
 		}
-		template.ToolExposures = append(template.ToolExposures, timeline.exposures...)
+		timeline.Project(&template, identity)
 	}
 	return model.NewRequest(template)
 }

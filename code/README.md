@@ -9,6 +9,10 @@ does not import that harness or its YAML parser. Private helpers live beneath th
 The Code broker and client share their wire protocol in `code/internal/brokerwire/`. `code/cmd/zlc/` consumes the coding harness and SDK. Import paths
 have moved without compatibility forwarding packages.
 
+Provider registration lives in [`code/provider/`](provider/), with one
+build-tagged file per company. The SDK adapters in
+[`sdk/provider/`](../sdk/provider/) own the API requests and responses.
+
 ```sh
 go test -race ./sdk/... ./...
 go vet ./sdk/... ./...
@@ -22,8 +26,9 @@ without arguments for all checks, or pass a group such as `sh scripts/check-buil
 CI runs `dependencies`, `providers`, `adapters`, and `examples` in parallel on Linux and macOS.
 
 Optional live smoke tests incur vendor API charges. Set `ZENLOOP_LIVE_TESTS=1`,
-set the matching provider environment variable, and set one or more of `ZENLOOP_OPENAI_MODEL`,
-`ZENLOOP_ANTHROPIC_MODEL`, and `ZENLOOP_GEMINI_MODEL`, then run:
+set the matching provider credential, and choose models with
+`ZENLOOP_OPENAI_MODEL`, `ZENLOOP_ANTHROPIC_MODEL`, `ZENLOOP_GOOGLE_MODEL`, or
+`ZENLOOP_INCEPTION_MODEL`. Run the smoke tests with:
 
 ```sh
 go test ./code/internal/integration -run TestLiveProviders -v

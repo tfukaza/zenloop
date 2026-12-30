@@ -34,7 +34,7 @@ func complete(content string) string {
 	return fmt.Sprintf(`{"id":"reply","model":"reported","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}}`, content)
 }
 
-func TestMercuryToolRoundTripAndFrozenOptions(t *testing.T) {
+func TestInceptionToolRoundTripAndFrozenOptions(t *testing.T) {
 	const native = `{"role":"assistant","content":null,"future":{"opaque":"retain","number":9007199254740993,"decimal":1.2300e+09},"tool_calls":[{"id":"call-one","type":"function","function":{"name":"echo","arguments":"{\"value\":9007199254740993}"}}]}`
 	var sent [][]byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +134,7 @@ func TestMercuryToolRoundTripAndFrozenOptions(t *testing.T) {
 	}
 }
 
-func TestMercuryFinishReasonsAndUnsupportedMessages(t *testing.T) {
+func TestInceptionFinishReasonsAndUnsupportedMessages(t *testing.T) {
 	for _, tc := range []struct {
 		name, finish, message string
 		stop                  model.StopReason
@@ -168,7 +168,7 @@ func TestMercuryFinishReasonsAndUnsupportedMessages(t *testing.T) {
 	}
 }
 
-func TestMercuryUsageDetails(t *testing.T) {
+func TestInceptionUsageDetails(t *testing.T) {
 	for _, tc := range []struct {
 		name, usage string
 		cached      *int64
@@ -198,7 +198,7 @@ func TestMercuryUsageDetails(t *testing.T) {
 	}
 }
 
-func TestMercuryConfigurationValidation(t *testing.T) {
+func TestInceptionConfigurationValidation(t *testing.T) {
 	for _, key := range []string{"model", "messages", "tools", "max_tokens", "max_completion_tokens", "stream", "stream_options", "diffusing", "realtime", "n", "extra_body"} {
 		if _, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "key")}, inception.ModelConfig{Model: "fake", Options: inception.Options{ExtraBody: map[string]json.RawMessage{key: json.RawMessage(`false`)}}}); err == nil {
 			t.Errorf("accepted reserved field %q", key)
@@ -266,9 +266,9 @@ func TestInceptionDuplicateMessageReplacesProjection(t *testing.T) {
 	}
 }
 
-// BenchmarkMercuryHTTP measures one generation with fixed, prebuilt history.
+// BenchmarkInceptionHTTP measures one generation with fixed, prebuilt history.
 // Setup and any seeded tool rounds are outside the timed loop.
-func BenchmarkMercuryHTTP(b *testing.B) {
+func BenchmarkInceptionHTTP(b *testing.B) {
 	for _, scenario := range []struct {
 		name                               string
 		rounds, summaryBytes, contextBytes int

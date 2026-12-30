@@ -18,7 +18,7 @@ and an unexpired service-side entry. Enabling caching does not guarantee a hit.
 OpenAI Responses and Google Interactions retain `store=false`: storing a
 server-managed conversation is separate from caching its input prefix.
 
-### Claude overrides
+### Anthropic overrides
 
 The SDK constructor owns caching defaults. To use a one-hour cache:
 
@@ -59,7 +59,7 @@ For an opt-out, replace `cache_control` with `disable_prompt_caching: true`.
 OpenAI's native prompt-cache key, mode, retention, and TTL options remain
 available through its adapter options; caller-supplied explicit-only mode still
 requires the caller to supply the breakpoints that mode needs. ZenLoop does not
-invent cache options for Google Interactions or Mercury.
+invent cache options for Google Interactions or Inception.
 
 ### Temporary notices and stable prefixes
 
@@ -70,7 +70,7 @@ exposes the complete ordered sequence for providers and observers;
 returns independent editable slices with that boundary preserved. Context edits
 and compaction preserve the suffix once, and token counts include it.
 
-SDK system notices use this boundary. For ordinary Claude requests ZenLoop sends
+SDK system notices use this boundary. For ordinary Anthropic requests ZenLoop sends
 automatic top-level cache control. When a temporary suffix exists, it instead
 marks the last eligible retained content block, falling back to system guidance
 or the last tool definition. Thinking blocks, redacted thinking, and empty text
@@ -88,7 +88,7 @@ invalidate the prefix; ZenLoop does not suppress those updates to retain a hit.
 `model.Usage.InputTokens` is total input, including cached reads and writes.
 `CachedInputTokens` and `CacheWriteTokens` are optional subsets; do not add them
 to input again. Unknown counters remain `nil`, distinct from a reported zero.
-Claude's wire `input_tokens` excludes cache reads and writes, so its adapter
+Anthropic's wire `input_tokens` excludes cache reads and writes, so its adapter
 adds those subsets to produce the normalized total. Other adapters preserve the
 provider's already-inclusive input total. OpenAI also reports cache writes when
 `input_tokens_details.cache_write_tokens` is present. Providers without a write
@@ -105,10 +105,10 @@ go test ./code/internal/integration -run '^TestLivePromptCaching/anthropic$' -co
 ```
 
 The probe requires `ANTHROPIC_API_KEY`. Other selections use
-`ZENLOOP_OPENAI_MODEL` / `OPENAI_API_KEY`, `ZENLOOP_GEMINI_MODEL` /
-`GOOGLE_API_KEY` (or `GEMINI_API_KEY`), and `ZENLOOP_MERCURY_MODEL` /
+`ZENLOOP_OPENAI_MODEL` / `OPENAI_API_KEY`, `ZENLOOP_GOOGLE_MODEL` /
+`GOOGLE_API_KEY` (or `GEMINI_API_KEY`), and `ZENLOOP_INCEPTION_MODEL` /
 `INCEPTION_API_KEY`.
-Claude must report a positive first cache write followed by positive reads.
+Anthropic must report a positive first cache write followed by positive reads.
 Implicit-cache providers report observed counters without assuming a guaranteed
 hit. Never commit credentials or put them into the reference text.
 
@@ -136,7 +136,7 @@ Pin the model, endpoint, account configuration, and service tier in measurements
 
 | API and mode | Documented lifetime | Effect of reuse |
 | --- | --- | --- |
-| Claude Messages, automatic top-level or explicit breakpoint | Default 5 minutes. Optional 1 hour. The entry becomes available when the response begins. | A hit refreshes the entry for its configured lifetime at the cache-read rate. The timer applies to the cached prefix ending at the breakpoint. [Claude prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
+| Anthropic Messages, automatic top-level or explicit breakpoint | Default 5 minutes. Optional 1 hour. The entry becomes available when the response begins. | A hit refreshes the entry for its configured lifetime at the cache-read rate. The timer applies to the cached prefix ending at the breakpoint. [Claude prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
 | OpenAI Responses, GPT-5.6 and later | Default 30 minutes of minimum cache-read pricing coverage. Optional 12 hours on supported Responses models. The provider may retain an entry longer. | A 30-minute read extends coverage to at least 30 minutes from the read and preserves any later existing expiry. Reading 12-hour coverage does not restart a 12-hour clock. Minimum billing coverage and actual KV reuse or latency are distinct. [OpenAI lifetime rules](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime) |
 | OpenAI Responses, GPT-5.5 family | Extended retention only, typically around 30 minutes and up to 24 hours. | The guide gives no sliding refresh guarantee. [OpenAI lifetime rules](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime) |
 | OpenAI Responses, earlier models | In-memory entries typically survive 5–10 minutes of inactivity, up to one hour. Where supported, extended retention is typically around 30 minutes and up to 24 hours. On models supporting both, the documented default depends on the organization's Zero Data Retention configuration. | In-memory guidance describes inactivity. The guide provides no precise reset rule or guaranteed 24-hour sliding window. [OpenAI lifetime rules](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime) |
@@ -145,7 +145,7 @@ Pin the model, endpoint, account configuration, and service tier in measurements
 
 ### Eligibility and cost
 
-- **Claude.** The prefix is ordered tools, system, then messages. Edits before a
+- **Anthropic.** The prefix is ordered tools, system, then messages. Edits before a
   breakpoint can prevent reuse at that breakpoint. The lookup searches a bounded
   range of content blocks before a breakpoint, so long tool loops can lose a
   usable match even inside the TTL. Sonnet 4.6 requires 1,024 cacheable tokens.
@@ -162,7 +162,7 @@ Pin the model, endpoint, account configuration, and service tier in measurements
   pricing. Keep the cache key stable when evaluating models that use it for routing.
   [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) ·
   [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
-- **Gemini.** Put common content first. The current guide lists a 4,096-token
+- **Google.** Put common content first. The current guide lists a 4,096-token
   implicit minimum for Gemini 3.8 Flash and Gemini 4. It also describes a Gemini 4
   loop rule where adding fewer than 2,050 tokens causes the last 2,050 tokens of
   the previous request to be processed at standard input rates. Explicit caching
@@ -191,12 +191,12 @@ has a long-context price band above 272k.
 [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) ·
 [GPT-5.4 pricing](https://developers.openai.com/api/docs/models/gpt-5.4)
 
-Capture the wire counters as well as normalized ZenLoop usage. Claude separates
+Capture the wire counters as well as normalized ZenLoop usage. Anthropic separates
 ordinary input, cache reads and cache writes, with write TTL buckets available
 in the raw response. OpenAI reports cached tokens in input details and can
-report cache writes. ZenLoop's stateless Gemini Interactions adapter reads
+report cache writes. ZenLoop's stateless Google Interactions adapter reads
 `total_cached_tokens`. See [ZenLoop prompt caching](#prompt-caching) for
-adapter details and the previous Claude smoke test. Google documents implicit
+adapter details and the previous Anthropic smoke test. Google documents implicit
 caching via stateful Interactions as well. Measure stateless requests directly
 before extrapolating from that path.
 
@@ -212,7 +212,7 @@ does not model the cost of creating either prefix or the quality of the result.
 ### Live verification plan
 
 The existing three-request ZenLoop smoke test changes temporary notices across
-generations. Its recorded Claude result verifies immediate reuse for one model
+generations. Its recorded Anthropic result verifies immediate reuse for one model
 and fixture. It provides no timed expiration measurements. This research made
 no new paid calls.
 
@@ -232,11 +232,11 @@ no new paid calls.
    30 minutes after that read and just past the original 12 hours. Hits beyond
    the minimum can reflect discretionary retention. Use read/write counts for
    billing and record latency separately.
-3. **Measure undocumented behavior.** For Gemini stateless Interactions and
+3. **Measure undocumented behavior.** For Google's stateless Interactions and
    legacy OpenAI, sample cold and warmed cohorts at predeclared gaps such as
    30 seconds, 2, 5, 10, 30 and 60 minutes. Compare immediate and delayed hits
    without fitting a guaranteed TTL. A zero-hit immediate control leaves the
-   timing question inconclusive. For Gemini explicit caching, if that API path
+   timing question inconclusive. For Google's explicit caching, if that API path
    becomes relevant, compare resource expiry before and after use and test a
    deliberate expiry update.
 4. **Test boundaries before policy.** Compare append-only history, a fresh

@@ -11,6 +11,7 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
+	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
@@ -183,7 +184,7 @@ func (geminiLoadingModel) ToolHooks() model.ToolHooks {
 	}}
 }
 
-func TestGeminiClientReloadsAfterRevocation(t *testing.T) {
+func TestGoogleClientReloadsAfterRevocation(t *testing.T) {
 	step := 0
 	m := geminiLoadingModel{loadingModel{capabilities: model.ToolLoadingCapabilities{ClientSearch: true}}}
 	m.deferredModel = func(_ context.Context, req model.Request) (model.Response, error) {
@@ -263,7 +264,7 @@ func TestAssignedToolReplacementKeepsSelectionsAndUsesCurrentHandler(t *testing.
 	m := loadingModel{capabilities: model.ToolLoadingCapabilities{InlineUpdates: true}}
 	m.deferredModel = func(_ context.Context, r model.Request) (model.Response, error) {
 		step++
-		active := definitionsByName(r.ActiveTools())
+		active := toolreplay.DefinitionsByName(r.ActiveTools())
 		switch step {
 		case 1:
 			if active["lookup"].Name() == "" || active["removed"].Name() == "" || active["disabled"].Name() != "" {
@@ -411,35 +412,6 @@ func TestToolSessionBindingSurvivesChangingModels(t *testing.T) {
 	}
 	if err := apply(first); err != nil {
 		t.Fatalf("original protocol no longer accepted: %v", err)
-	}
-}
-
-func TestToolExposureBeforeResetCannotAuthorizeExecution(t *testing.T) {
-	schema, err := model.NewToolDefinition(model.ToolDefinitionInput{
-		Name: "lookup", Deferred: true, Parameters: map[string]any{"type": "object"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := loadingModel{capabilities: model.ToolLoadingCapabilities{ClientSearch: true}}
-	for _, tc := range []struct {
-		position int
-		exposed  bool
-	}{
-		{1, false},
-		{3, true},
-	} {
-		req, err := model.NewPreparedRequest(m, model.NewRequest(model.RequestInput{
-			ToolReplayStart: 2,
-			ToolExposures:   []model.ToolExposure{{BeforeMessage: tc.position, Definition: schema}},
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, exposed := exposedSearchTools(m, []model.ToolDefinition{schema}, ContextWindow{}, req, model.Response{})
-		if exposed[schema.Name()] != tc.exposed {
-			t.Fatalf("exposure at %d across restart at 2 = %t", tc.position, exposed[schema.Name()])
-		}
 	}
 }
 

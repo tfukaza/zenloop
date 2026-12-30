@@ -42,7 +42,7 @@ An omitted clients map creates environment-default clients named after compiled
 providers. An explicit map replaces those defaults completely; an empty map stays
 empty. Specify the model client unless exactly one is registered. Standard
 variables are `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` followed by
-`GEMINI_API_KEY`, and `INCEPTION_API_KEY`. The first present variable must be
+`GEMINI_API_KEY`, `INCEPTION_API_KEY`, and `OPENROUTER_API_KEY`. The first present variable must be
 valid. Values are resolved per request, including token counting. Constructors
 and auth status do not retrieve credentials. Automatic `.env` loading is unsupported.
 
@@ -90,7 +90,7 @@ zlc auth status --json
 zlc auth logout openai
 ```
 
-Use `anthropic`, `google`, or `inception` for other compiled providers. Login prompts
+Use `anthropic`, `google`, `inception`, or `openrouter` for other compiled providers. Login prompts
 with terminal echo disabled and replaces that provider's local entry. Piped input
 requires `zlc auth login openai --stdin`; there is no key-valued flag or
 positional argument. Login validates the input but makes no provider request.

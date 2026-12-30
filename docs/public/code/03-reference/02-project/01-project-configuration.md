@@ -97,7 +97,7 @@ defaults:
     - name: internal_catalog
 ```
 
-Both lists use the same tool registry. Register each name once. Supported direct models default to hosted search. Other bindings use ZenLoop search. Set `model.discovery: zenloop` to keep discovery in ZenLoop. With that setting, `model.options.native_tool_loading: true` enables supported inline updates or Gemini client retrieval. Use `tool_namespaces` to group assigned tools for search. See
+Both lists use the same tool registry. Register each name once. Supported direct models default to hosted search. Other bindings use ZenLoop search. Set `model.discovery: zenloop` to keep discovery in ZenLoop. With that setting, `model.options.native_tool_loading: true` enables supported inline updates or Google client retrieval. Use `tool_namespaces` to group assigned tools for search. See
 [Deferred tool discovery](../../../adk/03-reference/01-capabilities/02-deferred-tool-discovery.md).
 
 
@@ -225,7 +225,7 @@ returns a nil consuming task. Active default updates apply between complete turn
 Current foreground batches and admitted background work retain their captured
 configuration. Canceling a wait does not retract an accepted update.
 
-Models are complete replacements: supply provider and ID, plus any desired
+Models are complete replacements: supply the client name and model ID, plus any desired
 options and limits. `ModelDefinition.Options` accepts the selected adapter's Go
 `Options` value or pointer. The YAML adapter strictly decodes `model.options`
 through the compiled provider's option factory. Client switches do not transfer

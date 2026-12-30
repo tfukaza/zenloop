@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tracing"
@@ -273,7 +274,7 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 		handle:    &OperationHandle{done: make(chan struct{})}, bytes: len(instruction),
 	}
 	if pending.operation.Checkpoint {
-		pending.handle.id = OperationID(newInternalID())
+		pending.handle.id = OperationID(identity.Opaque())
 	}
 	child.pending = append(child.pending, pending)
 	child.pendingBytes = len(instruction)
@@ -308,7 +309,7 @@ func (a *Session) initializeChild(ctx context.Context) error {
 	if err := a.initializeResources(ctx); err != nil {
 		return err
 	}
-	id, err := a.session.NewID(ctx, agentIDPrefix(a.name))
+	id, err := a.session.NewID(ctx, identity.AgentPrefix(a.name))
 	if err != nil {
 		return err
 	}

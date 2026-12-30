@@ -16,6 +16,7 @@ import (
 	"weak"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -344,7 +345,7 @@ func BenchmarkContextReplacement(b *testing.B) {
 
 // appendMessage adds a message under a fresh identity for list-level tests.
 func (l *messageList) appendMessage(m model.Message) MessageID {
-	id := MessageID(newInternalID())
+	id := MessageID(identity.Opaque())
 	l.appendEntry(ContextMessage{ID: id, Message: m})
 	return id
 }

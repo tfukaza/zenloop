@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
@@ -192,7 +193,7 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if len(a.pending) >= a.session.limits.MaxPending || bytes > a.session.limits.MaxBytes-a.pendingBytes {
 		return nil, messaging.ErrFull
 	}
-	h := &OperationHandle{id: OperationID(newInternalID()), done: make(chan struct{})}
+	h := &OperationHandle{id: OperationID(identity.Opaque()), done: make(chan struct{})}
 	pending := pendingOperation{op, h, bytes}
 	if err := a.session.commitOperation(a.id, pending, "", OperationPending, nil); err != nil {
 		return nil, err
