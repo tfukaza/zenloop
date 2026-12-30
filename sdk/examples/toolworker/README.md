@@ -38,7 +38,7 @@ Both binaries import the same built-in implementations. The application chooses
 placement when configuring an agent:
 
 ```go
-tools := []tool.Tool{builtin.ReadFile{}, builtin.WriteFile{}, builtin.Shell{}}
+tools := []tool.Tool{filetools.ReadFile{}, filetools.WriteFile{}, shell.Shell{}}
 
 // Direct execution in the application's environment.
 direct := &sdk.Agent{Tools: tools}
@@ -118,4 +118,4 @@ CI verifies the compiler download checksum and generated sources. Tool authors
 write ordinary Go tools and do not need to define Protobuf messages per tool.
 
 For the three isolation tiers and optional OpenShell placement, see the
-[advanced deployment guide](../../../docs/sdk/tool-worker-deployment.md).
+[advanced deployment guide](../../../docs/public/adk/04-guides/02-deploy-an-adk-tool-worker.md).

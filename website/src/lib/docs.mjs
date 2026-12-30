@@ -1,43 +1,22 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { root } from 'astro:config/server';
 import { createSatteriMarkdownProcessor } from '@astrojs/markdown-satteri';
-import catalog from '../../../docs/navigation.json';
+import { renderMermaidSVG } from 'beautiful-mermaid';
+import { docURL as url, readDocs } from './doc-tree.mjs';
 
 const repository = 'https://github.com/tfukaza/zenloop';
 const repositoryRoot = new URL('../', root);
 const modulePath = 'github.com/tfukaza/zenloop/';
-const sources = import.meta.glob('../../../docs/**/*.md', {
+const sources = import.meta.glob('./**/*.md', {
+  base: '../../../docs/public',
   eager: true, import: 'default', query: '?raw',
 });
-const url = slug => `/docs/${slug}/`;
-
-function readItems(entries, section) {
-  return entries.map(({ children, ...entry }) => {
-    if (children) return { label: entry.label, children: readItems(children, section) };
-    const file = `docs/${entry.file}`;
-    const source = sources[`../../../${file}`];
-    const [, title, body] = source?.match(/^# (.+)\r?\n([\s\S]*)$/) ?? [];
-    if (!title) throw new Error(`Missing document or top-level heading: ${file}`);
-    return { ...entry, section, file, title, href: url(entry.slug), body: body.trim() };
-  });
-}
-
-function collectPages(items) {
-  return items.flatMap(item => item.children ? collectPages(item.children) : [item]);
-}
-
-const navigation = Object.entries(catalog.sections).map(([id, { title, start, items }]) => ({
-  id,
-  title,
-  href: url(start),
-  items: readItems(items, id),
-}));
-const pages = navigation.flatMap(section => collectPages(section.items));
+const { navigation, pages } = readDocs(sources);
+export { navigation };
 const pageByFile = new Map(pages.map(page => [page.file, page]));
 
-const list = items => items.map(({ title, slug }) => `- [${title}](${url(slug)})`).join('\n');
 const fence = (language, content) => `\`\`\`\`${language}\n${content.trimEnd()}\n\`\`\`\``;
 
 function go(...args) {
@@ -79,22 +58,43 @@ function rewriteLink(node, context) {
   const [, pathname, suffix] = node.url.match(/^([^?#]*)(.*)$/);
   const target = posix.join(dirname(file), pathname);
   const page = pageByFile.get(target);
+  if (!page && !existsSync(new URL(target, repositoryRoot))) {
+    throw new Error(`Missing repository link target in ${file}: ${node.url}`);
+  }
   const destination = page?.href ?? `${repository}/blob/main/${target}`;
   context.setProperty(node, 'url', destination + suffix);
 }
 
+function renderDiagram(node, context) {
+  if (node.lang !== 'mermaid') return;
+  const description = node.value.match(/^[ \t]*accDescr:[ \t]*(\S.*)$/m);
+  if (!description) {
+    throw new Error(`Add an accDescr to the Mermaid diagram in ${context.data.astro.frontmatter.file}`);
+  }
+
+  const svg = renderMermaidSVG(node.value.replace(description[0], ''), {
+    bg: '#fafbf8', fg: '#333c32', accent: '#596b4c',
+    font: 'Arial', transparent: true, padding: 10, nodeSpacing: 16, layerSpacing: 28,
+  }).replace(/^\s*@import[^\n]*\n/m, '');
+  const src = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+  const alt = description[1].trim().replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  context.replaceNode(node, {
+    type: 'html',
+    value: `<figure class="doc-diagram"><img src="${src}" alt="${alt}"></figure>`,
+  });
+}
+
 const renderer = createSatteriMarkdownProcessor({
   shikiConfig: { theme: 'github-light' },
-  mdastPlugins: [{
-    name: 'repository-links',
-    link: rewriteLink,
-    definition: rewriteLink,
-  }],
+  mdastPlugins: [
+    { name: 'repository-links', link: rewriteLink, definition: rewriteLink },
+    { name: 'mermaid-diagrams', code: renderDiagram },
+  ],
 });
 
 function renderExample(page) {
   const { body } = page;
-  const marker = body.match(/^<!-- go:(example|program) -->$/m);
+  const marker = body.match(/^<!-- go:(example|source) -->$/m);
   if (!marker) return body;
   const preceding = body.slice(0, marker.index).trimEnd();
   const lastLine = preceding.slice(preceding.lastIndexOf('\n') + 1);
@@ -103,8 +103,9 @@ function renderExample(page) {
     throw new Error(`Place a link to the Go example immediately above ${marker[0]} in ${page.file}`);
   }
   const file = posix.join(dirname(page.file), link[1]);
-  if (!/^(sdk|code)\/examples\/.+\/main\.go$/.test(file)) throw new Error(`Invalid Go example path: ${file}`);
+  if (!/^(sdk|docs)\/examples\/.+\/main\.go$/.test(file)) throw new Error(`Invalid Go example path: ${file}`);
   const source = readFileSync(new URL(file, repositoryRoot), 'utf8');
+  if (marker[1] === 'source') return body.replace(marker[0], fence('go', source));
   const command = `go run ./${dirname(file)}`;
   const program = [
     '<details>',
@@ -119,16 +120,6 @@ function renderExample(page) {
     '</details>',
   ].join('\n');
 
-  if (marker[1] === 'program') {
-    const declaration = source.indexOf('const (\n\tToFahrenheitName');
-    const callback = source.indexOf('func (t ToFahrenheit) Describe');
-    if (declaration === -1 || callback <= declaration) throw new Error(`Missing tool snippets in ${file}`);
-    return body
-      .replace('<!-- go:tool-definition -->', fence('go', source.slice(declaration, callback)))
-      .replace('<!-- go:tool-description -->', fence('go', source.slice(callback)))
-      .replace(marker[0], program);
-  }
-
   const run = source.match(/^func run\([^\n]*\n[\s\S]*?^\}/m);
   const excerpt = run ? `${fence('go', run[0])}\n\n` : '';
   return body.replace(marker[0], `## Example\n\n${excerpt}${program}`);
@@ -141,14 +132,13 @@ function authoredBody(page, packages) {
   }
 
   if (packages.length) {
-    parts.push(`## Go package reference\n\n${list(packages.map(pkg => ({ ...pkg, title: `\`${pkg.name}\`` })))}`);
-  }
-
-  if (page.slug === 'broker/api') {
-    const packages = ['code/broker', 'code/brokerclient', 'sdk/messaging'];
-    parts.push(`## Go packages\n\n${list(packages.map(name => ({ slug: `reference/${name}`, title: `\`${name}\`` })))}`);
-    const { stderr: flags } = go('run', './code/broker/cli', '-h');
-    parts.push(`## Executable flags\n\n${fence('text', flags.replace(/^Usage of .+:/, 'Usage of zlc-broker:').replaceAll('\t', '    '))}`);
+    parts.push([
+      '## Go package reference',
+      '',
+      '| Package | Import path |',
+      '| --- | --- |',
+      ...packages.map(pkg => `| [\`${pkg.name}\`](${url(pkg.slug)}) | \`${pkg.pkg}\` |`),
+    ].join('\n'));
   }
   return parts.join('\n\n');
 }

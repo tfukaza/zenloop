@@ -3,29 +3,26 @@ package yaml_test
 import (
 	"context"
 	"encoding/json"
-	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	codeyaml "github.com/tfukaza/zenloop/code/yaml"
-
 	"github.com/tfukaza/zenloop/code"
+	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
+	codeyaml "github.com/tfukaza/zenloop/code/yaml"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
 func TestHarnessYAMLSelectsCompiledModel(t *testing.T) {
-	available := false
-	for _, name := range code.Providers() {
-		available = available || name == "anthropic"
-	}
-	if !available {
+	if !slices.Contains(code.Providers(), "anthropic") {
 		t.Skip("Anthropic adapter excluded by build tags")
 	}
 
@@ -193,7 +190,7 @@ func TestFullReloadRetainsDeniedBuiltinCatalogWithoutEnablingIt(t *testing.T) {
 	if enabled, known := s.Capabilities().Tools["bash"]; !known || enabled {
 		t.Fatalf("denied tool state: %+v", s.Capabilities().Tools)
 	}
-	h, err := s.Update(t.Context(), sdk.AgentUpdate{Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": true}}})
+	h, err := s.Update(t.Context(), sdk.AgentUpdate{Capabilities: capability.Update{Tools: map[string]bool{"bash": true}}})
 	if err == nil {
 		_, err = h.Wait(t.Context())
 	}
@@ -201,7 +198,7 @@ func TestFullReloadRetainsDeniedBuiltinCatalogWithoutEnablingIt(t *testing.T) {
 		t.Fatal("denied builtin re-enabled")
 	}
 	replacements := s.Definition().Tools
-	h, err = s.Update(t.Context(), sdk.AgentUpdate{Tools: &replacements, Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": true}}})
+	h, err = s.Update(t.Context(), sdk.AgentUpdate{Tools: &replacements, Capabilities: capability.Update{Tools: map[string]bool{"bash": true}}})
 	if err == nil {
 		_, err = h.Wait(t.Context())
 	}
@@ -211,4 +208,138 @@ func TestFullReloadRetainsDeniedBuiltinCatalogWithoutEnablingIt(t *testing.T) {
 	if s.Capabilities().Tools["bash"] || s.Parameters().SystemPrompt != "NEW" {
 		t.Fatal("rejected enable changed configuration")
 	}
+}
+
+func TestReloadTargetsInvokingFileAgentAndPreservesExistingSiblings(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ncompaction: {enabled: false}\nsystem_prompt: ROOT OLD\ntools: []\nsubagents: [child]\n")
+	childFile := ".zenloop/agents/child.md"
+	writeChild := func(prompt string) {
+		writeHarnessFile(t, dir, childFile, "---\nname: child\ndescription: Child\ntools: []\nsubagents: []\n---\n"+prompt)
+	}
+	writeChild("CHILD OLD")
+	m := harnessModel(func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
+	})
+	root, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m, ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return m, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close(context.Background()) })
+	children, err := root.Spawn(sdk.SpawnRequest{Name: "child", Instruction: "task"}, sdk.SpawnRequest{Name: "child", Instruction: "task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, sibling := children[0], children[1]
+	writeChild("CHILD NEW")
+	if _, err := reloadForTest(t.Context(), child); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WaitIdle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if child.Parameters().SystemPrompt != "CHILD NEW" || sibling.Parameters().SystemPrompt != "CHILD OLD" || root.Parameters().SystemPrompt != "ROOT OLD" {
+		t.Fatalf("reload escaped invoking agent: root=%q child=%q sibling=%q", root.Parameters().SystemPrompt, child.Parameters().SystemPrompt, sibling.Parameters().SystemPrompt)
+	}
+	writeHarnessFile(t, dir, childFile, "broken frontmatter")
+	if _, err := reloadForTest(t.Context(), child); err == nil {
+		t.Fatal("malformed source reload succeeded")
+	}
+	if child.Parameters().SystemPrompt != "CHILD NEW" {
+		t.Fatal("failed reload changed child configuration")
+	}
+}
+
+// reloadForTest waits for validation so rejection assertions observe application.
+func reloadForTest(ctx context.Context, s *sdk.Session) (*sdk.OperationHandle, error) {
+	h, err := s.Reload(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, err = h.Wait(ctx)
+	return h, err
+}
+
+func TestSavedChildReloadUsesNamedDefinition(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: child-model}\noutput_schema: {type: object, properties: {ok: {type: boolean}}}\nsubagents: [reviewer]\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/reviewer.yaml", "version: 1\nkind: Agent\nname: reviewer\nsystem_prompt: Original review\nsystem_prompt_sections: [identity]\n")
+	cfg := codeyaml.SessionConfig{
+		WorkingDir: dir, ResolveModel: func(_ context.Context, definition code.ModelDefinition) (model.Model, error) {
+			return recipeTestModel(definition.ID), nil
+		},
+		RootOverrides: agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ID: new("root-model")}},
+	}
+	setup, _, _, err := codeyaml.OpenSession(t.Context(), cfg, codeyaml.OpenOptions{Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := setup.Root.Subagents[0]
+	if setup.Root.OutputSchema == nil || child.OutputSchema != nil {
+		t.Fatal("fixture must give the root a schema and the child no schema")
+	}
+	writeHarnessFile(t, dir, ".zenloop/agents/reviewer.yaml", "version: 1\nkind: Agent\nname: reviewer\nsystem_prompt: Updated review\nsystem_prompt_sections: [skills]\n")
+	patch, err := child.Callbacks.ReloadConfig(t.Context(), child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.OutputSchema == nil || *patch.OutputSchema != nil || *patch.Parameters.SystemPrompt != "Updated review" || (*patch.Parameters.Model).ModelID() != "child-model" {
+		t.Fatalf("child reload did not preserve its own binding: %+v", patch)
+	}
+	if patch.Parameters.SystemPromptSections == nil || !slices.Equal(*patch.Parameters.SystemPromptSections, []string{"skills"}) {
+		t.Fatalf("child reload dropped section overrides: %+v", patch.Parameters)
+	}
+	bound, _, _, err := codeyaml.OpenSession(t.Context(), cfg, codeyaml.OpenOptions{Recipe: patch.CheckpointBinding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebound, err := bound.Config.RestoreAgent(t.Context(), sdk.AgentCheckpoint{Name: child.Name, Binding: patch.CheckpointBinding})
+	if err != nil || rebound.OutputSchema != nil || rebound.Parameters.SystemPrompt != "Updated review" || rebound.Parameters.Model.ModelID() != "child-model" {
+		t.Fatalf("rebound child: %+v, %v", rebound, err)
+	}
+	if !slices.Equal(rebound.Parameters.SystemPromptSections, []string{"skills"}) {
+		t.Fatalf("rebound child dropped section overrides: %+v", rebound.Parameters)
+	}
+}
+
+func TestSavedSkillResolvesFromSessionDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\nskills: [project-only]\n")
+	path := writeHarnessFile(t, dir, ".agents/skills/project-only/SKILL.md", "---\nname: project-only\ndescription: Project fixture\n---\nReview changes.")
+	writeHarnessFile(t, dir, ".agents/skills/unassigned/SKILL.md", "---\nname: unassigned\ndescription: Unassigned fixture\n---\nPrivate instructions")
+	model := harnessModel(func(context.Context, model.Request) (model.Response, error) {
+		t.Error("binding ran inference")
+		return model.Response{}, nil
+	})
+	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: model}
+	_, recipe, _, err := codeyaml.OpenSession(t.Context(), cfg, codeyaml.OpenOptions{Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "invalid: [")
+	setup, _, _, err := codeyaml.OpenSession(t.Context(), cfg, codeyaml.OpenOptions{Recipe: recipe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := sdk.NewSession(t.Context(), setup.Root, setup.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close(context.Background()) })
+	if skills := session.EffectiveDefinition().Skills; len(skills) != 1 || skills[0].Name != "project-only" {
+		t.Fatalf("saved recipe enabled the wrong skills: %+v", skills)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := codeyaml.OpenSession(t.Context(), cfg, codeyaml.OpenOptions{Recipe: recipe}); err == nil || !strings.Contains(err.Error(), "saved skill") {
+		t.Fatalf("missing saved skill: %v", err)
+	}
+}
+
+type recipeTestModel string
+
+func (m recipeTestModel) ModelID() string { return string(m) }
+func (m recipeTestModel) Generate(context.Context, model.Request) (model.Response, error) {
+	panic("binding must not run inference")
 }

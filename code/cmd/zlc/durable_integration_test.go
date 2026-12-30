@@ -172,7 +172,7 @@ IFS= read -r _ <&3`, gateURL.Port())
 		t.Fatal(err)
 	}
 
-	const sessions = "/api/v2/sessions"
+	const sessions = "/api/v1/sessions"
 	path := sessions + "/" + id
 	agentPath := path + "/agents/" + id
 	worker, stop := startDurableWorker(t, ctx, binary, project)
@@ -243,9 +243,9 @@ IFS= read -r _ <&3`, gateURL.Port())
 		}
 	}
 	var agents []api.ProjectAgent
-	request("GET", "/api/v2/agents", "", 200, &agents)
+	request("GET", "/api/v1/agents", "", 200, &agents)
 	if successes != 1 || conflicts != 1 || loaded.ID != id || loaded.RootAgentID != id ||
-		len(agents) != 1 || agents[0].ID != id || agents[0].Inbox == "" {
+		len(agents) != 1 || agents[0].ID != id {
 		t.Fatalf("concurrent restore: %d successful, %d conflicting, loaded=%+v, agents=%+v", successes, conflicts, loaded, agents)
 	}
 	var appliedReceipt, queuedReceipt api.Receipt
@@ -383,9 +383,12 @@ func startDurableWorker(t *testing.T, ctx context.Context, binary, project strin
 				if err := cmd.Process.Kill(); err != nil {
 					t.Errorf("kill worker: %v", err)
 				}
+				// Keep stdin open until the worker exits so EOF cannot trigger graceful shutdown.
+				_ = cmd.Wait()
+				return
 			}
 			_ = in.Close()
-			if err := cmd.Wait(); err != nil && !kill {
+			if err := cmd.Wait(); err != nil {
 				t.Errorf("worker shutdown: %v", err)
 			}
 		})
@@ -395,7 +398,7 @@ func startDurableWorker(t *testing.T, ctx context.Context, binary, project strin
 		t.Fatal(err)
 	}
 	var ready api.Ready
-	if err := json.NewDecoder(bufio.NewReader(out)).Decode(&ready); err != nil || ready.URL == "" || ready.Version != 2 {
+	if err := json.NewDecoder(bufio.NewReader(out)).Decode(&ready); err != nil || ready.URL == "" || ready.Version != 1 {
 		t.Fatalf("worker readiness: %+v, %v", ready, err)
 	}
 	return brokerTestWorker{url: strings.TrimSuffix(ready.URL, "/")}, stop

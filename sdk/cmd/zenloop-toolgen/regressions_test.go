@@ -132,6 +132,12 @@ func TestConstraintsCannotContradictGoWireTypes(t *testing.T) {
 		"uint8 widened maximum":     `uint8 ` + "`schema:\"maximum=256\"`",
 		"int8 widened minimum":      `int8 ` + "`schema:\"minimum=-129\"`",
 		"reversed bounds":           `int ` + "`schema:\"minimum=3,maximum=2\"`",
+		"removed float bound":       `float64 ` + "`schema:\"maximum=none\"`",
+		"removed then widened":      `uint8 ` + "`schema:\"maximum=none,maximum=256\"`",
+		"maximum below removed":     `int8 ` + "`schema:\"minimum=none,maximum=-200\"`",
+		"minimum above removed":     `uint8 ` + "`schema:\"maximum=none,minimum=300\"`",
+		"nullable below removed":    `*int8 ` + "`schema:\"minimum=none,maximum=-200\"`",
+		"repeated constraint":       `int ` + "`schema:\"minimum=1,minimum=2\"`",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := fixture(t, map[string]string{"tool.go": unsupportedFieldFixture(field)})
@@ -210,4 +216,52 @@ func TestConstraintOrder(t *testing.T) {
 	dir := fixture(t, map[string]string{"tool.go": source, "tool_test.go": runtime})
 	requireGenerate(t, dir, "./...")
 	testFixture(t, dir)
+}
+
+func TestNoneRemovesIntegerBoundDerivedFromGoType(t *testing.T) {
+	source := `package fixture
+import "github.com/tfukaza/zenloop/sdk/tool"
+type OpenInput struct {
+ Limit *int ` + "`json:\"limit,omitempty\" schema:\"nullable=false,minimum=1,maximum=none\"`" + `
+ Small int8 ` + "`json:\"small\" schema:\"maximum=none,minimum=none\"`" + `
+ Nullable *int8 ` + "`json:\"nullable\" schema:\"minimum=none\"`" + `
+}
+const OpenName = "open"
+const OpenDescription = "Open advertises integers without bounds derived from Go types."
+
+type Open struct{}
+func (Open) Run(ctx tool.Context,input OpenInput)(struct{},error){return struct{}{},ctx.Err()}
+`
+	runtime := `package fixture
+import (
+ "encoding/json"
+ "testing"
+ "github.com/tfukaza/zenloop/sdk/model"
+ "github.com/tfukaza/zenloop/sdk/tool"
+)
+func TestOpenBounds(t *testing.T) {
+ raw,err:=json.Marshal(Open{}.Definition().Parameters["properties"]);if err!=nil{t.Fatal(err)}
+ const want = ` + "`" + `{"limit":{"minimum":1,"type":"integer"},"nullable":{"anyOf":[{"maximum":127,"type":"integer"},{"type":"null"}]},"small":{"type":"integer"}}` + "`" + `
+ if string(raw)!=want{t.Fatalf("advertised bounds: got %s want %s",raw,want)}
+ registry,err:=tool.NewRegistry([]tool.Tool{Open{}});if err!=nil{t.Fatal(err)}
+ for _,tc:=range []struct { arguments string; advertised, decodable bool }{
+  {"{\"small\":0,\"nullable\":null}",true,true},
+  {"{\"small\":0,\"nullable\":null,\"limit\":1}",true,true},
+  {"{\"small\":0,\"nullable\":null,\"limit\":0}",false,false},
+  {"{\"small\":0,\"nullable\":null,\"limit\":9223372036854775808}",true,false},
+  {"{\"small\":300,\"nullable\":null}",true,false},
+  {"{\"small\":-300,\"nullable\":null}",true,false},
+  {"{\"small\":0,\"nullable\":-300}",true,false},
+  {"{\"small\":0,\"nullable\":128}",false,false},
+ }{
+  call:=model.NewToolCall(model.ToolCallInput{Name:"open",Arguments:json.RawMessage(tc.arguments)})
+  if err:=registry.ValidateCall(call);(err==nil)!=tc.advertised{t.Fatalf("schema validation of %s: %v",tc.arguments,err)}
+  if _,err:=registry.Invoke(tool.Context{Context:t.Context()},call);(err==nil)!=tc.decodable{t.Fatalf("invocation of %s: %v",tc.arguments,err)}
+ }
+}
+`
+	dir := fixture(t, map[string]string{"tool.go": source, "tool_test.go": runtime})
+	requireGenerate(t, dir, "./...")
+	testFixture(t, dir)
+	requireGenerate(t, dir, "-check", "./...")
 }

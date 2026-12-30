@@ -55,13 +55,13 @@ func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
 			return nil, c.Err()
 		}
 	}}}})
-	first, err := sdk.StartTaskForTest(s, "start")
+	first, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
 	awaitSignal(t, entered, "tool entry")
 	normal, urgent := "normal", "urgent"
-	n, err := s.Submit(ctx, sdk.Operation{Message: &normal, Urgency: messaging.Normal})
+	n, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: normal}, Urgency: messaging.Normal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := s.Submit(ctx, sdk.Operation{Message: &urgent})
+	u, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: urgent}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,14 +119,14 @@ func TestQueueBacklogAfterEditingAndInvalidPatch(t *testing.T) {
 		}
 		handles = append(handles, h)
 		for _, text := range []string{"one", "two", "three"} {
-			h, err := s.Submit(ctx, sdk.Operation{Message: &text, Urgency: messaging.Normal})
+			h, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: text}, Urgency: messaging.Normal})
 			if err != nil {
 				return err
 			}
 			handles = append(handles, h)
 		}
 		extra := "overflow"
-		if _, err := s.Submit(ctx, sdk.Operation{Message: &extra}); !errors.Is(err, messaging.ErrFull) {
+		if _, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: extra}}); !errors.Is(err, messaging.ErrFull) {
 			t.Errorf("overflow: %v", err)
 		}
 		return nil
@@ -170,7 +170,7 @@ func TestPendingHandleCancellationAndTaskFailure(t *testing.T) {
 			return model.Response{}, c.Err()
 		}
 	})}})
-	first, err := sdk.StartTaskForTest(s, "start")
+	first, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,16 +252,16 @@ func TestBrokerDeliveryUsesTaskAndTurnBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
-	_, err = sdk.StartTaskForTest(s, "start")
+	_, err = startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
 	awaitSignal(t, entered, "model entry")
-	to := s.Inbox()
-	if _, err = sender.Publish(ctx, to, messaging.Outgoing{Body: "normal broker", Urgency: messaging.Normal}); err != nil {
+	to := s.ID()
+	if _, err = sender.Send(ctx, to, messaging.Outgoing{Body: "normal broker", Urgency: messaging.Normal}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = sender.Publish(ctx, to, messaging.Outgoing{Body: "urgent broker", Urgency: messaging.Urgent}); err != nil {
+	if _, err = sender.Send(ctx, to, messaging.Outgoing{Body: "urgent broker", Urgency: messaging.Urgent}); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -279,7 +279,7 @@ func TestBrokerDeliveryUsesTaskAndTurnBoundaries(t *testing.T) {
 	if err = s.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = sender.Publish(ctx, sender.Inbox(), messaging.Outgoing{Body: "still open"}); err != nil {
+	if _, err = sender.Send(ctx, sender.ID(), messaging.Outgoing{Body: "still open"}); err != nil {
 		t.Fatalf("shared broker closed: %v", err)
 	}
 }
@@ -294,7 +294,7 @@ func TestTaskEndSubmissionAndShutdownPending(t *testing.T) {
 		if c.Event.Kind == "task_end" {
 			once.Do(func() {
 				text := "after task"
-				h, err := s.Submit(c, sdk.Operation{Message: &text, Urgency: messaging.Normal})
+				h, err := s.Submit(c, sdk.Operation{Input: &sdk.UserMessage{Text: text}, Urgency: messaging.Normal})
 				if err != nil {
 					t.Error(err)
 				}
@@ -302,7 +302,7 @@ func TestTaskEndSubmissionAndShutdownPending(t *testing.T) {
 			})
 		}
 	}}))
-	first, err := sdk.StartTaskForTest(s, "start")
+	first, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 			for _, msg := range r.Messages().All() {
 				text += msg.Text()
 			}
-			if !strings.Contains(string(text), "[System notice]\nAgent configuration updated.") || !strings.Contains(r.SystemPrompt(), "skills://") {
+			if !strings.Contains(text, "skills/new-skill") || strings.Contains(r.SystemPrompt(), "skills://") {
 				t.Errorf("missing catalog/notice: %+v", r)
 			}
 		}
@@ -375,7 +375,7 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		return tool.Text("ok"), nil
 	}}}})
-	first, err := sdk.StartTaskForTest(s, "start")
+	first, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}

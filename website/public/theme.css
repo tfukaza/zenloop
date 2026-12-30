@@ -40,9 +40,8 @@ a:focus-visible, summary:focus-visible {
   font-display: swap;
 }
 header .brand {
-  font-family: "Geist Sans", sans-serif;
+  font-family: "Geist Serif", Georgia, serif;
   font-size: 23px;
   font-weight: 500;
-  letter-spacing: -1px;
   text-decoration: none;
 }

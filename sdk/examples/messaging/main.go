@@ -1,5 +1,7 @@
-// The standalone broker is explicitly enabled; no model, session, or network is
-// started. Queue design credits are in sdk/messaging's package documentation.
+// Command messaging drives an embedded message broker directly: a direct send,
+// non-draining peeks, a failed and a successful consume, and a channel broadcast
+// with ownership and deletion rules. No model, session, or network is started.
+// Queue design credits are in sdk/messaging's package documentation.
 package main
 
 import (
@@ -41,7 +43,7 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	_, err = lead.Publish(ctx, reviewer.Inbox(), messaging.Outgoing{Body: "Review the queue implementation."})
+	_, err = lead.Send(ctx, reviewer.ID(), messaging.Outgoing{Body: "Review the queue implementation."})
 	if err != nil {
 		return err
 	}
@@ -82,7 +84,7 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	team, err := reviewer.Subscribe(ctx, "team", messaging.ChannelOptions{})
+	team, err := reviewer.CreateChannel(ctx, "team", messaging.ChannelOptions{})
 	if err != nil {
 		return err
 	}
@@ -105,13 +107,13 @@ func run(ctx context.Context) (err error) {
 		return err
 	}
 	fmt.Println("Worker still has its own copy:", len(pending))
-	if err = reviewer.DeleteQueue(ctx, team, messaging.DeleteOptions{}); !errors.Is(err, messaging.ErrNotEmpty) {
+	if err = reviewer.DeleteChannel(ctx, team, messaging.DeleteChannelOptions{}); !errors.Is(err, messaging.ErrNotEmpty) {
 		return fmt.Errorf("expected pending worker copy to prevent deletion, got %v", err)
 	}
 	if err = worker.Unsubscribe(ctx, team); err != nil {
 		return err
 	}
-	if err = reviewer.DeleteQueue(ctx, team, messaging.DeleteOptions{}); err != nil {
+	if err = reviewer.DeleteChannel(ctx, team, messaging.DeleteChannelOptions{}); err != nil {
 		return err
 	}
 	fmt.Println("Worker left; owner deleted the empty channel.")

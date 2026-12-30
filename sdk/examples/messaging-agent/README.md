@@ -7,9 +7,9 @@ go run ./sdk/examples/messaging-agent
 ```
 
 Two real SDK sessions share an explicitly constructed embedded broker. Scripted
-models issue selected `subscribe`, `publish`, and `peek_messages` tool calls without
-network inference, credentials, or cost. Broker binding exposes no tools on its own.
-The host joins the receiver to a channel, inspects pending input, and explicitly
+models issue selected `subscribe`, `send_dm`, `publish`, and `peek_messages` tool calls without
+network inference, credentials, or cost. The scripted lead sends by agent ID
+and broadcasts by channel ID. The host creates the channel with the receiver as its first subscriber, inspects pending input, and explicitly
 inserts it into retained history before starting the receiver's model task.
 
 Idle inbox wakeups are disabled in this example. Active tasks still receive messages

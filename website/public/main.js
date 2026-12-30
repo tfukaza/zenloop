@@ -1,29 +1,21 @@
 const canvas = document.querySelector("canvas");
-const word = document.querySelector(".wordmark");
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
 function fallback(error) {
   console.warn("Sand scene unavailable:", error);
   canvas.classList.add("fallback");
-  word.classList.remove("physical-wordmark");
-  word.style.opacity = 1;
 }
 
 try {
-  const [{ Sand, StrokeQueue }, { GardenRenderer }, { Letters }, fontResponse] =
-    await Promise.all([
-      import("./sand.js"),
-      import("./renderer.js"),
-      import("./letters.js"),
-      fetch("./assets/geist-serif-glyphs.json"),
-    ]);
-  if (!fontResponse.ok) throw Error("Could not load Geist Serif geometry");
-  const font = await fontResponse.json();
+  const [{ Sand, StrokeQueue }, { GardenRenderer }] = await Promise.all([
+    import("./sand.js"),
+    import("./renderer.js"),
+  ]);
   const sand = new Sand(),
     input = new StrokeQueue(),
     view = new GardenRenderer(canvas, sand);
-  const letters = await Letters.create(sand, font.glyphs, view.scene);
-  word.classList.add("physical-wordmark");
+  const ringCount = 10, delay = 0.28, duration = 1.5;
+  const introEnd = (ringCount - 1) * delay + duration;
   let time = 0,
     previous = 0,
     accumulator = 0,
@@ -33,10 +25,9 @@ try {
   const center = { x: sand.width / 2, y: sand.height / 2 };
   let keyboard = { ...center };
   function rakeIntro(old, t) {
-    for (let ring = 0; ring < 10; ring++) {
+    for (let ring = 0; ring < ringCount; ring++) {
       const r = 12 + ring * 15,
-        start = ring * 0.28,
-        duration = 1.5;
+        start = ring * delay;
       const a = Math.max(0, Math.min(1, (old - start) / duration)),
         b = Math.max(0, Math.min(1, (t - start) / duration));
       if (b <= a) continue;
@@ -51,45 +42,17 @@ try {
         );
       }
     }
-    if (t > 4.1 && old < 5.7) {
-      const a = Math.max(0, Math.min(1, (old - 4.1) / 1.6)),
-        b = Math.max(0, Math.min(1, (t - 4.1) / 1.6));
-      for (
-        let x = a * (sand.width + 16) - 8;
-        x < b * (sand.width + 16) - 8;
-        x += 0.7
-      )
-        for (let y = center.y - 12; y <= center.y + 12; y += 2)
-          sand.tool(x, y, 2);
-    }
   }
-  function settledOpening() {
-    for (let t = 1 / 60; t < 5.8; t += 1 / 60) {
-      rakeIntro(t - 1 / 60, t);
-      sand.settle();
-    }
-    letters.releaseAllSettled();
-    for (let i = 0; i < 120; i++) {
-      letters.step(1 / 60);
-      sand.settle();
-    }
-    sand.px.fill(0);
-    sand.py.fill(0);
-    time = 10;
+  if (reduced.matches) {
+    rakeIntro(0, introEnd);
+    for (let i = 0; i < 60; i++) sand.settle();
     scriptedRake = false;
   }
-  if (reduced.matches) settledOpening();
   function step(dt) {
     const old = time;
     time += dt;
-    if (scriptedRake && old < 5.8) rakeIntro(old, time);
-    for (let i = 0; i < 7; i++)
-      if (time >= 5.9 + i * 0.24) letters.release(i, reduced.matches);
-    input.consume(dt, (a, b, duration) => {
-      sand.stroke(a, b, 2.3, duration);
-      letters.rake(a, b, duration);
-    });
-    letters.step(dt);
+    if (scriptedRake && old < introEnd) rakeIntro(old, time);
+    input.consume(dt, (a, b, duration) => sand.stroke(a, b, 2.3, duration));
     sand.settle(dt);
   }
   function frame(now) {
@@ -161,8 +124,6 @@ try {
     if (reduced.matches) {
       sand.px.fill(0);
       sand.py.fill(0);
-      letters.releaseAllSettled();
-      time = Math.max(time, 10);
       scriptedRake = false;
     }
   });
@@ -172,32 +133,16 @@ try {
     input.clear();
     fallback("Graphics context lost");
   });
-  window.addEventListener(
-    "pagehide",
-    () => {
-      stopped = true;
-      letters.dispose();
-    },
-    { once: true },
-  );
-  // Read-only diagnostics and deterministic stepping are opt-in for local checks.
+  // Expose diagnostics and deterministic stepping for local browser checks.
   if (new URLSearchParams(location.search).has("debug"))
     window.gardenDebug = {
       sand,
-      letters,
       view,
       input,
       step,
       snapshot: () => ({
         time,
         volume: sand.volume(),
-        letters: letters.items.map((i) => ({
-          char: i.char,
-          active: i.active,
-          position: i.body.translation(),
-          rotation: i.body.rotation(),
-          velocity: i.body.linvel(),
-        })),
         drawCalls: view.renderer.info.render.calls,
       }),
     };

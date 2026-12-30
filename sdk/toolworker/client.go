@@ -51,7 +51,7 @@ func Dial(ctx context.Context, config ClientConfig) (*Client, error) {
 	if limitErr != nil {
 		return nil, limitErr
 	}
-	ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs("zenloop-max-payload", strconv.Itoa(limit)))
+	ctx = metadata.NewOutgoingContext(ctx, metadata.Pairs(maxPayloadHeader, strconv.Itoa(limit)))
 	if config.Endpoint == "" {
 		return nil, fmt.Errorf("worker endpoint required")
 	}
@@ -68,7 +68,7 @@ func Dial(ctx context.Context, config ClientConfig) (*Client, error) {
 	contracts := make([]*wire.Contract, 0, len(config.Tools))
 	for _, name := range originals.Names() {
 		t, _ := originals.Lookup(name)
-		base := executionBase(t)
+		base := tool.BusinessTool(t)
 		hash, e := fingerprint(base)
 		if e != nil {
 			return nil, e
@@ -107,7 +107,7 @@ func Dial(ctx context.Context, config ClientConfig) (*Client, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("worker returned empty session ID")
 	}
-	values := headers.Get("zenloop-max-payload")
+	values := headers.Get(maxPayloadHeader)
 	if len(values) != 1 {
 		_ = conn.Close()
 		return nil, fmt.Errorf("worker did not negotiate payload limit")
@@ -122,7 +122,7 @@ func Dial(ctx context.Context, config ClientConfig) (*Client, error) {
 	c := &Client{scopedTools: slices.Clone(config.ScopedTools), nestedTools: slices.Clone(config.NestedTools), maxPayloadBytes: limit, tracing: config.Tracing, conn: conn, rpc: rpc, session: opened.SessionId, ctx: lifetime, cancel: cancel, done: make(chan struct{})}
 	for _, name := range originals.Names() {
 		original, _ := originals.Lookup(name)
-		proxy := remoteTool{client: c, name: name, definition: executionBase(original).Definition()}
+		proxy := remoteTool{client: c, name: name, definition: tool.BusinessTool(original).Definition()}
 		bound, e := tool.Rebind(original, proxy)
 		if e != nil {
 			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -196,14 +196,14 @@ func (t remoteTool) Execute(c tool.Context, args json.RawMessage) (tool.Result, 
 	stop := context.AfterFunc(t.client.ctx, cancel)
 	defer stop()
 	id := rand.Text()
-	ctx, span := t.client.tracing.StartSpan(ctx, tracing.Operation{Name: "worker.Execute", Kind: "worker_rpc", Attributes: map[string]string{"execution_id": id, "tool": t.name}})
-	outcome := "error"
+	ctx, span := t.client.tracing.StartSpan(ctx, tracing.Operation{Name: "worker.Execute", Kind: tracing.KindWorkerRPC, Attributes: map[string]string{"execution_id": id, "tool": t.name}})
+	outcome := tracing.OutcomeError
 	resultAttributes := map[string]string{}
 	defer func() {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			outcome = "timeout"
+			outcome = tracing.OutcomeTimeout
 		} else if errors.Is(ctx.Err(), context.Canceled) {
-			outcome = "canceled"
+			outcome = tracing.OutcomeCanceled
 		}
 		span.End(tracing.Result{Outcome: outcome, Attributes: resultAttributes})
 	}()
@@ -217,7 +217,7 @@ func (t remoteTool) Execute(c tool.Context, args json.RawMessage) (tool.Result, 
 	}
 	for _, name := range t.client.nestedTools {
 		if c.AllowTool != nil && c.AllowTool(name) {
-			outgoing = metadata.AppendToOutgoingContext(outgoing, "zenloop-nested-tool", name)
+			outgoing = metadata.AppendToOutgoingContext(outgoing, nestedToolHeader, name)
 		}
 	}
 	if parent := tracing.Traceparent(ctx); parent != "" {
@@ -227,9 +227,9 @@ func (t remoteTool) Execute(c tool.Context, args json.RawMessage) (tool.Result, 
 	if err != nil {
 		code := status.Code(err)
 		if code == codes.DeadlineExceeded {
-			outcome = "timeout"
+			outcome = tracing.OutcomeTimeout
 		} else if code == codes.Canceled {
-			outcome = "canceled"
+			outcome = tracing.OutcomeCanceled
 		}
 		unknown := code != codes.InvalidArgument && code != codes.PermissionDenied && code != codes.NotFound && code != codes.FailedPrecondition
 		resultAttributes["outcome_unknown"] = fmt.Sprint(unknown)
@@ -256,6 +256,6 @@ func (t remoteTool) Execute(c tool.Context, args json.RawMessage) (tool.Result, 
 	if response.ToolError != nil {
 		return result, &ToolError{Message: response.GetToolError()}
 	}
-	outcome = "success"
+	outcome = tracing.OutcomeSuccess
 	return result, nil
 }

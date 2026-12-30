@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
     Object.defineProperty(window, "EventSource", { value: Events });
   });
   let secondLoaded = false;
-  await page.route("**/api/v2/**", async (route) => {
+  await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     let body: unknown = {};
     if (path.endsWith("/projects"))
@@ -41,7 +41,7 @@ test.beforeEach(async ({ page }) => {
           background: [],
         },
       ];
-    else if (path === "/api/v2/projects/p/sessions/second-session/restore") {
+    else if (path === "/api/v1/projects/p/sessions/second-session/restore") {
       expect(route.request().method()).toBe("POST");
       secondLoaded = true;
     } else if (path.includes("/agents/")) {

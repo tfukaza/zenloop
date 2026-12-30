@@ -3,10 +3,12 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path"
@@ -38,9 +40,21 @@ var versions atomic.Uint64
 // New creates an empty namespace catalog.
 func New() *FS { return &FS{entries: make(map[string]entry), version: versions.Add(1)} }
 
+// SkillsNamespace and DocsNamespace are the roots of the supported resource namespaces.
+const (
+	SkillsNamespace = "skills://"
+	DocsNamespace   = "docs://"
+)
+
 // IsURI reports whether name uses a supported resource namespace.
 func IsURI(name string) bool {
-	return strings.HasPrefix(name, "skills://") || strings.HasPrefix(name, "docs://")
+	return strings.HasPrefix(name, SkillsNamespace) || strings.HasPrefix(name, DocsNamespace)
+}
+
+// IsNamespaceRoot reports whether name is exactly a namespace root. Roots are
+// directories that exist in every catalog without an entry of their own.
+func IsNamespaceRoot(name string) bool {
+	return name == SkillsNamespace || name == DocsNamespace
 }
 
 func valid(name string) bool {
@@ -51,19 +65,37 @@ func valid(name string) bool {
 	return tail == "" || fs.ValidPath(tail)
 }
 
-// Mount snapshots source beneath a canonical namespace prefix. Conflicts fail.
-func (f *FS) Mount(ctx context.Context, prefix string, source fs.FS) error {
+// ErrMountRootMissing indicates that a mount source had no root directory.
+var ErrMountRootMissing = errors.New("resource mount root is missing")
+
+// Mount snapshots sources beneath a canonical namespace prefix. The catalog
+// changes only after every nonnil source is walked without conflicts.
+func (f *FS) Mount(ctx context.Context, prefix string, sources ...fs.FS) error {
 	if f.sealed {
 		return fmt.Errorf("resource catalog is sealed")
 	}
-	if source == nil {
-		return nil
+	added := make(map[string]entry)
+	for _, source := range sources {
+		if source == nil {
+			continue
+		}
+		if err := f.stageMount(ctx, prefix, source, added); err != nil {
+			return err
+		}
 	}
+	maps.Copy(f.entries, added)
+	return nil
+}
+
+func (f *FS) stageMount(ctx context.Context, prefix string, source fs.FS, added map[string]entry) error {
 	if !valid(prefix) {
 		return fmt.Errorf("invalid resource prefix %q", prefix)
 	}
 	return fs.WalkDir(source, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if name == "." && d == nil && errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("%w: %w", ErrMountRootMissing, err)
+			}
 			return err
 		}
 		if err := ctx.Err(); err != nil {
@@ -78,7 +110,7 @@ func (f *FS) Mount(ctx context.Context, prefix string, source fs.FS) error {
 		uri := prefix
 		if name != "." {
 			uri = strings.TrimRight(prefix, "/") + "/" + name
-			if strings.HasSuffix(prefix, "://") {
+			if IsNamespaceRoot(prefix) {
 				uri = prefix + name
 			}
 		}
@@ -89,13 +121,17 @@ func (f *FS) Mount(ctx context.Context, prefix string, source fs.FS) error {
 		if err != nil {
 			return err
 		}
-		if old, ok := f.entries[uri]; ok {
+		old, ok := added[uri]
+		if !ok {
+			old, ok = f.entries[uri]
+		}
+		if ok {
 			if old.info.IsDir() && info.IsDir() {
 				return nil
 			}
 			return fmt.Errorf("conflicting resource %s", uri)
 		}
-		f.entries[uri] = entry{source, name, info}
+		added[uri] = entry{source, name, info}
 		return nil
 	})
 }
@@ -141,7 +177,7 @@ func (f *FS) Stat(name string) (fs.FileInfo, error) {
 	if f == nil || !valid(name) {
 		return nil, fmt.Errorf("invalid resource path %q", name)
 	}
-	if name == "skills://" || name == "docs://" {
+	if IsNamespaceRoot(name) {
 		return virtualInfo{name: name, dir: true}, nil
 	}
 	e, ok := f.entries[name]
@@ -159,7 +195,7 @@ func (f *FS) Paths(root string, directories bool) ([]string, error) {
 	if f == nil || !valid(root) {
 		return nil, fmt.Errorf("invalid resource path %q", root)
 	}
-	if _, err := f.Stat(root); err != nil && root != "skills://" && root != "docs://" {
+	if _, err := f.Stat(root); err != nil && !IsNamespaceRoot(root) {
 		return nil, err
 	}
 	var out []string
@@ -283,19 +319,6 @@ func (f *FS) CopyNamespace(other *FS, prefix string) {
 	}
 }
 
-// HasFiles reports whether a namespace contains any files.
-func (f *FS) HasFiles(prefix string) bool {
-	if f == nil {
-		return false
-	}
-	for name, e := range f.entries {
-		if strings.HasPrefix(name, prefix) && !e.info.IsDir() {
-			return true
-		}
-	}
-	return false
-}
-
 // Seal prevents further catalog mutation before sharing with tools.
 func (f *FS) Seal() { f.sealed = true }
 
@@ -409,7 +432,7 @@ func (f *FS) MountMembers(prefix string, source fs.FS, members []Member) {
 		name := ""
 		if member.URI == prefix {
 			name = "."
-		} else if strings.HasSuffix(prefix, "://") {
+		} else if IsNamespaceRoot(prefix) {
 			name, _ = strings.CutPrefix(member.URI, prefix)
 		} else {
 			name, _ = strings.CutPrefix(member.URI, prefix+"/")

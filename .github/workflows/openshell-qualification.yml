@@ -9,10 +9,10 @@ jobs:
       - name: Build trusted workload images
         run: |
           docker build -f code/Dockerfile -t zenloop-code:demo .
-          docker build -f code/examples/deployment/Dockerfile -t zenloop-deployment-example:demo .
+          docker build -f docs/examples/deployment/workload/Dockerfile -t zenloop-deployment-example:demo .
       - name: Qualify an isolated synthetic OpenShell deployment
         run: >-
-          python3 code/examples/deployment/qualify_openshell.py
+          python3 -m docs.examples.deployment.openshell.qualify_openshell
           --openshell "$(command -v openshell)"
           --gateway-binary "$(command -v openshell-gateway)"
           --openssl "$(command -v openssl)"

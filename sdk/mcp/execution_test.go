@@ -1,22 +1,29 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
 	protocol "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	zenmcp "github.com/tfukaza/zenloop/sdk/mcp"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	"github.com/tfukaza/zenloop/sdk/tool/background"
 	"github.com/tfukaza/zenloop/sdk/work"
-	"strings"
-	"sync/atomic"
-	"testing"
-	"time"
 )
 
 func TestModelChoiceWrapsComposedSchemaWithoutChangingBusinessBackground(t *testing.T) {
@@ -35,10 +42,27 @@ func TestModelChoiceWrapsComposedSchemaWithoutChangingBusinessBackground(t *test
 	})
 	server := localServer(t, s, "")
 	client := connectLocal(t, map[string]zenmcp.ServerConfig{"alpha": {URL: server.URL}})
+	connected, ok := client.Server("alpha")
+	if !ok || len(connected.Tools) != 1 || len(connected.Helpers) != 0 {
+		t.Fatalf("tool-only MCP server advertised the wrong catalog: %+v", connected)
+	}
 	candidate := adapter(t, client, "mcp__alpha__echo")
 	wrapped, err := tool.WithExecution(candidate, tool.ExecutionOptions{Mode: tool.ModelChoice})
 	if err != nil {
 		t.Fatal(err)
+	}
+	rebound, err := tool.Rebind(candidate, tool.BusinessTool(candidate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reboundScheduled, err := tool.WithExecution(rebound, tool.ExecutionOptions{Mode: tool.ModelChoice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelSchema, _ := json.Marshal(wrapped.Definition().Parameters)
+	reboundSchema, _ := json.Marshal(reboundScheduled.Definition().Parameters)
+	if !bytes.Equal(modelSchema, reboundSchema) {
+		t.Fatalf("rebinding changed model-choice schema: %s vs %s", modelSchema, reboundSchema)
 	}
 	registry, err := tool.NewRegistry([]tool.Tool{wrapped})
 	if err != nil {
@@ -68,6 +92,24 @@ func TestModelChoiceWrapsComposedSchemaWithoutChangingBusinessBackground(t *test
 	prepared, err := registry.PrepareCall(model.NewToolCall(model.ToolCallInput{Name: name, Arguments: json.RawMessage(`{"arguments":{"value":7,"background":"business"},"background":true}`)}))
 	if err != nil || !prepared.Background || strings.Contains(string(prepared.Arguments), `"arguments"`) {
 		t.Fatalf("model-choice preparation: %+v %v", prepared, err)
+	}
+	session, err := sdk.NewSession(t.Context(), &sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: mcpModelFunc(func(context.Context, model.Request) (model.Response, error) {
+			return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
+		})},
+		Tools: []tool.Tool{wrapped},
+	}, sdk.SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close(context.Background()) })
+	run, err := session.StartTool(name, json.RawMessage(`{"value":7,"background":"business"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostResult, err := run.Wait(t.Context())
+	if err != nil || !strings.Contains(string(hostResult.Data), `"background":"business"`) {
+		t.Fatalf("host tool result: %s, %v", hostResult.Data, err)
 	}
 	background, err := tool.WithExecution(candidate, tool.ExecutionOptions{Mode: tool.BackgroundOnly})
 	if err != nil {
@@ -161,7 +203,7 @@ func TestNativeMCPBackgroundCallUsesSharedHooksAndWaitTool(t *testing.T) {
 			t.Errorf("hook identity/business args: %+v", c)
 		}
 	}
-	agent, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{wrapped, builtin.WaitTool{}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+	agent, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{wrapped, background.WaitTool{}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
 		if c.ToolName == name {
 			before.Add(1)
 			hook(c)
@@ -253,7 +295,7 @@ func TestUnloadedMCPCodeInvocationUsesSharedPolicyAndHooks(t *testing.T) {
 				}
 				return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
 			})
-			recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name}}, DeferredTools: []tool.Tool{remote}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+			recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name}}, DeferredTools: []sdk.DeferredTool{{Tool: remote}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
 				if c.ToolName == name {
 					hooks.Add(1)
 				}
@@ -363,7 +405,7 @@ func TestCodeMCPModelChoiceReturnsHandleUsableByWaitTool(t *testing.T) {
 		}
 		return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
 	})
-	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name, arguments: json.RawMessage(`{"arguments":{},"background":true}`)}, builtin.WaitTool{}}, DeferredTools: []tool.Tool{wrapped}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name, arguments: json.RawMessage(`{"arguments":{},"background":true}`)}, background.WaitTool{}}, DeferredTools: []sdk.DeferredTool{{Tool: wrapped}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
 		if c.ToolName == name {
 			before.Add(1)
 			if c.WorkID == "" || string(c.Arguments) != `{}` {
@@ -418,5 +460,218 @@ func TestInputAndOutputLocalSchemaReferencesRemainIndependent(t *testing.T) {
 	}
 	if _, err := invokeAdapter(t, client, "mcp__alpha__refs", `{"value":"input must stay integer"}`); err == nil {
 		t.Fatal("output $defs replaced input schema")
+	}
+}
+
+func TestRemoteContentPreservesProtocolDataAndProjectsOrderedText(t *testing.T) {
+	s := protocol.NewServer(&protocol.Implementation{Name: "fixture", Version: "1"}, nil)
+	image := []byte("BINARY_PAYLOAD_SENTINEL")
+	s.AddTool(&protocol.Tool{Name: "media", Description: "media", InputSchema: map[string]any{"type": "object"}, Meta: protocol.Meta{"vendor/alwaysLoad": true}}, func(context.Context, *protocol.CallToolRequest) (*protocol.CallToolResult, error) {
+		return &protocol.CallToolResult{Content: []protocol.Content{&protocol.TextContent{Text: "BEFORE"}, &protocol.ImageContent{MIMEType: "image/png", Data: image}, &protocol.TextContent{Text: "AFTER"}}, StructuredContent: map[string]any{"value": "STRUCTURED"}}, nil
+	})
+	s.AddTool(&protocol.Tool{Name: "array", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *protocol.CallToolRequest) (*protocol.CallToolResult, error) {
+		return &protocol.CallToolResult{Content: []protocol.Content{}, StructuredContent: []any{"first", 42}}, nil
+	})
+	s.AddTool(&protocol.Tool{Name: "failure", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *protocol.CallToolRequest) (*protocol.CallToolResult, error) {
+		return &protocol.CallToolResult{IsError: true, Content: []protocol.Content{&protocol.TextContent{Text: "REMOTE_FAILURE_DETAIL"}}, StructuredContent: map[string]any{"reason": "kept"}}, nil
+	})
+	server := localServer(t, s, "")
+	client := connectLocal(t, map[string]zenmcp.ServerConfig{"alpha": {URL: server.URL}})
+	registry, err := tool.NewRegistry(client.Tools())
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(remote string) (tool.Result, error) {
+		return registry.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: adapterName(t, client, "mcp__alpha__"+remote), Arguments: json.RawMessage(`{}`)}))
+	}
+	result, err := invoke("media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Content           []struct{ Type, Text, Data, MimeType string }
+		StructuredContent map[string]any `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(result.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Content) != 3 || got.Content[1].Type != "image" || got.Content[1].Data != base64.StdEncoding.EncodeToString(image) || got.StructuredContent["value"] != "STRUCTURED" {
+		t.Fatalf("protocol content lost: %s", result.Data)
+	}
+	if len(result.Content) != 3 || result.Content[0].Text != "BEFORE" || !strings.Contains(result.Content[1].Text, "invalid or unsupported image") || result.Content[2].Text != "AFTER" {
+		t.Fatalf("model content ordering: %+v", result.Content)
+	}
+	for _, part := range result.Content {
+		if strings.Contains(part.Text, base64.StdEncoding.EncodeToString(image)) || strings.Contains(part.Text, "BINARY_PAYLOAD_SENTINEL") {
+			t.Fatal("binary payload leaked into textual projection")
+		}
+	}
+	meta := tool.Implementation(adapter(t, client, "mcp__alpha__media")).(interface{ RemoteDefinition() json.RawMessage }).RemoteDefinition()
+	if !strings.Contains(string(meta), "vendor/alwaysLoad") {
+		t.Fatalf("vendor metadata discarded: %s", meta)
+	}
+	array, err := invoke("array")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var arrayData struct {
+		StructuredContent []any `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(array.Data, &arrayData); err != nil || len(arrayData.StructuredContent) != 2 || arrayData.StructuredContent[0] != "first" {
+		t.Fatalf("array structured data lost: %s %v", array.Data, err)
+	}
+	failure, err := invoke("failure")
+	if err == nil || !strings.Contains(string(failure.Data), `"isError":true`) || !strings.Contains(string(failure.Data), "REMOTE_FAILURE_DETAIL") || !strings.Contains(string(failure.Data), "kept") {
+		t.Fatalf("remote error lost data: %+v %v", failure, err)
+	}
+}
+
+func TestMCPValidImageBlocksAndBlobs(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	picture := encoded.Bytes()
+	s := protocol.NewServer(&protocol.Implementation{Name: "fixture", Version: "1"}, nil)
+	s.AddTool(&protocol.Tool{Name: "picture", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *protocol.CallToolRequest) (*protocol.CallToolResult, error) {
+		return &protocol.CallToolResult{Content: []protocol.Content{&protocol.TextContent{Text: "before"}, &protocol.ImageContent{MIMEType: "image/png", Data: picture}, &protocol.TextContent{Text: "after"}}}, nil
+	})
+	s.AddResource(&protocol.Resource{URI: "test://image", Name: "image", MIMEType: "image/png"}, func(_ context.Context, r *protocol.ReadResourceRequest) (*protocol.ReadResourceResult, error) {
+		return &protocol.ReadResourceResult{Contents: []*protocol.ResourceContents{{URI: r.Params.URI, MIMEType: "image/png", Blob: picture}}}, nil
+	})
+	server := localServer(t, s, "")
+	client := connectLocal(t, map[string]zenmcp.ServerConfig{"alpha": {URL: server.URL}})
+	registry, err := tool.NewRegistry(client.Tools())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, tool, args string
+		index            int
+	}{
+		{"content block", adapterName(t, client, "mcp__alpha__picture"), `{}`, 1},
+		{"resource blob", "read_mcp_resource", `{"server":"alpha","uri":"test://image"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := registry.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: tc.tool, Arguments: json.RawMessage(tc.args)}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Content) <= tc.index || result.Content[tc.index].Image.Width() != 3 {
+				t.Fatalf("image missing: %+v", result.Content)
+			}
+			var data struct {
+				Content  []struct{ Data string }
+				Contents []struct{ Blob string }
+			}
+			if err := json.Unmarshal(result.Data, &data); err != nil {
+				t.Fatal(err)
+			}
+			retained := ""
+			if len(data.Content) > tc.index {
+				retained = data.Content[tc.index].Data
+			} else if len(data.Contents) > tc.index {
+				retained = data.Contents[tc.index].Blob
+			}
+			if retained != base64.StdEncoding.EncodeToString(picture) {
+				t.Fatalf("protocol data changed: %s", result.Data)
+			}
+		})
+	}
+}
+
+// BenchmarkMCPCatalogMemory measures retained Go-client heap with the server in a
+// separate process. Run with -benchtime=1x for a small catalog-size comparison.
+// The host-retained-B metric excludes external server memory; GC noise can affect it.
+func BenchmarkMCPCatalogMemory(b *testing.B) {
+	for _, count := range []int{0, 100, 1000} {
+		b.Run(fmt.Sprintf("tools_%d", count), func(b *testing.B) {
+			cfg, _ := stdioConfig(b)
+			cfg.Env["ZENLOOP_MCP_TEST_TOOLS"] = strconv.Itoa(count)
+			var retained int64
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				runtime.GC()
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				client, err := zenmcp.Connect(b.Context(), map[string]zenmcp.ServerConfig{"fixture": cfg})
+				if err != nil {
+					b.Fatal(err)
+				}
+				runtime.GC()
+				runtime.ReadMemStats(&after)
+				runtime.KeepAlive(client)
+				retained += int64(after.HeapAlloc) - int64(before.HeapAlloc)
+				if err := client.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(retained)/float64(b.N), "host-retained-B")
+		})
+	}
+}
+
+func TestResourceAndPromptHelpersKeepServerIdentityAndArguments(t *testing.T) {
+	s := protocol.NewServer(&protocol.Implementation{Name: "fixture", Version: "1"}, &protocol.ServerOptions{PageSize: 1})
+	for _, uri := range []string{"fixture://a", "fixture://b"} {
+		uri := uri
+		s.AddResource(&protocol.Resource{URI: uri, Name: uri, MIMEType: "text/plain"}, func(_ context.Context, r *protocol.ReadResourceRequest) (*protocol.ReadResourceResult, error) {
+			return &protocol.ReadResourceResult{Contents: []*protocol.ResourceContents{{URI: r.Params.URI, MIMEType: "text/plain", Text: "READ " + r.Params.URI}}}, nil
+		})
+	}
+	s.AddResourceTemplate(&protocol.ResourceTemplate{URITemplate: "fixture://items/{name}", Name: "item"}, func(_ context.Context, r *protocol.ReadResourceRequest) (*protocol.ReadResourceResult, error) {
+		return &protocol.ReadResourceResult{Contents: []*protocol.ResourceContents{{URI: r.Params.URI, Text: "TEMPLATE " + r.Params.URI}}}, nil
+	})
+	s.AddPrompt(&protocol.Prompt{Name: "plan", Description: "Prepare a plan", Arguments: []*protocol.PromptArgument{{Name: "person", Required: true}}}, func(_ context.Context, r *protocol.GetPromptRequest) (*protocol.GetPromptResult, error) {
+		return &protocol.GetPromptResult{Description: "PLAN", Messages: []*protocol.PromptMessage{{Role: "user", Content: &protocol.TextContent{Text: "USER " + r.Params.Arguments["person"]}}, {Role: "assistant", Content: &protocol.TextContent{Text: "ASSISTANT DATA"}}}}, nil
+	})
+	server := localServer(t, s, "")
+	client := connectLocal(t, map[string]zenmcp.ServerConfig{"alpha": {URL: server.URL}})
+	first, err := invokeAdapter(t, client, "list_mcp_resources", `{"server":"alpha"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page struct {
+		Resources  []struct{ URI string }
+		NextCursor string `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(first, &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Resources) != 1 || page.NextCursor == "" {
+		t.Fatalf("resource page: %s", first)
+	}
+	args, _ := json.Marshal(map[string]string{"server": "alpha", "cursor": page.NextCursor})
+	second, err := invokeAdapter(t, client, "list_mcp_resources", string(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last struct {
+		Resources  []struct{ URI string }
+		NextCursor string `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(second, &last); err != nil {
+		t.Fatal(err)
+	}
+	if len(last.Resources) != 1 || last.Resources[0].URI == page.Resources[0].URI || last.NextCursor != "" {
+		t.Fatalf("resource continuation duplicated or omitted content: %s then %s", first, second)
+	}
+	for _, tc := range []struct{ name, args, marker string }{
+		{"list_mcp_resource_templates", `{"server":"alpha"}`, "fixture://items/{name}"},
+		{"read_mcp_resource", `{"server":"alpha","uri":"fixture://b"}`, "READ fixture://b"},
+		{"read_mcp_resource", `{"server":"alpha","uri":"fixture://items/widget"}`, "TEMPLATE fixture://items/widget"},
+		{"list_mcp_prompts", `{"server":"alpha"}`, "Prepare a plan"},
+		{"get_mcp_prompt", `{"server":"alpha","name":"plan","arguments":{"person":"Rory"}}`, "USER Rory"},
+	} {
+		t.Run(tc.name+tc.marker, func(t *testing.T) {
+			raw, err := invokeAdapter(t, client, tc.name, tc.args)
+			if err != nil || !strings.Contains(string(raw), tc.marker) {
+				t.Fatalf("helper identity/arguments: %s %v", raw, err)
+			}
+		})
+	}
+	if _, err := invokeAdapter(t, client, "read_mcp_resource", `{"server":"unknown","uri":"fixture://a"}`); err == nil {
+		t.Fatal("unknown server silently selected another connection")
 	}
 }

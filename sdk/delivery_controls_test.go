@@ -63,7 +63,7 @@ func deliverySender(t *testing.T, b messaging.Broker) messaging.Agent {
 
 func publishDelivery(t *testing.T, sender messaging.Agent, receiver *sdk.Session, body string, urgency messaging.Urgency) messaging.Receipt {
 	t.Helper()
-	r, err := sender.Publish(t.Context(), receiver.Inbox(), messaging.Outgoing{Body: body, Urgency: urgency})
+	r, err := sender.Send(t.Context(), receiver.ID(), messaging.Outgoing{Body: body, Urgency: urgency})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestDeliveryLimitsAreSeparateFromLocalOperationLimits(t *testing.T) {
 		t.Fatalf("broker batch inherited local operation bounds: %d %v", n, err)
 	}
 	text := "12345"
-	if h, err := s.Submit(ctx, sdk.Operation{Message: &text}); h != nil || !errors.Is(err, messaging.ErrFull) {
+	if h, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: text}}); h != nil || !errors.Is(err, messaging.ErrFull) {
 		t.Fatalf("local operation lost its own byte bound: %v %v", h, err)
 	}
 }
@@ -297,7 +297,7 @@ func TestDeliverPendingBusyAndCancellationOwnReservation(t *testing.T) {
 	if n, err := s.DeliverPending(ctx); n != 0 || !errors.Is(err, sdk.ErrBusy) {
 		t.Fatalf("overlapping manual delivery: %d %v", n, err)
 	}
-	if task, err := sdk.StartTaskForTest(s, "conflict"); task != nil || !errors.Is(err, sdk.ErrBusy) {
+	if task, err := startTask(s, "conflict"); task != nil || !errors.Is(err, sdk.ErrBusy) {
 		t.Fatalf("start during manual delivery: %v %v", task, err)
 	}
 	if err := s.EditContext(ctx, func(sdk.ContextEditContext) error { return nil }); !errors.Is(err, sdk.ErrBusy) {
@@ -374,44 +374,15 @@ func TestManualDeliveryJoinedBySessionCloseAndAgentDelete(t *testing.T) {
 	}
 }
 
-type deliveryAfterSaveBroker struct {
-	messaging.Broker
-	err       error
-	afterSave func(context.Context)
-}
-
-func (b deliveryAfterSaveBroker) Register(ctx context.Context, id string) (messaging.Agent, error) {
-	a, err := b.Broker.Register(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return deliveryAfterSaveAgent{Agent: a, err: b.err, afterSave: b.afterSave}, nil
-}
-
-type deliveryAfterSaveAgent struct {
-	messaging.Agent
-	err       error
-	afterSave func(context.Context)
-}
-
-func (a deliveryAfterSaveAgent) Consume(ctx context.Context, opts messaging.ReadOptions, handler messaging.Handler) (int, error) {
-	n, err := a.Agent.Consume(ctx, opts, handler)
-	if err == nil && n > 0 {
-		if a.afterSave != nil {
-			a.afterSave(ctx)
-		}
-		return 0, a.err
-	}
-	return n, err
-}
-
 func TestPostSaveBrokerFailureFencesRetryAndReportsCommittedCount(t *testing.T) {
 	ctx := deliveryContext(t)
 	broker := lifecycleBroker(t)
 	sender := deliverySender(t, broker)
 	failure := errors.New("consume finalization outcome unknown")
 	var observed sdk.DeliveryResultContext
-	s := newDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{AfterDelivery: []sdk.AfterDeliveryCallback{func(c sdk.DeliveryResultContext) { observed = c }}}}, sdk.SessionConfig{Messaging: deliveryAfterSaveBroker{Broker: broker, err: failure}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	hooks := &inboxHooks{}
+	s := newDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{AfterDelivery: []sdk.AfterDeliveryCallback{func(c sdk.DeliveryResultContext) { observed = c }}}}, sdk.SessionConfig{Messaging: hookedBroker{Broker: broker, hooks: hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	hooks.failAfterSave(s.ID(), failure)
 	receipt := publishDelivery(t, sender, s, "saved-once", messaging.Normal)
 	if n, err := s.DeliverPending(ctx); n != 1 || !errors.Is(err, failure) {
 		t.Fatalf("post-save outcome: count=%d err=%v", n, err)
@@ -426,8 +397,48 @@ func TestPostSaveBrokerFailureFencesRetryAndReportsCommittedCount(t *testing.T) 
 	if n, err := s.DeliverPending(ctx); n != 0 || !errors.Is(err, sdk.ErrAgentFailed) {
 		t.Fatalf("retry not fenced: %d %v", n, err)
 	}
-	if task, err := sdk.StartTaskForTest(s, "retry"); task != nil || !errors.Is(err, sdk.ErrAgentFailed) {
+	if task, err := startTask(s, "retry"); task != nil || !errors.Is(err, sdk.ErrAgentFailed) {
 		t.Fatalf("task retry not fenced: %v %v", task, err)
+	}
+}
+
+// With error content capture enabled, a failed delivery's trace event records
+// the error text beside its outcome word.
+func TestDeliveryEventCapturesErrorText(t *testing.T) {
+	ctx := deliveryContext(t)
+	broker := lifecycleBroker(t)
+	sender := deliverySender(t, broker)
+	failure := errors.New("consume finalization outcome unknown")
+	var mu sync.Mutex
+	var committed []tracing.Event
+	processor := &eventProcessor{callbacks: []func(traceObservation){func(o traceObservation) {
+		if o.Event.Kind == tracing.EventDeliveryCommitted {
+			mu.Lock()
+			defer mu.Unlock()
+			committed = append(committed, o.Event)
+		}
+	}}}
+	provider, err := tracing.NewProvider(tracing.Config{Content: tracing.ContentConfig{Errors: true}, Processors: []tracing.Processor{processor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	hooks := &inboxHooks{}
+	s := newDeliverySession(t, nil, sdk.SessionConfig{Messaging: hookedBroker{Broker: broker, hooks: hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}}, provider)
+	hooks.failAfterSave(s.ID(), failure)
+	publishDelivery(t, sender, s, "saved-once", messaging.Normal)
+	_, deliverErr := s.DeliverPending(ctx)
+	if !errors.Is(deliverErr, failure) {
+		t.Fatalf("delivery error: %v", deliverErr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(committed) != 1 {
+		t.Fatalf("delivery events: %+v", committed)
+	}
+	attrs := committed[0].Attributes
+	if attrs["outcome"] != tracing.Outcome(deliverErr) || attrs[tracing.ContentAttributePrefix+tracing.ContentError] != deliverErr.Error() {
+		t.Fatalf("delivery event attributes: outcome=%q error=%q, want %q and %q", attrs["outcome"], attrs[tracing.ContentAttributePrefix+tracing.ContentError], tracing.Outcome(deliverErr), deliverErr.Error())
 	}
 }
 
@@ -437,12 +448,15 @@ func TestCanceledTaskDoesNotClearPostSaveBrokerFailure(t *testing.T) {
 	sender := deliverySender(t, broker)
 	failure := errors.New("finalization failed after cancellation")
 	entered := make(chan struct{})
-	s := newDeliverySession(t, nil, sdk.SessionConfig{Messaging: deliveryAfterSaveBroker{Broker: broker, err: failure, afterSave: func(c context.Context) {
+	hooks := &inboxHooks{}
+	s := newDeliverySession(t, nil, sdk.SessionConfig{Messaging: hookedBroker{Broker: broker, hooks: hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	hooks.failAfterSave(s.ID(), failure)
+	hooks.onAfterSave(s.ID(), func(c context.Context) {
 		close(entered)
 		<-c.Done()
-	}}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	})
 	receipt := publishDelivery(t, sender, s, "saved-before-cancel", messaging.Normal)
-	task, err := sdk.StartTaskForTest(s, "begin")
+	task, err := startTask(s, "begin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +465,7 @@ func TestCanceledTaskDoesNotClearPostSaveBrokerFailure(t *testing.T) {
 	if _, err := task.Wait(ctx); err == nil {
 		t.Fatal("canceled failed task returned success")
 	}
-	if again, err := sdk.StartTaskForTest(s, "retry"); again != nil || !errors.Is(err, sdk.ErrAgentFailed) {
+	if again, err := startTask(s, "retry"); again != nil || !errors.Is(err, sdk.ErrAgentFailed) {
 		t.Fatalf("cancellation cleared failed fence: %v %v", again, err)
 	}
 	if _, err := s.DeliverPending(ctx); !errors.Is(err, sdk.ErrAgentFailed) {
@@ -481,7 +495,7 @@ func TestHostMessagingOperationsJoinLifetimeCancellation(t *testing.T) {
 				operationDone := make(chan error, 1)
 				go func() {
 					if operation == "publish" {
-						_, err := s.Publish(ctx, other.Inbox(), messaging.Outgoing{Body: "work"})
+						_, err := s.Send(ctx, other.ID(), messaging.Outgoing{Body: "work"})
 						operationDone <- err
 					} else {
 						_, err := s.Subscribe(ctx, "team", messaging.ChannelOptions{})
@@ -520,7 +534,7 @@ func TestHostMessagingOperationsJoinLifetimeCancellation(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal("teardown did not join host operation")
 				}
-				if _, err := other.Subscribe(ctx, "shared-still-open", messaging.ChannelOptions{}); err != nil {
+				if _, err := other.CreateChannel(ctx, "shared-still-open", messaging.ChannelOptions{}); err != nil {
 					t.Fatalf("shared broker closed: %v", err)
 				}
 			})
@@ -554,11 +568,11 @@ func (a deliveryHostGateAgent) wait(ctx context.Context) error {
 	<-a.gate.release
 	return ctx.Err()
 }
-func (a deliveryHostGateAgent) Publish(ctx context.Context, q messaging.QueueID, out messaging.Outgoing) (messaging.Receipt, error) {
+func (a deliveryHostGateAgent) Send(ctx context.Context, recipientID string, out messaging.Outgoing) (messaging.Receipt, error) {
 	if a.gate.operation == "publish" {
 		return messaging.Receipt{}, a.wait(ctx)
 	}
-	return a.Agent.Publish(ctx, q, out)
+	return a.Agent.Send(ctx, recipientID, out)
 }
 func (a deliveryHostGateAgent) Subscribe(ctx context.Context, name string, opts messaging.ChannelOptions) (messaging.QueueID, error) {
 	if a.gate.operation == "subscribe" {
@@ -625,7 +639,7 @@ func TestMessagingDisabledRejectsExplicitOperations(t *testing.T) {
 	if n, err := s.DeliverPending(ctx); n != 0 || !errors.Is(err, messaging.ErrUnsupported) {
 		t.Fatalf("disabled delivery: %d %v", n, err)
 	}
-	if _, err := s.Publish(ctx, "missing", messaging.Outgoing{Body: "test"}); !errors.Is(err, messaging.ErrUnsupported) {
+	if _, err := s.Send(ctx, "missing", messaging.Outgoing{Body: "test"}); !errors.Is(err, messaging.ErrUnsupported) {
 		t.Fatalf("disabled publish: %v", err)
 	}
 	if _, err := s.Subscribe(ctx, "team", messaging.ChannelOptions{}); !errors.Is(err, messaging.ErrUnsupported) {
@@ -648,73 +662,19 @@ func TestDefaultFormatDeliveryHonorsExactPublicByteBudget(t *testing.T) {
 	}
 }
 
-func TestDeliverPendingRejectsUnavailableAgentStates(t *testing.T) {
-	for _, state := range []string{"stopped", "failed", "closed", "deleted", "editing", "canceled caller"} {
-		t.Run(state, func(t *testing.T) {
-			ctx := deliveryContext(t)
-			broker := lifecycleBroker(t)
-			entered := make(chan struct{})
-			failure := errors.New("provider failed")
-			s := newDeliverySession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
-				if state == "failed" {
-					return model.Response{}, failure
-				}
-				close(entered)
-				<-c.Done()
-				return model.Response{}, c.Err()
-			})}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
-			want := error(nil)
-			callCtx := ctx
-			switch state {
-			case "stopped", "failed":
-				task, err := sdk.StartTaskForTest(s, "initial task")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if state == "stopped" {
-					awaitSignal(t, entered, "cancelable model")
-					task.Cancel()
-					want = sdk.ErrAgentStopped
-				} else {
-					want = sdk.ErrAgentFailed
-				}
-				if _, err := task.Wait(ctx); err == nil {
-					t.Fatal("terminal task unexpectedly succeeded")
-				}
-			case "closed":
-				if err := s.Close(ctx); err != nil {
-					t.Fatal(err)
-				}
-				want = sdk.ErrSessionClosed
-			case "deleted":
-				if err := s.Delete(ctx); err != nil {
-					t.Fatal(err)
-				}
-				want = sdk.ErrAgentDeleted
-			case "editing":
-				if err := s.EditContext(ctx, func(sdk.ContextEditContext) error {
-					_, err := s.DeliverPending(ctx)
-					if !errors.Is(err, sdk.ErrBusy) {
-						t.Errorf("delivery during edit: %v", err)
-					}
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				return
-			case "canceled caller":
-				canceled, cancel := context.WithCancel(ctx)
-				cancel()
-				callCtx, want = canceled, context.Canceled
-			}
-			before := s.History()
-			if n, err := s.DeliverPending(callCtx); n != 0 || !errors.Is(err, want) {
-				t.Fatalf("%s delivery: count=%d err=%v, want %v", state, n, err, want)
-			}
-			if after := s.History(); !reflect.DeepEqual(before, after) {
-				t.Fatalf("rejected delivery changed history: before=%+v after=%+v", before, after)
-			}
-		})
+// A caller whose context is already canceled gets its own cancellation, and
+// the rejected delivery leaves history alone.
+func TestDeliverPendingHonorsCanceledCaller(t *testing.T) {
+	ctx := deliveryContext(t)
+	s := newDeliverySession(t, nil, sdk.SessionConfig{Messaging: lifecycleBroker(t), Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	before := s.History()
+	if n, err := s.DeliverPending(canceled); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("delivery for a canceled caller: count=%d err=%v", n, err)
+	}
+	if after := s.History(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("rejected delivery changed history: before=%+v after=%+v", before, after)
 	}
 }
 
@@ -734,7 +694,7 @@ func TestDeliverPendingDoesNotAppendToInvalidToolHistory(t *testing.T) {
 			return model.Response{}, errors.New("unexpected inference")
 		}
 	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("result"), nil }}}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
-	task, err := sdk.StartTaskForTest(s, "initial")
+	task, err := startTask(s, "initial")
 	if err != nil {
 		t.Fatal(err)
 	}

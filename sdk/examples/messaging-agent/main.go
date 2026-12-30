@@ -1,4 +1,6 @@
-// The example exercises two real SDK sessions with deterministic local models.
+// Command messaging-agent connects two SDK sessions to one embedded broker. Scripted
+// local models call the messaging tools, and the host inserts pending input into
+// the receiver's history before its task. It needs no credentials or network.
 // Queue design credits: https://github.com/Kaleado/nqueue and
 // https://github.com/Kaleado/nchat.
 package main
@@ -56,7 +58,7 @@ func run(ctx context.Context) (err error) {
 	}
 	var receiver *sdk.Session
 	var channel messaging.QueueID
-	leaderModel := &scriptedModel{names: []string{"publish", "subscribe"}}
+	leaderModel := &scriptedModel{names: []string{"publish", "send_dm", "subscribe"}}
 	leaderModel.steps = []func(model.Request) (model.Response, error){
 		func(model.Request) (model.Response, error) {
 			return call("join", "subscribe", map[string]any{"name": "team"})
@@ -67,18 +69,18 @@ func run(ctx context.Context) (err error) {
 				return model.Response{}, err
 			}
 			var joined struct {
-				Queue messaging.QueueID `json:"queue"`
+				ChannelID messaging.QueueID `json:"channel_id"`
 			}
-			if err = json.Unmarshal(data, &joined); err != nil || joined.Queue != channel {
+			if err = json.Unmarshal(data, &joined); err != nil || joined.ChannelID != channel {
 				return model.Response{}, fmt.Errorf("unexpected channel result: %s", data)
 			}
-			return call("direct", "publish", map[string]any{"queue": receiver.Inbox(), "body": "Review the implementation."})
+			return call("direct", "send_dm", map[string]any{"agent_id": receiver.ID(), "body": "Review the implementation."})
 		},
 		func(r model.Request) (model.Response, error) {
 			if err := checkReceipt(r, "direct"); err != nil {
 				return model.Response{}, err
 			}
-			return call("broadcast", "publish", map[string]any{"queue": channel, "body": "Team review has started."})
+			return call("broadcast", "publish", map[string]any{"channel_id": channel, "body": "Team review has started."})
 		},
 		func(r model.Request) (model.Response, error) {
 			if err := checkReceipt(r, "broadcast"); err != nil {
@@ -87,7 +89,7 @@ func run(ctx context.Context) (err error) {
 			return completed("Published one direct message and one channel message."), nil
 		},
 	}
-	leader, err := sdk.NewSession(ctx, &sdk.Agent{Name: "lead", Parameters: agentctx.AgentParameters{Model: leaderModel}, Tools: []tool.Tool{messagingtools.Subscribe{}, messagingtools.Publish{}}, Callbacks: callbacks}, sdk.SessionConfig{Delivery: delivery, Messaging: broker})
+	leader, err := sdk.NewSession(ctx, &sdk.Agent{Name: "lead", Parameters: agentctx.AgentParameters{Model: leaderModel}, Tools: []tool.Tool{messagingtools.Subscribe{}, messagingtools.SendDM{}, messagingtools.Publish{}}, Callbacks: callbacks}, sdk.SessionConfig{Delivery: delivery, Messaging: broker})
 	if err != nil {
 		return err
 	}
@@ -123,7 +125,7 @@ func run(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, closeOwned(receiver)) }()
-	channel, err = receiver.Subscribe(ctx, "team", messaging.ChannelOptions{})
+	channel, err = receiver.CreateChannel(ctx, "team", messaging.ChannelOptions{})
 	if err != nil {
 		return err
 	}
@@ -202,8 +204,13 @@ func completed(text string) model.Response {
 	return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: text}), StopReason: model.Complete}
 }
 func result(r model.Request, id string) (json.RawMessage, error) {
+	if r.Messages().Len() < 2 {
+		return nil, fmt.Errorf("expected tool result %q", id)
+	}
 	last := r.Messages().At(r.Messages().Len() - 1)
-	if last.ToolResults().Len() != 1 || last.ToolResults().At(0).CallID() != id {
+	calls := r.Messages().At(r.Messages().Len() - 2).ToolCalls()
+	if calls.Len() != 1 || calls.At(0).ProviderID() != id ||
+		last.ToolResults().Len() != 1 || last.ToolResults().At(0).CallID() != calls.At(0).ID() {
 		return nil, fmt.Errorf("expected tool result %q", id)
 	}
 	if last.ToolResults().At(0).HasError() {

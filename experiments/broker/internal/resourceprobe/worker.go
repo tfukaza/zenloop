@@ -40,21 +40,21 @@ type WorkerConfig struct {
 }
 
 // Command is the newline-delimited control protocol used by the external sampler.
-// Publish Count is per direct queue, or the publication count for one channel.
+// Publish Count is per recipient agent, or the publication count for one channel.
 type Command struct {
-	Kind         string              `json:"kind"`
-	Active       int                 `json:"active"`
-	Rounds       int                 `json:"rounds"`
-	BlockRequest bool                `json:"block_request"`
-	Block        bool                `json:"block"`
-	Name         string              `json:"name"`
-	Queues       []messaging.QueueID `json:"queues"`
-	Channel      messaging.QueueID   `json:"channel"`
-	Count        int                 `json:"count"`
-	Bytes        int                 `json:"bytes"`
-	Urgency      messaging.Urgency   `json:"urgency"`
-	Offset       int                 `json:"offset"`
-	Batch        string              `json:"batch"`
+	Kind         string            `json:"kind"`
+	Active       int               `json:"active"`
+	Rounds       int               `json:"rounds"`
+	BlockRequest bool              `json:"block_request"`
+	Block        bool              `json:"block"`
+	Name         string            `json:"name"`
+	AgentIDs     []string          `json:"agent_ids"`
+	Channel      messaging.QueueID `json:"channel"`
+	Count        int               `json:"count"`
+	Bytes        int               `json:"bytes"`
+	Urgency      messaging.Urgency `json:"urgency"`
+	Offset       int               `json:"offset"`
+	Batch        string            `json:"batch"`
 }
 
 // Stats includes cumulative allocation counters and normalized OS high-water RSS.
@@ -615,6 +615,11 @@ func (w *Worker) Execute(ctx context.Context, c Command) (r Reply, err error) {
 		}
 	case "release-sessions":
 		return r, w.releaseSessions(ctx)
+	case "create_channel":
+		if w.broker == nil || len(w.sessions) == 0 {
+			return r, fmt.Errorf("channel creation needs a registered session")
+		}
+		r.Channel, err = w.broker.agent(w.sessions[0].ID()).CreateChannel(ctx, c.Name, messaging.ChannelOptions{})
 	case "subscribe":
 		if w.broker == nil || c.Name == "" {
 			return r, fmt.Errorf("subscription needs backend/name")
@@ -639,7 +644,7 @@ func (w *Worker) runRounds(index, offset, rounds int) error {
 	s := w.sessions[index]
 	for round := offset; round < offset+rounds; round++ {
 		message := fmt.Sprintf("probe round %d", round)
-		handle, err := s.Submit(w.ctx, sdk.Operation{Message: &message, Urgency: messaging.Normal})
+		handle, err := s.Submit(w.ctx, sdk.Operation{Input: &sdk.UserMessage{Text: message}, Urgency: messaging.Normal})
 		if err != nil {
 			return err
 		}
@@ -673,12 +678,12 @@ func (w *Worker) publish(ctx context.Context, c Command) (Reply, error) {
 	if w.sender == nil || c.Count < 1 || c.Count > 256 || c.Bytes < 96 || c.Bytes > 64<<10 || c.Batch == "" || strings.ContainsAny(c.Batch, "|\n") {
 		return r, fmt.Errorf("invalid publication workload")
 	}
-	destinations := c.Queues
+	destinations := c.AgentIDs
 	if c.Channel != "" {
 		if len(destinations) > 0 {
-			return r, fmt.Errorf("choose queues or channel")
+			return r, fmt.Errorf("choose agent IDs or channel")
 		}
-		destinations = []messaging.QueueID{c.Channel}
+		destinations = []string{string(c.Channel)}
 	}
 	if len(destinations) == 0 {
 		return r, fmt.Errorf("publication needs destinations")
@@ -691,7 +696,13 @@ func (w *Worker) publish(ctx context.Context, c Command) (Reply, error) {
 			if err != nil {
 				return r, err
 			}
-			receipt, err := w.sender.Publish(ctx, destination, messaging.Outgoing{Body: body, Urgency: c.Urgency})
+			out := messaging.Outgoing{Body: body, Urgency: c.Urgency}
+			var receipt messaging.Receipt
+			if c.Channel != "" {
+				receipt, err = w.sender.Publish(ctx, c.Channel, out)
+			} else {
+				receipt, err = w.sender.Send(ctx, destination, out)
+			}
 			if err != nil {
 				return r, err
 			}

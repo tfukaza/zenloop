@@ -1,4 +1,4 @@
-// Package sessionlog stores durable, project-local JSON Lines journals for Zenloop Code.
+// Package sessionlog stores durable, project-local JSON Lines journals for ZenLoop Code.
 package sessionlog
 
 import (
@@ -314,7 +314,7 @@ func stateDir() (string, error) {
 	if runtime.GOOS == "darwin" {
 		config, err := os.UserConfigDir()
 		if err != nil {
-			return "", fmt.Errorf("resolve Zenloop state directory: %w", err)
+			return "", fmt.Errorf("resolve ZenLoop state directory: %w", err)
 		}
 		return filepath.Join(config, "zenloop"), nil
 	}
@@ -323,7 +323,7 @@ func stateDir() (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve Zenloop state directory: %w", err)
+		return "", fmt.Errorf("resolve ZenLoop state directory: %w", err)
 	}
 	return filepath.Join(home, ".local", "state", "zenloop"), nil
 }

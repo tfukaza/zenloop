@@ -11,6 +11,7 @@ import (
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/code/api"
 	"github.com/tfukaza/zenloop/sdk/credential"
+	"github.com/tfukaza/zenloop/sdk/provider"
 )
 
 // InspectKeychain reads local entry metadata without requesting the credential.
@@ -30,7 +31,7 @@ func Project(ctx context.Context, definitions map[string]code.ClientDefinition, 
 		config, account := d.Connection.Credential, d.Provider
 		gateway := d.Connection.Gateway
 		if gateway != nil {
-			config, account = gateway.Credential, "proxy"
+			config, account = gateway.Credential, provider.GatewayCredentialAccount
 		}
 		status, err := direct(ctx, account, config, inspect)
 		if err != nil {

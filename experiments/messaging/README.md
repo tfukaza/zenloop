@@ -1,10 +1,10 @@
 # Messaging backend evaluation
 
-Experimental prototypes for [messaging Phase 1A](../../docs/archive/agent-messaging-plan/01-broker-inboxes.md).
+Experimental prototypes for [messaging Phase 1A](../../docs/.archive/agent-messaging-plan/01-broker-inboxes.md).
 These probes build in the root Go module and run as separate executables. Following
-[the resource report](../../docs/archive/messaging-backend-evaluation.md), the hybrid plan
-selected embedded local queues and a small client to shared Zenloop Garden/Valkey.
-The production [Phase 1B API and example](../../docs/archive/agent-messaging-plan/01-broker-inboxes.md)
+[the resource report](../../docs/.archive/messaging-backend-evaluation.md), the hybrid plan
+selected embedded local queues and a small client to shared ZenLoop Garden/Valkey.
+The production [Phase 1B API and example](../../docs/.archive/agent-messaging-plan/01-broker-inboxes.md)
 are separate from these preserved experiments.
 
 Inspired by **Kaleado's [nqueue](https://github.com/Kaleado/nqueue) and

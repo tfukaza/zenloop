@@ -329,7 +329,7 @@ def main():
                 "limitations": ["Bare Streams are a primitive lower bound, not equivalent queue semantics.",
                                 "Bare operations execute in Python; controller CPU and memory are excluded.",
                                 "All RSS includes runtime/executable overhead; summed RSS double-counts shared pages.",
-                                "This queue-only matrix does not measure integrated Zenloop resource usage."]}
+                                "This queue-only matrix does not measure integrated ZenLoop resource usage."]}
     (args.output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     results = []
     for repeat in range(args.repeats):

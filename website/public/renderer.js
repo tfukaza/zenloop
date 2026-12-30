@@ -11,30 +11,10 @@ export class GardenRenderer {
       alpha: false,
     });
     this.renderer.setClearColor(0xf5f5f5);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-192, 192, 80, -80, 0.1, 600);
     this.camera.position.set(sand.width / 2, sand.height / 2, 400);
     this.camera.lookAt(sand.width / 2, sand.height / 2, 0);
-    this.scene.add(new THREE.AmbientLight(0xffffff, 1.4));
-    const light = new THREE.DirectionalLight(0xffffff, 2.2);
-    light.position.set(90, 230, 180);
-    light.target.position.set(sand.width / 2, sand.height / 2, 0);
-    light.castShadow = true;
-    light.shadow.mapSize.set(2048, 2048);
-    Object.assign(light.shadow.camera, {
-      left: -210,
-      right: 210,
-      top: 160,
-      bottom: -160,
-      near: 0.5,
-      far: 450,
-    });
-    light.shadow.normalBias = 0.06;
-    light.shadow.bias = -0.0001;
-    light.shadow.radius = 2;
-    this.scene.add(light, light.target);
     this.heights = new Float32Array(sand.bed.length);
     this.texture = new THREE.DataTexture(
       this.heights,
@@ -76,10 +56,6 @@ export class GardenRenderer {
         float grainHash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
         ${shader.fragmentShader}`;
       shader.fragmentShader = shader.fragmentShader.replace(
-        "#include <shadowmap_pars_fragment>",
-        "#include <shadowmap_pars_fragment>\n#include <shadowmask_pars_fragment>",
-      );
-      shader.fragmentShader = shader.fragmentShader.replace(
         "#include <opaque_fragment>",
         `
         vec2 grain=floor(sandUV*vec2(2400.,1600.));
@@ -91,7 +67,6 @@ export class GardenRenderer {
         float pulse=pow(.5+.5*sin(sandTime*(2.5+grainHash(grain+19.)*3.)+grainHash(grain+71.)*6.283185),8.);
         float glint=pow(max(dot(micro,halfLight),0.),80.)*step(.90,noise)*.42+step(.94,noise)*pulse*.065;
         float shade=.96+(diffuse-.82)*.36+(noise-.5)*.035+glint;
-        shade-=.22*(1.-getShadowMask());
         outgoingLight=pow(vec3(clamp(shade,0.,1.)),vec3(2.2));
         #include <opaque_fragment>
       `,
@@ -105,15 +80,13 @@ export class GardenRenderer {
     );
     const ground = new THREE.Mesh(geometry, groundMaterial);
     ground.position.set((sand.width - 1) / 2, (sand.height - 1) / 2, 0);
-    ground.receiveShadow = true;
     this.scene.add(ground);
     this.resize();
   }
   resize() {
     const r = this.canvas.getBoundingClientRect(),
       aspect = r.width / r.height;
-    // Keep the whole word visible on phones, without stretching the world.
-    const width = Math.max(176, Math.min(this.sand.width - 2, 158 * aspect));
+    const width = Math.min(this.sand.width - 2, 178 * aspect);
     const height = width / aspect;
     this.view = { width, height };
     Object.assign(this.camera, {

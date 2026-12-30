@@ -36,7 +36,7 @@ func TestRestoreRetainsChildConversationAndOutcome(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("config.yaml", "root:\n  model: {id: leader}\n  compaction: {enabled: false}\n  tools: []\n  subagents: [reviewer]\ndefaults:\n  compaction: {enabled: false}\n")
+	write("config.yaml", "root:\n  model: {id: leader}\n  compaction: {enabled: false}\n  system_prompt_sections: [identity]\n  tools: []\n  subagents: [reviewer]\ndefaults:\n  compaction: {enabled: false}\n")
 	write("agents/review.yaml", "version: 1\nkind: Agent\nname: reviewer\nmodel: {id: reviewer}\ntools: []\n")
 	cfg := codeyaml.SessionConfig{WorkingDir: project, ResolveModel: func(_ context.Context, def code.ModelDefinition) (model.Model, error) {
 		return fixtureModel(def.ID), nil
@@ -82,6 +82,23 @@ func TestRestoreRetainsChildConversationAndOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var identityRevision uint64
+	for _, agent := range saved.State.Agents {
+		if agent.ID != root.ID() {
+			continue
+		}
+		if !agent.RuntimeSeeded || agent.RuntimeRevision == 0 {
+			t.Fatalf("catalog metadata lost after later checkpoints: %+v", agent)
+		}
+		for _, entry := range agent.Messages {
+			if entry.Runtime.Key == "identity/self" {
+				identityRevision = entry.Runtime.Revision
+			}
+		}
+	}
+	if identityRevision == 0 {
+		t.Fatal("typed identity was lost during journal replay")
+	}
 	setup, _, _, err = codeyaml.OpenSession(ctx, cfg, codeyaml.OpenOptions{Recipe: saved.Recipe})
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +114,24 @@ func TestRestoreRetainsChildConversationAndOutcome(t *testing.T) {
 	}
 	if !restoredChild.ContextWindow().Equal(child.ContextWindow()) {
 		t.Fatal("child history changed")
+	}
+	if err := restored.Start("Follow up"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	identities := 0
+	for _, entry := range restored.ContextWindow().All() {
+		if entry.Runtime.Key == "identity/self" {
+			identities++
+			if entry.Runtime.Revision != identityRevision {
+				t.Fatalf("identity revision changed after restore: %v", entry.Runtime)
+			}
+		}
+	}
+	if identities != 1 {
+		t.Fatalf("restored history has %d identity entries, want one", identities)
 	}
 	tasks := restoredChild.Tasks()
 	if len(tasks) != 1 || tasks[0].ID() != childTask {

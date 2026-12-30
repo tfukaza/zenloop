@@ -1,4 +1,4 @@
-// Command demo broadcasts between two local processes through Zenloop Code Message Broker.
+// Command demo broadcasts between two local processes through ZenLoop Code Message Broker.
 package main
 
 import (
@@ -51,7 +51,7 @@ func run() error {
 		}
 		return err
 	}
-	team, err := owner.Subscribe(ctx, "team", messaging.ChannelOptions{})
+	team, err := owner.CreateChannel(ctx, "team", messaging.ChannelOptions{})
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func run() error {
 	}
 	fmt.Println("Failed save retained the broadcast.")
 	_, err = owner.Consume(ctx, opts, func(ctx context.Context, ms []messaging.Message) error {
-		fmt.Println("Saving batch; restart Zenloop Code Message Broker now if using -pause.")
+		fmt.Println("Saving batch; restart ZenLoop Code Message Broker now if using -pause.")
 		if *pause > 0 {
 			t := time.NewTimer(*pause)
 			defer t.Stop()
@@ -94,24 +94,24 @@ func run() error {
 		return err
 	}
 	fmt.Printf("Worker still has its independent copy: %d\n", len(pending))
-	if err = owner.DeleteQueue(ctx, team, messaging.DeleteOptions{}); !errors.Is(err, messaging.ErrNotEmpty) {
+	if err = owner.DeleteChannel(ctx, team, messaging.DeleteChannelOptions{}); !errors.Is(err, messaging.ErrNotEmpty) {
 		return fmt.Errorf("expected unread deletion rejection: %v", err)
 	}
 	if err = worker.Unsubscribe(ctx, team); err != nil {
 		return err
 	}
-	if err = owner.DeleteQueue(ctx, team, messaging.DeleteOptions{}); err != nil {
+	if err = owner.DeleteChannel(ctx, team, messaging.DeleteChannelOptions{}); err != nil {
 		return err
 	}
 	fmt.Println("Worker left; owner deleted the empty channel.")
-	orphan, err := owner.Subscribe(ctx, "orphan", messaging.ChannelOptions{})
+	orphan, err := owner.CreateChannel(ctx, "orphan", messaging.ChannelOptions{})
 	if err != nil {
 		return err
 	}
 	if err = c.Unregister(ctx, owner.ID()); err != nil {
 		return err
 	}
-	if err = c.DeleteQueue(ctx, orphan, messaging.DeleteOptions{}); err != nil {
+	if err = c.DeleteChannel(ctx, orphan, messaging.DeleteChannelOptions{}); err != nil {
 		return err
 	}
 	fmt.Println("Owner left; trusted host deleted the orphaned channel.")

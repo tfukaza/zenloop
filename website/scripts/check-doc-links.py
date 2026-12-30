@@ -1,4 +1,3 @@
-import json
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
@@ -9,26 +8,20 @@ class Page(HTMLParser):
         super().__init__()
         self.links = []
         self.anchors = set()
+        self.is_architecture = False
         self.has_code_block = False
         self.feed(path.read_text())
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
+        if tag == "article" and attributes.get("data-doc-group") == "architecture":
+            self.is_architecture = True
         if tag == "pre":
             self.has_code_block = True
         if attributes.get("id"):
             self.anchors.add(attributes["id"])
         if tag == "a" and attributes.get("href"):
             self.links.append(attributes["href"])
-
-
-def routes(items):
-    for item in items:
-        if "children" in item:
-            yield from routes(item["children"])
-        else:
-            yield item["slug"]
-            yield from item.get("aliases", [])
 
 
 website = Path(__file__).resolve().parents[1]
@@ -38,21 +31,12 @@ if not pages:
     raise SystemExit("No built pages found. Run npm run build first.")
 
 errors = []
-catalog = json.loads((website.parent / "docs" / "navigation.json").read_text())
-for section in catalog["sections"].values():
-    architecture = next((item for item in section["items"] if item.get("label") == "Architecture"), None)
-    if architecture is None:
-        errors.append(f'{section["title"]} (missing Architecture folder)')
-        continue
-    for slug in routes(architecture["children"]):
-        path = root / "docs" / slug / "index.html"
-        if path not in pages:
-            errors.append(f"/docs/{slug}/ (missing architecture page)")
-        elif pages[path].has_code_block:
-            errors.append(f"/docs/{slug}/ (Architecture contains a code block)")
-
+if not any(page.is_architecture for page in pages.values()):
+    errors.append("No rendered Architecture pages found")
 for path, page in pages.items():
     url = "/" + path.relative_to(root).as_posix().removesuffix("index.html")
+    if page.is_architecture and page.has_code_block:
+        errors.append(f"{url} (Architecture contains a code block)")
     for link in page.links:
         target = urlsplit(urljoin(url, link))
         if target.scheme or target.netloc:

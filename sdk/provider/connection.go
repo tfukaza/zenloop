@@ -1,8 +1,10 @@
+// Package provider defines connection settings and HTTP errors shared by ZenLoop's provider adapters.
 package provider
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -27,6 +29,10 @@ type ConnectionConfig struct {
 func EnvironmentConnection() ConnectionConfig {
 	return ConnectionConfig{Credential: credential.Config{Source: credential.Environment}}
 }
+
+// GatewayCredentialAccount is the credential account every gateway key resolves
+// under, in place of the provider name used for direct connections.
+const GatewayCredentialAccount = "proxy"
 
 // GatewayConfig routes native provider requests to one explicitly authenticated API root.
 // None is allowed only for literal loopback addresses. Gateway redirects are forbidden.
@@ -80,4 +86,23 @@ func (c ConnectionConfig) Clone() ConnectionConfig {
 		c.Gateway = &g
 	}
 	return c
+}
+
+// ErrResponseTooLarge means a provider response exceeded the 32 MiB body limit.
+// Adapters apply this limit to successful, counting, and error responses.
+var ErrResponseTooLarge = errors.New("provider response exceeds 32 MiB limit")
+
+// APIError describes an unsuccessful provider HTTP response. Transport and
+// cancellation failures retain their original error identities instead.
+type APIError struct {
+	Provider   string
+	StatusCode int
+	RequestID  string
+	Type       string
+	Code       string
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s API: HTTP %d: %s", e.Provider, e.StatusCode, e.Message)
 }

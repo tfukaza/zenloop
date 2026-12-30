@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"path/filepath"
+
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/sdk/mcp"
-	"path/filepath"
 )
 
 func init() {
@@ -19,7 +21,22 @@ func init() {
 			} else if !filepath.IsAbs(cwd) {
 				cwd = filepath.Join(dir, cwd)
 			}
-			servers[name] = mcp.ServerConfig{InheritEnvironment: true, Command: s.Command, Args: s.Args, Env: s.Env, Cwd: cwd, URL: s.URL, Headers: s.Headers, Description: s.Description}
+			configured := mcp.ServerConfig{InheritEnvironment: true, Command: s.Command, Args: s.Args, Env: s.Env, Cwd: cwd, URL: s.URL, Headers: s.Headers, Description: s.Description}
+			source, account, err := s.CredentialBinding(name)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !source.IsZero() {
+				configured.Authenticate = func(ctx context.Context, request *http.Request) error {
+					token, err := source.Resolve(ctx, account)
+					if err != nil {
+						return err
+					}
+					request.Header.Set("Authorization", "Bearer "+token)
+					return nil
+				}
+			}
+			servers[name] = configured
 		}
 		client, err := mcp.Connect(ctx, servers)
 		if err != nil {

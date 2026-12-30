@@ -13,6 +13,7 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider"
+	"github.com/tfukaza/zenloop/sdk/provider/internal/providertest"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/provider/openrouter"
 )
@@ -65,7 +66,8 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 		t.Fatalf("bad usage: %+v", first.Usage)
 	}
 	tool := model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "call", Name: "echo", Data: json.RawMessage(`{}`)})}})
-	second, err := m.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{user, first.Message, tool}}))
+	developer := model.NewMessage(model.MessageInput{Role: model.Developer, Text: "[Runtime context]\nroute changed"})
+	second, err := m.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{user, first.Message, tool, developer}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,12 +92,17 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 	if string(wire.Messages[1]) != native {
 		t.Fatalf("native replay changed: %s", wire.Messages[1])
 	}
+	var contextMessage struct{ Role, Content string }
+	if err := json.Unmarshal(wire.Messages[3], &contextMessage); err != nil || contextMessage.Role != "user" || contextMessage.Content != developer.Text() {
+		t.Fatalf("portable runtime context changed: %s, %v", wire.Messages[3], err)
+	}
 	other, err := client.SelectModel(openrouter.ModelConfig{Model: "other"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = other.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{user, first.Message, tool}})); err == nil {
-		t.Fatal("model mismatch accepted")
+	_, err = other.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{user, first.Message, tool}}))
+	if !errors.Is(err, openrouter.ErrIncompatibleReplay) {
+		t.Fatalf("model mismatch: got %v, want %v", err, openrouter.ErrIncompatibleReplay)
 	}
 	endpointClient, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL + "/different"})
 	if err != nil {
@@ -105,8 +112,9 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := endpointModel.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{user, first.Message, tool}})); err == nil {
-		t.Fatal("endpoint mismatch accepted")
+	_, err = endpointModel.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{user, first.Message, tool}}))
+	if !errors.Is(err, openrouter.ErrIncompatibleReplay) {
+		t.Fatalf("endpoint mismatch: got %v, want %v", err, openrouter.ErrIncompatibleReplay)
 	}
 	reset, err := other.(model.ContextResetter).ResetContext(t.Context(), []model.Message{user, first.Message, tool})
 	if err != nil {
@@ -126,7 +134,10 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 
 func TestSelectionValidationAndNoIO(t *testing.T) {
 	calls := 0
-	client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.ConnectionConfig{Authenticate: func(context.Context, *http.Request) error { calls++; return nil }}})
+	client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.ConnectionConfig{Authenticate: func(context.Context, *http.Request) error {
+		calls++
+		return errors.New("unexpected authentication")
+	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +145,8 @@ func TestSelectionValidationAndNoIO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 0 || m.(model.InputContextWindow).InputContextWindow() != 0 {
-		t.Fatal("selection performed I/O or inferred context")
+	if calls != 0 {
+		t.Fatal("selection resolved credentials")
 	}
 	cases := []model.Config{
 		nil, openai.ModelConfig{Model: "test"}, openrouter.ModelConfig{}, openrouter.ModelConfig{Model: "test", InputContextWindowTokens: -1},
@@ -214,14 +225,10 @@ func TestUnsupportedGeneratedOutputRetainsReplay(t *testing.T) {
 	}
 }
 
-type transport func(*http.Request) (*http.Response, error)
-
-func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestDefaultEndpointAndHTTPError(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "key")
 	t.Setenv("OPENAI_BASE_URL", "https://wrong.invalid/v1")
-	httpClient := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+	httpClient := &http.Client{Transport: providertest.RoundTripper(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != "https://openrouter.ai/api/v1/chat/completions" {
 			t.Errorf("wrong default endpoint: %s", r.URL)
 		}
@@ -317,7 +324,7 @@ func TestFinishReasons(t *testing.T) {
 	}{{"stop", model.Complete, false}, {"length", model.OutputLimit, false}, {"content_filter", model.Blocked, false}, {"tool_calls", "", true}, {"error", "", true}, {"future", "", true}} {
 		t.Run(tc.finish, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"text"},"finish_reason":%q}]}`, tc.finish)
+				fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"text"},"finish_reason":%q}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`, tc.finish)
 			}))
 			defer server.Close()
 			client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
@@ -334,6 +341,10 @@ func TestFinishReasons(t *testing.T) {
 			}
 			if !tc.fail && out.StopReason != tc.want {
 				t.Fatalf("got %s, want %s", out.StopReason, tc.want)
+			}
+			reported := model.TokenCount{Known: true, Tokens: 3, Provider: "openrouter", Model: "test", Source: "reported_usage", Accuracy: "reported"}
+			if out.Metadata.StopReason != tc.finish || out.InputTokenCount == nil || *out.InputTokenCount != reported {
+				t.Fatalf("envelope: metadata %+v, input count %+v", out.Metadata, out.InputTokenCount)
 			}
 		})
 	}

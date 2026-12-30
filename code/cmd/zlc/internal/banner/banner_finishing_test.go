@@ -218,13 +218,13 @@ func TestSandLetterImpacts(t *testing.T) {
 		requireSceneVolume(t, scene, total)
 		rows := parseBannerFrame(t, renderBannerFrame(scene, true))
 		visible := min(7, (scene.frame-bannerLetterStart)/3+1)
-		for i, want := range "ZENLOOP" {
+		for i, want := range bannerTitle {
 			cell := rows[4][start+i*4]
 			if i < visible {
 				if cell.glyph != want || cell.foreground != 0 {
 					t.Fatalf("letter%d did not pop fully black or was hidden by sand", i)
 				}
-			} else if strings.ContainsRune("ZENLOOP", cell.glyph) {
+			} else if strings.ContainsRune(bannerTitle, cell.glyph) {
 				t.Fatal("future letter appeared early")
 			}
 		}

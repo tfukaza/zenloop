@@ -25,7 +25,7 @@ func TestUnsubscribeRemembersTransientDeletion(t *testing.T) {
 					MaxInboxMessages: 8, MaxInboxBytes: 128, MaxMessageBytes: 128,
 				}}
 				cfg.Callbacks.OnEvent = func(ec messaging.EventContext) {
-					if ec.Event.Kind == messaging.QueueClosing {
+					if ec.Event.Kind == messaging.ChannelClosing {
 						close(closing)
 						if outcome == "reopened" {
 							cancelDelete()
@@ -51,7 +51,7 @@ func TestUnsubscribeRemembersTransientDeletion(t *testing.T) {
 					t.Fatal(err)
 				}
 				echo := true
-				id, err := a.Subscribe(ctx, "team", messaging.ChannelOptions{Echo: &echo})
+				id, err := a.CreateChannel(ctx, "team", messaging.ChannelOptions{Echo: &echo})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -86,7 +86,7 @@ func TestUnsubscribeRemembersTransientDeletion(t *testing.T) {
 					t.Fatal("unsubscribe did not register its wait")
 				}
 				deletion := make(chan error, 1)
-				go func() { deletion <- b.DeleteQueue(deleteCtx, id, messaging.DeleteOptions{Discard: true}) }()
+				go func() { deletion <- b.DeleteChannel(deleteCtx, id, messaging.DeleteChannelOptions{Discard: true}) }()
 				<-closing
 				synctest.Wait()
 				if outcome == "deleted" {
@@ -108,14 +108,14 @@ func TestUnsubscribeRemembersTransientDeletion(t *testing.T) {
 						t.Fatal("save outcome:", err)
 					}
 				}
-				if err := <-unsubscribed; !errors.Is(err, messaging.ErrQueueClosing) {
+				if err := <-unsubscribed; !errors.Is(err, messaging.ErrChannelClosing) {
 					t.Fatal("unsubscribe forgot a deletion that started while waiting:", err)
 				}
 				batch, err := a.Peek(ctx, opts)
 				if err != nil {
 					t.Fatal(err)
 				}
-				queues, err := b.Queues(ctx)
+				queues, err := b.Channels(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}

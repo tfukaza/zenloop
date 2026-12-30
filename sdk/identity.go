@@ -2,11 +2,14 @@ package sdk
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
 
 	"github.com/tfukaza/zenloop/sdk/wordid"
 )
+
+func newInternalID() string { return rand.Text() }
 
 // NewID allocates a readable identifier in the session's identity namespace.
 // A messaging session without durable IDs uses its broker's authority. Allocation may perform I/O;
@@ -16,7 +19,7 @@ func (s *sessionRuntime) NewID(ctx context.Context, prefix string) (string, erro
 		return "", errNilContext
 	}
 	s.mu.Lock()
-	if s.closed || s.ctx.Err() != nil {
+	if s.closedLocked() {
 		s.mu.Unlock()
 		return "", ErrSessionClosed
 	}
@@ -43,23 +46,14 @@ func (s *sessionRuntime) NewID(ctx context.Context, prefix string) (string, erro
 	return id, nil
 }
 
+// NewID allocates an identity within the shared runtime.
+func (a *Session) NewID(ctx context.Context, prefix string) (string, error) {
+	return a.session.NewID(ctx, prefix)
+}
+
 func agentIDPrefix(name string) string {
 	if strings.TrimSpace(name) == "" {
 		return "agent"
 	}
 	return name
 }
-
-func agentIdentity(id string) string {
-	var b strings.Builder
-	b.WriteString("<agent-identity>\nYour unique agent name is ")
-	writePromptText(&b, id)
-	b.WriteString(".\nUse this exact identifier when referring to yourself.\n</agent-identity>")
-	return b.String()
-}
-
-// identityAllocationError distinguishes local admission failure from provider failure.
-type identityAllocationError struct{ err error }
-
-func (e *identityAllocationError) Error() string { return e.err.Error() }
-func (e *identityAllocationError) Unwrap() error { return e.err }

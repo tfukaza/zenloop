@@ -6,6 +6,3 @@
 !sdk/**
 !code
 !code/**
-!internal
-!internal/brokerwire
-!internal/brokerwire/**

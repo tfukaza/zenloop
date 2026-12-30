@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
+	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
 	"maps"
 	"slices"
 	"strings"

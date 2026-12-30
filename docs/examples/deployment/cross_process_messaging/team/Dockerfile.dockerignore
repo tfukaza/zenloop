@@ -1,0 +1,14 @@
+**
+!go.mod
+!go.sum
+!go.work
+!sdk
+!sdk/**
+!code
+!code/**
+!docs
+!docs/examples
+!docs/examples/deployment
+!docs/examples/deployment/cross_process_messaging
+!docs/examples/deployment/cross_process_messaging/team
+!docs/examples/deployment/cross_process_messaging/team/**

@@ -3,7 +3,6 @@ WORKDIR /src
 COPY go.mod go.sum go.work ./
 COPY sdk ./sdk
 COPY code ./code
-COPY internal/brokerwire ./internal/brokerwire
 RUN CGO_ENABLED=0 go build -trimpath -tags zenloop_anthropic -o /zlc ./code/cmd/zlc
 
 FROM debian:bookworm-slim

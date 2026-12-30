@@ -24,15 +24,21 @@ func newTestServer(t *testing.T) *Server {
 func TestBrowserBoundary(t *testing.T) {
 	s := newTestServer(t)
 	for _, tc := range []struct {
-		name, host, origin, cookie string
-		want                       int
-	}{{"no authentication", "ui.test", "", "", 401}, {"wrong host", "evil.test", "", s.cookie, 403}, {"foreign origin", "ui.test", "https://evil.test", s.cookie, 403}, {"authenticated", "ui.test", "http://ui.test", s.cookie, 200}} {
+		name, host, origin, cookie, path string
+		want                             int
+	}{
+		{"no authentication", "ui.test", "", "", "/api/v1/projects", 401},
+		{"wrong host", "evil.test", "", s.cookie, "/api/v1/projects", 403},
+		{"foreign origin", "ui.test", "https://evil.test", s.cookie, "/api/v1/projects", 403},
+		{"authenticated", "ui.test", "http://ui.test", s.cookie, "/api/v1/projects", 200},
+		{"superseded route", "ui.test", "http://ui.test", s.cookie, "/api/v2/projects", 404},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			method := "GET"
 			if tc.origin == "https://evil.test" {
 				method = "POST"
 			}
-			r := httptest.NewRequest(method, "http://"+tc.host+"/api/v2/projects", nil)
+			r := httptest.NewRequest(method, "http://"+tc.host+tc.path, nil)
 			if tc.origin != "" {
 				r.Header.Set("Origin", tc.origin)
 			}
@@ -61,7 +67,7 @@ func TestBrowserBoundary(t *testing.T) {
 }
 func TestUnknownProjectCannotProxy(t *testing.T) {
 	s := newTestServer(t)
-	r := httptest.NewRequest("GET", "http://ui.test/api/v2/projects/http:evil/sessions", nil)
+	r := httptest.NewRequest("GET", "http://ui.test/api/v1/projects/http:evil/sessions", nil)
 	r.AddCookie(&http.Cookie{Name: "zenloop-ui", Value: s.cookie})
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
@@ -94,7 +100,7 @@ func workerScript(t *testing.T, url string, version int) string {
 	return path
 }
 func TestWorkerReadinessAndEOF(t *testing.T) {
-	w, err := startWorker(context.Background(), workerScript(t, "http://127.0.0.1:1234", 2), t.TempDir())
+	w, err := startWorker(context.Background(), workerScript(t, "http://127.0.0.1:1234", 1), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +113,7 @@ func TestWorkerReadinessAndEOF(t *testing.T) {
 	for _, tc := range []struct {
 		url     string
 		version int
-	}{{"http://127.0.0.1:1234", 1}, {"http://example.com:1234", 2}, {"http://127.0.0.1:1234?secret=x", 2}} {
+	}{{"http://127.0.0.1:1234", 2}, {"http://example.com:1234", 1}, {"http://127.0.0.1:1234?secret=x", 1}} {
 		if w, err := startWorker(context.Background(), workerScript(t, tc.url, tc.version), t.TempDir()); err == nil {
 			w.close()
 			t.Fatal("accepted invalid ready")
@@ -119,28 +125,62 @@ func TestProxyUsesPrivateWorkerToken(t *testing.T) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Error("missing private authentication")
 		}
-		if r.URL.Path == "/api/v2/events" {
+		if r.URL.Path == "/api/v1/events" {
 			return
 		}
-		if r.URL.Path != "/api/v2/sessions" {
+		if r.URL.Path != "/api/v1/sessions" {
 			t.Errorf("path %s", r.URL.Path)
 		}
 		io.WriteString(w, "[]")
 	}))
 	defer upstream.Close()
 	s := newTestServer(t)
-	s.cfg.Binary = workerScript(t, upstream.URL, 2)
+	s.cfg.Binary = workerScript(t, upstream.URL, 1)
 	s.mu.Lock()
 	p, err := s.registry.open(t.TempDir())
 	s.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequest("GET", "http://ui.test/api/v2/projects/"+p.ID+"/sessions", nil)
+	r := httptest.NewRequest("GET", "http://ui.test/api/v1/projects/"+p.ID+"/sessions", nil)
 	r.AddCookie(&http.Cookie{Name: "zenloop-ui", Value: s.cookie})
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 200 || w.Body.String() != "[]" {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRegistryCanonicalAndReload(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(t.TempDir(), "projects.json")
+	r, err := loadRegistry(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := r.open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	b, err := r.open(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != b.ID {
+		t.Fatal("duplicate project")
+	}
+	restored, err := loadRegistry(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.projects) != 1 || restored.projects[0].Path != a.Path {
+		t.Fatal("project not restored")
+	}
+	if _, err = r.open(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("accepted missing directory")
 	}
 }

@@ -140,3 +140,14 @@ func TestMacConcurrentWaiterCannotChangeInteractionPolicy(t *testing.T) {
 		t.Fatal("owner did not restore interaction policy")
 	}
 }
+
+type observedContext struct {
+	context.Context
+	waiting chan struct{}
+	once    sync.Once
+}
+
+func (c *observedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}

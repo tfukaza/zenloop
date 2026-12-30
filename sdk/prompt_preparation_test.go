@@ -8,6 +8,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -18,7 +19,7 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 	makeTool := func(name string) tool.Tool {
 		return tooltest.Fixture{Spec: tool.Definition{Name: name, Description: name + " description", Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema()}}
 	}
-	d, err := prepareDefinitions(t.Context(), &Agent{Name: "worker<&", Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Tools: []tool.Tool{makeTool("original")}, Skills: []skill.Definition{{Name: "original", Description: "Old skill", Instructions: "Original instructions"}}})
+	d, err := prepareDefinitions(t.Context(), &Agent{Name: "worker<&", Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Tools: []tool.Tool{makeTool("original")}, Skills: []skill.Definition{{Name: "original", Description: "Old skill", Instructions: "Original instructions"}}}, capability.Policy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	compose := func(d *preparedDefinition) (string, []model.ToolDefinition) {
 		t.Helper()
-		p, defs, err := s.composeSystemPrompt(t.Context(), &Task{id: "task"}, 1, nil, d, nil)
+		p, defs, err := s.composeSystemPrompt(t.Context(), &Task{id: "task"}, 1, nil, d)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +40,7 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 	schema := defs[0].Input()
 	schema.Parameters["type"] = "string"
 	again, defs := compose(d)
-	if again != before || !strings.Contains(defs[0].Parameters().String(), `"type":"object"`) || !strings.Contains(again, "worker&lt;&amp;") {
+	if again != before || !strings.Contains(defs[0].Parameters().String(), `"type":"object"`) || strings.Contains(again, "worker") {
 		t.Fatal("prompt/schema ownership or metadata escaping changed")
 	}
 	tools := []tool.Tool{makeTool("replacement")}
@@ -48,12 +49,9 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, _ := compose(next)
-	if !strings.Contains(after, "LATER_SKILL_DESCRIPTION") || strings.Contains(after, "Later instructions") {
-		t.Fatal("newly assigned skill metadata failed to refresh without its instructions")
-	}
-	if !strings.Contains(after, "New skill") || !strings.Contains(after, "replacement description") || strings.Contains(after, "Old skill") || strings.Contains(after, "original description") {
-		t.Fatal("composed capabilities did not refresh")
+	after, nextDefinitions := compose(next)
+	if after != before || nextDefinitions[0].Name() != "replacement" {
+		t.Fatal("updated native capabilities changed the stable system prompt")
 	}
 	unchanged, _ := compose(d)
 	if unchanged != before {

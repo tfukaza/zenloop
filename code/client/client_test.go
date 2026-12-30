@@ -87,7 +87,7 @@ func TestClientRejectsUntrustedReadiness(t *testing.T) {
 		{Version: api.Version, URL: "http://example.com:1234"},
 		{Version: api.Version, URL: "http://127.0.0.1:1234?"},
 		{Version: api.Version, URL: "http://127.0.0.1:1234/prefix"},
-		{Version: api.Version + 1, URL: "http://127.0.0.1:1234"},
+		{Version: 2, URL: "http://127.0.0.1:1234"},
 	} {
 		if _, err := client.New(ready, "token"); err == nil {
 			t.Fatalf("accepted invalid readiness %+v", ready)

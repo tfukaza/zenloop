@@ -6,24 +6,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
-
-	"github.com/tfukaza/zenloop/code/internal/testfixture"
+	"time"
+	"unicode/utf8"
 
 	"github.com/tfukaza/zenloop/code"
+	"github.com/tfukaza/zenloop/code/internal/testfixture"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
 type fakeModel func(context.Context, model.Request) (model.Response, error)
 
-func (fakeModel) ModelID() string           { return "test" }
-func (fakeModel) InputContextWindow() int64 { return 128000 }
+func (fakeModel) ModelID() string                                   { return "test" }
+func (fakeModel) InputContextWindow(context.Context) (int64, error) { return 128000, nil }
 
 func (f fakeModel) Generate(ctx context.Context, r model.Request) (model.Response, error) {
 	return f(ctx, r)
@@ -121,7 +127,7 @@ func TestCLICompositionAndStdin(t *testing.T) {
 	if output.Text != "answer" || calls != 1 || !reflect.DeepEqual(toolNames(received.Tools()), []string{"bash", "edit", "glob", "load_skill", "read", "search", "write"}) || received.Messages().Len() != 1 || received.Messages().At(0).Text() != "stdin prompt" {
 		t.Fatalf("CLI composition: %+v, %+v", output, received)
 	}
-	if !strings.Contains(received.SystemPrompt(), "Custom guidance") || !strings.Contains(received.SystemPrompt(), "skills://") || strings.Contains(received.SystemPrompt(), "PRIVATE_SKILL_BODY") || strings.Contains(received.SystemPrompt(), "Unselected skill") {
+	if !strings.Contains(received.SystemPrompt(), "Custom guidance") || strings.Contains(received.SystemPrompt(), "skills://") || strings.Contains(received.SystemPrompt(), "PRIVATE_SKILL_BODY") || strings.Contains(received.SystemPrompt(), "Unselected skill") {
 		t.Fatalf("skill selection: %s", received.SystemPrompt())
 	}
 	if !strings.Contains(stderr.String(), "model_start") {
@@ -173,14 +179,15 @@ func TestCLIJSONFailure(t *testing.T) {
 	}})
 	var out, diagnostics bytes.Buffer
 	err := run(context.Background(), []string{"--model", "fake", "--prompt", "hello", "--json", "--cwd", t.TempDir()}, strings.NewReader(""), &out, &diagnostics)
-	if !errors.Is(err, failure) {
+	if !errors.Is(err, failure) || strings.Count(err.Error(), failure.Error()) != 1 {
 		t.Fatalf("got %v", err)
 	}
 	var result map[string]any
 	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result["model_calls"] != float64(1) || !strings.Contains(result["error"].(string), "scripted failure") {
+	message, _ := result["error"].(string)
+	if result["model_calls"] != float64(1) || strings.Count(message, failure.Error()) != 1 {
 		t.Fatalf("partial JSON result: %+v", result)
 	}
 }
@@ -232,7 +239,7 @@ func TestCLIConfigAndRootOnlyOverrides(t *testing.T) {
 				if !reflect.DeepEqual(toolNames(r.Tools()), []string{"load_skill", "read", "spawn_agent"}) {
 					t.Errorf("tool replacement: %v", toolNames(r.Tools()))
 				}
-				if strings.Contains(r.SystemPrompt(), "configured guidance") || strings.Contains(r.SystemPrompt(), "unselected skill description") || !strings.Contains(r.SystemPrompt(), "skills://") {
+				if strings.Contains(r.SystemPrompt(), "configured guidance") || strings.Contains(r.SystemPrompt(), "unselected skill description") || strings.Contains(r.SystemPrompt(), "skills://") {
 					t.Errorf("prompt or skill selection: %s", r.SystemPrompt())
 				}
 				return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "answer"}), StopReason: model.Complete}, nil
@@ -263,6 +270,57 @@ func TestCLIConfigAndRootOnlyOverrides(t *testing.T) {
 	}
 	if !reflect.DeepEqual(constructed, map[string]int{"root": 1, "baseline": 1, "unavailable": 1}) || rootCalls != 1 {
 		t.Fatalf("constructed %v; root requests %d", constructed, rootCalls)
+	}
+}
+
+func TestCLISystemPromptSectionsReplaceConfiguredSections(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\nname: catalog-fixture-agent\nsystem_prompt: Fixture guidance\nsystem_prompt_sections: [skills]\ntools: []\ndeferred_tools: [{name: read, mode: suggested}]\nskills: [fixture-catalog-skill]\n")
+	writeHarnessFile(t, dir, "skills/fixture-catalog-skill/SKILL.md", "---\nname: fixture-catalog-skill\ndescription: Fixture skill\n---\nPRIVATE")
+	for _, tc := range []struct {
+		name      string
+		overrides []string
+		identity  bool
+		skill     bool
+		wantError bool
+	}{
+		{name: "configured", skill: true},
+		{name: "replace", overrides: []string{"--system-prompt-section", "identity"}, identity: true},
+		{name: "obsolete section", overrides: []string{"--system-prompt-section", "deferred_tools"}, wantError: true},
+		{name: "clear", overrides: []string{"--system-prompt-section", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) {
+				return fakeModel(func(_ context.Context, r model.Request) (model.Response, error) {
+					var text strings.Builder
+					text.WriteString(r.SystemPrompt())
+					for _, message := range r.Messages().All() {
+						text.WriteByte('\n')
+						text.WriteString(message.Text())
+					}
+					value := text.String()
+					if strings.Contains(value, "catalog-fixture-agent") != tc.identity ||
+						!strings.Contains(value, "read") ||
+						strings.Contains(value, "fixture-catalog-skill") != tc.skill ||
+						strings.Contains(value, "PRIVATE") {
+						t.Errorf("unexpected startup context: %s", value)
+					}
+					return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "answer"}), StopReason: model.Complete}, nil
+				}), nil
+			}})
+			var out, diagnostics bytes.Buffer
+			args := append([]string{"--cwd", dir, "--prompt", "hello"}, tc.overrides...)
+			err := run(context.Background(), args, strings.NewReader(""), &out, &diagnostics)
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), `unknown system prompt section "deferred_tools"`) {
+					t.Fatalf("obsolete startup section error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -374,6 +432,412 @@ func TestCLISandboxOptionsRequireExplicitBackend(t *testing.T) {
 			err := run(t.Context(), command, strings.NewReader(""), &stdout, &stderr)
 			if err == nil || !strings.Contains(err.Error(), "sandbox") {
 				t.Fatalf("expected sandbox configuration error: %v", err)
+			}
+		})
+	}
+}
+
+type taskEndWriter struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (w *taskEndWriter) Write(data []byte) (int, error) {
+	var record struct {
+		Kind string `json:"kind"`
+		Data struct {
+			Operation struct {
+				Kind string `json:"kind"`
+			} `json:"operation"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return 0, fmt.Errorf("decode task completion diagnostic: %w", err)
+	}
+	if record.Kind == "span.completed" && record.Data.Operation.Kind == "task" {
+		w.once.Do(func() { close(w.done) })
+	}
+	return len(data), nil
+}
+
+func TestCLIWaitsForBackgroundAndAggregatesChildTasks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: root}\nsubagents: [reviewer]\n")
+	writeHarnessFile(t, dir, "agents/reviewer.md", "---\nname: reviewer\ndescription: Reviews code\nmodel: {id: child}\nsubagents: []\ntools: []\n---\n")
+	childRelease := make(chan struct{})
+	defer func() {
+		select {
+		case <-childRelease:
+		default:
+			close(childRelease)
+		}
+	}()
+	var rootCalls, childCalls atomic.Int32
+	useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(options providerOptions) (model.Model, error) {
+		if options.model == "child" {
+			return fakeModel(func(c context.Context, _ model.Request) (model.Response, error) {
+				childCalls.Add(1)
+				select {
+				case <-childRelease:
+				case <-c.Done():
+					return model.Response{}, c.Err()
+				}
+				return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "child done"}), StopReason: model.Complete, Usage: model.Usage{InputTokens: 7, OutputTokens: 11, TotalTokens: 18}}, nil
+			}), nil
+		}
+		return fakeModel(func(_ context.Context, request model.Request) (model.Response, error) {
+			n := rootCalls.Add(1)
+			response := model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant}), StopReason: model.Complete, Usage: model.Usage{InputTokens: 2, OutputTokens: 3, TotalTokens: 5}}
+			if n == 1 {
+				args, _ := json.Marshal(map[string]any{"command": "while ! test -f release; do sleep 0.01; done; printf 'test done'", "background": true})
+				response.StopReason = model.ToolCalls
+				message := response.Message.Input()
+				message.ToolCalls = []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "tests", Name: "bash", Arguments: args}), model.NewToolCall(model.ToolCallInput{ID: "review", Name: "spawn_agent", Arguments: json.RawMessage(`{"name":"reviewer","instruction":"Review the change"}`)})}
+				response.Message = model.NewMessage(message)
+				return response, nil
+			}
+			text := ""
+			for _, message := range request.Messages().All() {
+				if message.Role() == model.User {
+					text += message.Text()
+				}
+			}
+			message := response.Message.Input()
+			message.Text = "preliminary"
+			if strings.Contains(string(text), "test done") && strings.Contains(string(text), "child done") {
+				message.Text = "final answer"
+			}
+			response.Message = model.NewMessage(message)
+			return response, nil
+		}), nil
+	}})
+	var stdout bytes.Buffer
+	events := &taskEndWriter{done: make(chan struct{})}
+	finished := make(chan error, 1)
+	go func() {
+		finished <- run(ctx, []string{"--cwd", dir, "--prompt", "test and review", "--json", "--verbose", "--max-background-tools", "1", "--max-subagent-tasks", "1"}, strings.NewReader(""), &stdout, events)
+	}()
+	select {
+	case <-events.done:
+	case <-ctx.Done():
+		t.Fatal("parent task never completed")
+	}
+	select {
+	case err := <-finished:
+		t.Fatalf("CLI returned while background work was blocked: %v", err)
+	default:
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), []byte("go"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	close(childRelease)
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("CLI did not settle background work")
+	}
+	var result sdk.TaskResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	calls := int(rootCalls.Load())
+	if result.Text != "final answer" || childCalls.Load() != 1 || result.ModelCalls != calls+1 || result.ToolCalls != 2 || result.Usage.InputTokens != int64(calls*2+7) || result.Usage.TotalTokens != int64(calls*5+18) {
+		t.Fatalf("aggregate: %+v rootcalls=%d childcalls=%d", result, calls, childCalls.Load())
+	}
+}
+
+func TestCLIRejectsInvalidWorkLimits(t *testing.T) {
+	for _, name := range []string{"--max-background-tools", "--max-subagent-tasks"} {
+		t.Run(name, func(t *testing.T) {
+			var out, errout bytes.Buffer
+			err := run(t.Context(), []string{name, "-1", "--prompt", "unused"}, strings.NewReader(""), &out, &errout)
+			if err == nil || !strings.Contains(fmt.Sprint(err), "positive") {
+				t.Fatalf("invalid limit: %v", err)
+			}
+		})
+	}
+}
+
+func TestCLIInteractiveBannerRequiresTerminal(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"banner", "--interactive"}, strings.NewReader("q"), &out, io.Discard); err == nil || out.Len() != 0 {
+		t.Fatalf("accepted redirected terminal: %v, %q", err, out.String())
+	}
+	if err := run(context.Background(), []string{"banner", "--help"}, nil, &out, io.Discard); err != nil || !strings.Contains(out.String(), "--interactive") {
+		t.Fatalf("help missing interactive option: %v, %q", err, out.String())
+	}
+}
+
+func TestCLIBanner(t *testing.T) {
+	useFactories(t, nil)
+	var out, diagnostics bytes.Buffer
+	if err := run(context.Background(), []string{"banner"}, nil, &out, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	plain := out.String()
+	rows := strings.Split(strings.TrimSuffix(plain, "\n"), "\n")
+	if len(rows) != 19 || !strings.HasSuffix(plain, "\n") {
+		t.Fatalf("expected 19 newline-terminated rows, got %d", len(rows))
+	}
+	for _, row := range rows {
+		if utf8.RuneCountInString(row) != 80 {
+			t.Fatalf("row width = %d, want 80", utf8.RuneCountInString(row))
+		}
+		for _, char := range row {
+			if !strings.ContainsRune(" ░▒▓█ZenLoop.,:`'", char) {
+				t.Fatalf("unexpected glyph or control character: %q", char)
+			}
+		}
+	}
+	const title = "Z   e   n   L   o   o   p"
+	if strings.Count(plain, title) != 1 || string([]rune(rows[9])[27:52]) != title {
+		t.Fatalf("wordmark is not centered: %q", rows[9])
+	}
+	if diagnostics.Len() != 0 {
+		t.Fatalf("unexpected diagnostics: %s", &diagnostics)
+	}
+	for _, args := range [][]string{{"banner", "extra"}, {"banner", "--color"}} {
+		var rejected bytes.Buffer
+		if err := run(context.Background(), args, nil, &rejected, io.Discard); err == nil || rejected.Len() != 0 {
+			t.Fatalf("accepted arguments or wrote output: %v, %v", args, err)
+		}
+	}
+}
+
+func TestCLIClientEndpointOverride(t *testing.T) {
+	compiled := false
+	for _, p := range code.Providers() {
+		compiled = compiled || p == "openai"
+	}
+	if !compiled {
+		t.Skip("OpenAI not compiled")
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/custom/responses" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("wrong client endpoint or authentication")
+		}
+		fmt.Fprint(w, `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("OPENAI_API_KEY", "test")
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, "config.yaml", "compaction: {enabled: false}\n")
+	var out, stderr bytes.Buffer
+	err := run(t.Context(), []string{"--cwd", dir, "--client", "openai", "--model", "test", "--base-url", server.URL + "/custom", "--tool", "", "--prompt", "hello"}, bytes.NewReader(nil), &out, &stderr)
+	if err != nil || calls.Load() != 1 {
+		t.Fatalf("override: %v calls=%d", err, calls.Load())
+	}
+}
+
+type unreadablePromptInput struct{}
+
+func (unreadablePromptInput) Read([]byte) (int, error) { panic("explicit prompt must not read stdin") }
+
+func TestHeadlessPromptSources(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		input, want string
+		json        bool
+	}{
+		{name: "short", args: []string{"-p", "short task"}, want: "short task"},
+		{name: "long", args: []string{"--prompt", "long task"}, want: "long task"},
+		{name: "stdin", input: "piped task\n", want: "piped task\n"},
+		{name: "json stdin", args: []string{"--json"}, input: "json task", want: "json task", json: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\n")
+			calls := 0
+			useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) {
+				return fakeModel(func(_ context.Context, r model.Request) (model.Response, error) {
+					calls++
+					if calls != 1 || r.Messages().Len() != 1 || r.Messages().At(0).Text() != tc.want {
+						t.Errorf("unexpected request: calls=%d messages=%v", calls, r.Messages())
+					}
+
+					if !strings.Contains(r.SystemPrompt(), code.DefaultSystemPrompt) {
+						t.Errorf("default prompt: %s", r.SystemPrompt())
+					}
+					return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
+				}), nil
+			}})
+			var out, diagnostics bytes.Buffer
+			input := io.Reader(strings.NewReader(tc.input))
+			if tc.want != tc.input {
+				input = unreadablePromptInput{}
+			}
+			if err := run(t.Context(), tc.args, input, &out, &diagnostics); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 {
+				t.Fatalf("calls=%d", calls)
+			}
+			if tc.json {
+				var result sdk.TaskResult
+				if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Text != "done" {
+					t.Fatalf("JSON=%s error=%v", out.String(), err)
+				}
+			} else if out.String() != "done\n" {
+				t.Fatalf("stdout=%q", out.String())
+			}
+			for _, sensitive := range []string{strings.TrimSpace(tc.want), "You are ZenLoop", `"done"`} {
+				if strings.Contains(diagnostics.String(), sensitive) {
+					t.Errorf("default diagnostics leaked content %q", sensitive)
+				}
+			}
+			completed := map[string]int{}
+			decoder := json.NewDecoder(&diagnostics)
+			for {
+				var record struct {
+					Kind string `json:"kind"`
+					Data struct {
+						Operation struct {
+							Kind string `json:"kind"`
+						} `json:"operation"`
+						Context struct {
+							TraceID string `json:"trace_id"`
+							SpanID  string `json:"span_id"`
+						} `json:"context"`
+						Result struct {
+							Outcome string `json:"outcome"`
+						} `json:"result"`
+					} `json:"data"`
+				}
+				if err := decoder.Decode(&record); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatalf("invalid JSON diagnostic: %v", err)
+				}
+				if record.Kind == "span.completed" {
+					completed[record.Data.Operation.Kind]++
+					if record.Data.Context.TraceID == "" || record.Data.Context.SpanID == "" || record.Data.Result.Outcome != "success" {
+						t.Errorf("incomplete successful span diagnostic: %+v", record)
+					}
+				}
+			}
+			if completed["task"] != 1 || completed["model"] != 1 {
+				t.Fatalf("completed diagnostic spans=%v", completed)
+			}
+		})
+	}
+}
+
+func TestHeadlessRejectsInvalidInputBeforeSession(t *testing.T) {
+	useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) { t.Fatal("invalid input created model"); return nil, nil }})
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"-p", " "}, want: "prompt cannot be empty"},
+		{args: []string{"-p="}, want: "prompt cannot be empty"},
+		{args: []string{"--prompt="}, want: "prompt cannot be empty"},
+		{args: []string{"run", "-p", "task"}, want: "exactly one of agent, team, workflow, or file"},
+		{args: []string{"some task"}, want: "zlc --help"},
+		{args: []string{"-p", "task", "trailing"}, want: "unexpected arguments"},
+		{args: []string{"--json", "some task"}, want: "unexpected arguments"},
+		{args: []string{"--unknown"}, want: "flag provided but not defined"},
+	} {
+		var out, diagnostics bytes.Buffer
+		err := run(t.Context(), tc.args, unreadablePromptInput{}, &out, &diagnostics)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("args=%v err=%v", tc.args, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("unexpected stdout: %s", out.String())
+		}
+	}
+	var out, diagnostics bytes.Buffer
+	if err := run(t.Context(), nil, strings.NewReader(" \n"), &out, &diagnostics); err == nil || !strings.Contains(err.Error(), "prompt cannot be empty") {
+		t.Fatalf("empty pipe: %v", err)
+	}
+}
+
+func TestHeadlessConfiguredSystemPrompt(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\nsystem_prompt: Custom project guidance\n")
+	calls := 0
+	useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) {
+		return fakeModel(func(_ context.Context, r model.Request) (model.Response, error) {
+			calls++
+			if calls != 1 || !strings.Contains(r.SystemPrompt(), "Custom project guidance") || strings.Contains(r.SystemPrompt(), "You are ZenLoop") {
+				t.Errorf("configured prompt overwritten: %q", r.SystemPrompt())
+			}
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
+		}), nil
+	}})
+	var out, diagnostics bytes.Buffer
+	if err := run(t.Context(), []string{"--cwd", dir, "-p", "task"}, unreadablePromptInput{}, &out, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls=%d", calls)
+	}
+}
+
+func TestCLIRetainsDisposableAgentResults(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\ntools: []\ndelete_on_task_end: true\n")
+	useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) {
+		return fakeModel(func(context.Context, model.Request) (model.Response, error) {
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "disposable answer"}), StopReason: model.Complete, Usage: model.Usage{InputTokens: 3, OutputTokens: 2, TotalTokens: 5}}, nil
+		}), nil
+	}})
+	var stdout, stderr bytes.Buffer
+	if err := run(t.Context(), []string{"--cwd", dir, "--prompt", "go", "--json"}, &bytes.Buffer{}, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v; %s", err, stderr.String())
+	}
+	var result sdk.TaskResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Text != "disposable answer" || result.ModelCalls != 1 || result.Usage.TotalTokens != 5 {
+		t.Fatalf("lost deleted agent result: %+v", result)
+	}
+}
+
+func TestCLIStructuredOutput(t *testing.T) {
+	for _, jsonMode := range []bool{false, true} {
+		t.Run(map[bool]string{false: "text", true: "json"}[jsonMode], func(t *testing.T) {
+			dir := t.TempDir()
+			writeHarnessFile(t, dir, "config.yaml", "tools: []\ncompaction: {enabled: false}\noutput_schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}\n")
+			calls := 0
+			useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) {
+				return fakeModel(func(_ context.Context, req model.Request) (model.Response, error) {
+					calls++
+					if calls != 1 || req.Tools().Len() != 1 || req.Tools().At(0).Name() != "submit_result" {
+						return model.Response{}, errors.New("unexpected CLI request")
+					}
+					return model.Response{StopReason: model.ToolCalls, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "result", Name: "submit_result", Arguments: json.RawMessage(`{"answer":9007199254740993}`)})}})}, nil
+				}), nil
+			}})
+			args := []string{"--cwd", dir, "--model", "test", "--prompt", "question"}
+			if jsonMode {
+				args = append(args, "--json")
+			}
+			var out, diag bytes.Buffer
+			if err := run(t.Context(), args, strings.NewReader(""), &out, &diag); err != nil {
+				t.Fatal(err)
+			}
+			const want = `{"answer":9007199254740993}`
+			if jsonMode {
+				var r sdk.TaskResult
+				if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+					t.Fatal(err)
+				}
+				if string(r.Output) != want || r.Text != want || r.StopReason != model.Complete {
+					t.Fatalf("CLI result: %s", out.String())
+				}
+			} else if strings.TrimSpace(out.String()) != want {
+				t.Fatalf("CLI text: %s", out.String())
 			}
 		})
 	}

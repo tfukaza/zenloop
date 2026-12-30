@@ -4,13 +4,12 @@ package embedded
 
 import (
 	"context"
-	"github.com/tfukaza/zenloop/sdk/tracing"
-
 	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/wordid"
 )
 
@@ -20,7 +19,7 @@ type broker struct {
 	cancel       context.CancelFunc
 	cfg          messaging.Config
 	agents       map[string]*agent
-	queues       map[messaging.QueueID]*agent
+	inboxes      map[messaging.QueueID]*agent
 	channels     map[messaging.QueueID]*channel
 	names        map[string]*channel
 	changed      chan struct{}
@@ -50,7 +49,7 @@ func New(backendCtx context.Context, cfg messaging.Config) (messaging.Broker, er
 		cfg.DefaultChannelUrgency = messaging.Normal
 	}
 	ctx, cancel := context.WithCancel(backendCtx)
-	b := &broker{ctx: ctx, cancel: cancel, cfg: cfg, agents: make(map[string]*agent), queues: make(map[messaging.QueueID]*agent),
+	b := &broker{ctx: ctx, cancel: cancel, cfg: cfg, agents: make(map[string]*agent), inboxes: make(map[messaging.QueueID]*agent),
 		channels: make(map[messaging.QueueID]*channel), names: make(map[string]*channel), done: make(chan struct{})}
 	context.AfterFunc(ctx, b.shutdown)
 	return b, nil
@@ -90,8 +89,39 @@ func (b *broker) begin(ctx context.Context) (context.Context, func(), error) {
 	}, nil
 }
 
+func (b *broker) changedLocked() <-chan struct{} {
+	if b.changed == nil {
+		b.changed = make(chan struct{})
+	}
+	return b.changed
+}
+
+func (b *broker) notifyChanged() {
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
+}
+
+var traceEventKinds = map[messaging.EventKind]string{
+	messaging.Registered:      tracing.EventMessagingRegistered,
+	messaging.Unregistered:    tracing.EventMessagingUnregistered,
+	messaging.Published:       tracing.EventMessagingPublished,
+	messaging.Inspected:       tracing.EventMessagingInspected,
+	messaging.Consumed:        tracing.EventMessagingConsumed,
+	messaging.ConsumeFailed:   tracing.EventMessagingConsumeFailed,
+	messaging.Rejected:        tracing.EventMessagingRejected,
+	messaging.Closed:          tracing.EventMessagingClosed,
+	messaging.ChannelCreated:  tracing.EventMessagingChannelCreated,
+	messaging.Subscribed:      tracing.EventMessagingSubscribed,
+	messaging.Unsubscribed:    tracing.EventMessagingUnsubscribed,
+	messaging.ChannelClosing:  tracing.EventMessagingChannelClosing,
+	messaging.ChannelReopened: tracing.EventMessagingChannelReopened,
+	messaging.ChannelDeleted:  tracing.EventMessagingChannelDeleted,
+}
+
 func (b *broker) emit(ctx context.Context, e messaging.Event) {
-	b.cfg.Tracing.Emit(ctx, tracing.Event{Kind: "messaging." + string(e.Kind), Attributes: map[string]string{"operation": string(e.Operation), "agent_id": e.AgentID, "recipient_id": e.RecipientID, "queue": string(e.Queue)}, Measurements: map[string]float64{"count": float64(e.Count), "bytes": float64(e.Bytes)}})
+	b.cfg.Tracing.Emit(ctx, tracing.Event{Kind: traceEventKinds[e.Kind], Attributes: map[string]string{"operation": string(e.Operation), "agent_id": e.AgentID, "recipient_id": e.RecipientID, "queue": string(e.Queue)}, Measurements: map[string]float64{"count": float64(e.Count), "bytes": float64(e.Bytes)}})
 	if fn := b.cfg.Callbacks.OnEvent; fn != nil {
 		fn(messaging.EventContext{Context: ctx, Event: e})
 	}
@@ -138,7 +168,7 @@ func (b *broker) Register(ctx context.Context, id string) (messaging.Agent, erro
 	}
 	a := &agent{broker: b, id: strings.Clone(id), queue: messaging.QueueID(wordid.Prefix("inbox", ids[0])), ready: make(chan struct{}, 1), notifications: make(chan struct{}, 1)}
 	b.agents[a.id] = a
-	b.queues[a.queue] = a
+	b.inboxes[a.queue] = a
 	b.mu.Unlock()
 	op.AgentID = a.id
 	op.RecipientID = a.id
@@ -182,7 +212,7 @@ func (b *broker) Unregister(ctx context.Context, id string) error {
 	}
 	a.clear()
 	delete(b.agents, a.id)
-	delete(b.queues, a.queue)
+	delete(b.inboxes, a.queue)
 	b.notifyChanged()
 	b.mu.Unlock()
 	b.emit(ctx, e)
@@ -205,7 +235,7 @@ func (b *broker) shutdown() {
 		a.clear()
 	}
 	b.agents = nil
-	b.queues = nil
+	b.inboxes = nil
 	b.channels = nil
 	b.names = nil
 	b.count = 0

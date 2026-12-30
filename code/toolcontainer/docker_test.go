@@ -31,6 +31,17 @@ func TestOfflineMCPRejectsHTTP(t *testing.T) {
 	}
 }
 
+func TestOfflineMCPRejectsProjectCredentials(t *testing.T) {
+	manager := &Manager{project: t.TempDir()}
+	for _, server := range []code.MCPServerConfig{{Command: "fixture"}, {Connector: "approved"}} {
+		server.Credential = &code.MCPCredential{Source: "env", Variable: "ZENLOOP_FIXTURE_TOKEN"}
+		err := manager.ValidateMCP(code.MCPConfig{Servers: map[string]code.MCPServerConfig{"tracker": server}})
+		if err == nil || !strings.Contains(err.Error(), "project-managed credentials") {
+			t.Fatalf("offline managed credentials accepted: %v", err)
+		}
+	}
+}
+
 func TestDockerExecutesOfflineTools(t *testing.T) {
 	imageRef := os.Getenv("ZENLOOP_TOOL_CONTAINER_IMAGE")
 	if imageRef == "" {
@@ -198,9 +209,13 @@ else:
 	if !strings.Contains(string(result.Data), "Operation not permitted") {
 		t.Fatalf("Unix socket fence: %s %v", result.Data, err)
 	}
-	remoteMCP := bindings.MCP.Tools()
+	remoteMCP, ok := bindings.MCP.Server("fixture")
+	if !ok {
+		t.Fatal("MCP fixture catalog missing")
+	}
 	var toolResult tool.Result
-	for _, candidate := range remoteMCP {
+	for _, member := range remoteMCP.Tools {
+		candidate := member.Tool
 		if strings.HasPrefix(candidate.Definition().Name, "mcp__fixture__environment_") {
 			toolResult, err = candidate.Execute(tool.Context{Context: ctx}, json.RawMessage("{}"))
 			break

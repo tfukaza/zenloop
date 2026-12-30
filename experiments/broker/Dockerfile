@@ -1,4 +1,4 @@
-# Measurement tools only; this image is not a Zenloop runtime dependency.
+# Measurement tools only; this image is not a ZenLoop runtime dependency.
 FROM python:3.14-bookworm@sha256:a8cf203c684b61fd2676ec5a17159cf68ed38ad471481e1f4ebc4679825250bd
 RUN curl --fail --location https://github.com/valkey-io/valkey/archive/refs/tags/9.1.3.tar.gz --output /tmp/valkey.tar.gz \
     && echo '184e34ed2d9b51879b682b5b15205e2b9d677c60280e3cb453be8f520d04e293  /tmp/valkey.tar.gz' | sha256sum --check \

@@ -67,7 +67,7 @@ func TestActualWorkerSessionIsolation(t *testing.T) {
 	request := func(method, path string, body any) []byte {
 		t.Helper()
 		raw, _ := json.Marshal(body)
-		req := httptest.NewRequest(method, "http://ui.test/api/v2"+path, strings.NewReader(string(raw))).WithContext(ctx)
+		req := httptest.NewRequest(method, "http://ui.test/api/v1"+path, strings.NewReader(string(raw))).WithContext(ctx)
 		req.AddCookie(&http.Cookie{Name: "zenloop-ui", Value: server.cookie})
 		response := httptest.NewRecorder()
 		server.Handler().ServeHTTP(response, req)

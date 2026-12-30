@@ -1,50 +1,41 @@
+---
+import Features from "../components/Features.astro";
+import Benchmarks from "../components/Benchmarks.astro";
+---
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="icon" href="data:," />
-    <title>Zenloop — Room to think.</title>
-    <link rel="stylesheet" href="/style.css" />
+    <title>ZenLoop — Efficient and Capable</title>
+    <meta name="description" content="An open-source Go SDK and coding harness. Explore code mode, container isolation and memory benchmarks." />
     <link rel="stylesheet" href="/theme.css" />
+    <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
     <header>
-      <a class="brand" href="./" aria-label="Zenloop home"
-        >zenloop</a
-      >
+      <a class="brand" href="/">ZenLoop</a>
       <nav>
-        <a href="/docs/"
-          >Documentation ↗</a
-        ><a href="https://github.com/tfukaza/zenloop">GitHub ↗</a>
+        <a href="/docs/">Docs</a>
+        <a href="https://github.com/tfukaza/zenloop">GitHub ↗</a>
       </nav>
     </header>
     <main>
-      <section class="garden" aria-label="Interactive zen sand garden">
-        <canvas
-          tabindex="0"
-          aria-label="Sand garden. Drag to rake, or use arrow keys."
-        ></canvas>
-        <div class="wordmark" aria-label="Zenloop">ZenLoop</div>
+      <section class="garden">
+        <canvas tabindex="0" aria-label="Sand garden. Drag to rake, or use arrow keys."></canvas>
+        <h1>Efficient and Capable</h1>
       </section>
-      <section class="intro">
-        <div>
-          <p class="eyebrow">SMALL CORE. OPEN POSSIBILITIES.</p>
-          <h1>Room to think.<br />Tools to create.</h1>
-        </div>
-        <div class="description">
-          <p>
-            A Go SDK and coding harness for agents, tools, skills, and
-            subagents. Give your ideas a place to take shape.
-          </p>
-          <a href="https://github.com/tfukaza/zenloop"
-            >Explore Zenloop <span>↗</span></a
-          ><code>go get github.com/tfukaza/zenloop/sdk</code>
-        </div>
-      </section>
+      <div class="content">
+        <p class="intro">An open-source Go SDK and coding harness</p>
+        <Features />
+        <Benchmarks />
+      </div>
     </main>
     <footer>
-      <span>Built with intention.</span><span>ZENLOOP / OPEN SOURCE</span>
+      <div class="content">
+        <p>Startup and 50 tool calls show median peak RSS across three completed runs per harness on an Apple silicon Mac with 16 GiB of RAM, October 30, 2026. RSS includes child processes and may count shared pages twice. Each scripted tool call returned 4 KiB.</p>
+      </div>
     </footer>
     <script type="module" src="/main.js"></script>
   </body>

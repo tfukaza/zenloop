@@ -39,7 +39,7 @@ func BenchmarkPromptComposition(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for b.Loop() {
-					if _, _, err := a.composeSystemPrompt(b.Context(), run, 1, nil, d, nil); err != nil {
+					if _, _, err := a.composeSystemPrompt(b.Context(), run, 1, nil, d); err != nil {
 						b.Fatal(err)
 					}
 				}

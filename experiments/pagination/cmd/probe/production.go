@@ -11,7 +11,7 @@ import (
 
 	"github.com/tfukaza/zenloop/experiments/pagination"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
@@ -28,14 +28,14 @@ func (t *tracker) configureProduction(strategy string) error {
 	t.strategy = strategy
 	switch t.query.Kind {
 	case "search":
-		t.production = builtin.Search{MaxResults: t.query.Limit, MaxOutputBytes: t.query.MaxBytes, MaxFileBytes: t.query.MaxFileBytes}
+		t.production = filetools.Search{MaxResults: t.query.Limit, MaxOutputBytes: t.query.MaxBytes, MaxFileBytes: t.query.MaxFileBytes}
 	case "glob":
-		t.production = builtin.Glob{MaxResults: t.query.Limit, MaxOutputBytes: t.query.MaxBytes}
+		t.production = filetools.Glob{MaxResults: t.query.Limit, MaxOutputBytes: t.query.MaxBytes}
 	case "read":
 		if t.query.Limit != 2000 {
 			return fmt.Errorf("production read uses 2000-line default pages")
 		}
-		t.production = builtin.ReadFile{MaxBytes: int64(t.query.MaxBytes)}
+		t.production = filetools.ReadFile{MaxBytes: int64(t.query.MaxBytes)}
 	default:
 		return fmt.Errorf("unknown production kind")
 	}
@@ -95,14 +95,14 @@ func (t *tracker) productionPage(ctx context.Context, args json.RawMessage) (pag
 		return pagination.Page{}, raw.Data, err
 	}
 	var out struct {
-		Path       string                `json:"path"`
-		Matches    []builtin.SearchMatch `json:"matches"`
-		Paths      []string              `json:"paths"`
-		Counts     []builtin.SearchCount `json:"counts"`
-		NextCursor *string               `json:"next_cursor"`
-		NextLine   *int                  `json:"next_line"`
-		StartLine  int                   `json:"start_line"`
-		Text       string                `json:"text"`
+		Path       string                  `json:"path"`
+		Matches    []filetools.SearchMatch `json:"matches"`
+		Paths      []string                `json:"paths"`
+		Counts     []filetools.SearchCount `json:"counts"`
+		NextCursor *string                 `json:"next_cursor"`
+		NextLine   *int                    `json:"next_line"`
+		StartLine  int                     `json:"start_line"`
+		Text       string                  `json:"text"`
 	}
 	if err = json.Unmarshal(raw.Data, &out); err != nil {
 		return pagination.Page{}, raw.Data, err

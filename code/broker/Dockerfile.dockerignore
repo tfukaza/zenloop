@@ -4,8 +4,5 @@
 !go.work
 !sdk
 !sdk/**
-!internal
-!internal/brokerwire
-!internal/brokerwire/**
 !code
 !code/**

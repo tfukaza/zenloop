@@ -5,9 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
+
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"strings"
 )
 
 // textualResult retains protocol data separately from the model-facing projection.
@@ -82,7 +83,7 @@ func textualResult(raw json.RawMessage) tool.Result {
 }
 
 func mcpImagePart(mime, encoded string) model.ContentPart {
-	if base64.StdEncoding.DecodedLen(len(encoded)) > 8<<20 {
+	if base64.StdEncoding.DecodedLen(len(encoded)) > maxResponseBytes {
 		return model.ContentPart{Text: "[MCP image exceeds image limit; retained in protocol data]"}
 	}
 	data, err := base64.StdEncoding.DecodeString(encoded)

@@ -1,15 +1,25 @@
-# Zenloop website
+# ZenLoop website
 
 Run `npm ci`, then `npm run dev`. `npm run build` builds the static site, and `npm run preview` serves the result.
 
 ## Documentation maintenance
 
-Edit the Markdown in [`../docs/`](../docs/README.md). Astro imports those files directly, and the dev server picks up edits without a generation step. [`../docs/navigation.json`](../docs/navigation.json) defines each section’s starting guide and sidebar tree. A folder has a `label` and `children`. A page has a `slug` for its public route and a Markdown `file`. The first heading supplies the page title. Set a page’s `label` for a shorter sidebar link. Use relative Markdown links so the same files work on GitHub and on the website.
+Edit the Markdown in [`docs/public`](../docs/public/). The sidebar follows the numbered folders and files under `adk` and `code`. For example, the ADK Quickstart lives in [`adk/01-quickstart.md`](../docs/public/adk/01-quickstart.md). The [documentation index](../docs/README.md) lists where to put plans, examples, benchmarks, and other engineering records.
 
-Both product sections have Architecture, Guides, and Reference folders. Order Architecture from individual components through session behavior to deployment boundaries. Use prose or tables for Architecture. Place code samples, runnable examples, commands, and configuration in Guides or Reference. `/docs/` opens the ADK getting-started guide.
+Prefix each folder and file with its position among siblings, such as `01-` or `02-`. The page’s YAML frontmatter supplies its public `slug`, so reordering a file preserves its site URL. The first heading supplies the page title, and an optional `label` overrides the sidebar text. Mark one page per product with `start: true`. Update Markdown links that point to any renamed file.
 
-To embed a runnable example, put `<!-- go:example -->` below a standalone relative link to its `main.go`. The site reads the program from that link and builds package reference pages using `go doc`. The website build requires Node and the Go toolchain declared in `go.work`. Run `npm run check:links` after building to check site links, heading anchors, and the absence of code blocks in Architecture.
+Both products start with a standalone Quickstart, followed by Architecture, Reference, and Guides. Order Architecture from individual components through session behavior to deployment boundaries. Keep Architecture code-free. Use Mermaid diagrams to show relationships or flows, with a one-line `accDescr:` after the diagram declaration.
 
-`npm test` runs deterministic sand and letter checks. `npm run assets` regenerates browser dependencies and font geometry. The website runs from the repository workspace and has its own Node dependencies.
+Open Reference topics with the core behavior, then add a compact table of the relevant APIs, commands, or configuration before the example. Use Guides for workflows with multiple steps or components. Use second-level headings for the page outline. When combining pages, put retired slugs in the destination's `aliases` and check links to moved sections. `/docs/` opens the ADK Quickstart.
 
-Typography uses locally hosted Geist Serif, Geist Mono, and Geist Sans from vercel/geist-font (Mono source commit `2e554ff2ea3979b63afe770af6424eb8b9490a74`). The SIL Open Font License is retained in `assets/Geist-LICENSE.txt`. Shared colors and fonts live in `public/theme.css`.
+To embed a runnable example, put `<!-- go:example -->` below a standalone relative link to its `main.go`. Use `<!-- go:source -->` to show the complete program inline. The site reads the program from that link and builds package reference pages using `go doc`. The website build requires Node and the Go toolchain declared in `go.work`. Run `npm run check:links` after building to check site links, heading anchors, and the absence of code blocks in Architecture.
+
+`npm test` checks documentation ordering and sand simulation. `npm run assets` regenerates Three.js files in `public/`. The website runs from the repository workspace and has its own Node dependencies.
+
+Typography uses locally hosted Geist Serif, Geist Mono, and Geist Sans from vercel/geist-font (Mono source commit `2e554ff2ea3979b63afe770af6424eb8b9490a74`). The SIL Open Font License is retained in `public/assets/Geist-LICENSE.txt`. Shared colors and fonts live in `public/theme.css`.
+
+## Homepage and deployment
+
+Edit `src/pages/index.astro` for the homepage. The memory charts in `src/components/Benchmarks.astro` each read the completed [October 30 comparison](../experiments/bench/reports/2026-10-30-zenloop-comparison-summary.json) at build time. When switching reports, verify that all eight harnesses completed both workloads, then update the date, methodology and summary alongside the import.
+
+Build from the full checkout with `npm run build` in `website/`, then run `npm run check:links`. Only the generated `website/dist/` directory needs to be uploaded to a static host.

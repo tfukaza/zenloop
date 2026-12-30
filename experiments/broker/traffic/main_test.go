@@ -54,7 +54,7 @@ func TestProxyPreservesBodiesAndSeparatesOperations(t *testing.T) {
 	bodies := []string{`{"Kind":"publish","Secret":"must-not-be-recorded","Sequence":1}`, `{"Kind":"peek","Sequence":2}`, `{broken`}
 	var total int64
 	for _, body := range bodies {
-		req, _ := http.NewRequest(http.MethodPost, address+"/v2/op", strings.NewReader(body))
+		req, _ := http.NewRequest(http.MethodPost, address+"/v1/op", strings.NewReader(body))
 		req.Header.Set("X-Test", "kept")
 		response, err := client.Do(req)
 		if err != nil {
@@ -72,7 +72,7 @@ func TestProxyPreservesBodiesAndSeparatesOperations(t *testing.T) {
 		t.Fatalf("stats=%+v", s)
 	}
 	for _, op := range []string{"publish", "peek", "invalid"} {
-		if s.ByOperation["POST /v2/op "+op].Requests != 1 {
+		if s.ByOperation["POST /v1/op "+op].Requests != 1 {
 			t.Fatalf("missing operation %s: %+v", op, s)
 		}
 	}
@@ -105,7 +105,7 @@ func TestProxyCountsStreamingFramesBeforeEOFAndAcrossPhases(t *testing.T) {
 	}))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, address+"/v2/events", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, address+"/v1/events", nil)
 	response, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -145,17 +145,17 @@ func TestProxyRejectsOversizedBodyAndCountsTransportErrors(t *testing.T) {
 	h, transport := handler(filepath.Join(t.TempDir(), "absent.sock"), m)
 	defer transport.CloseIdleConnections()
 	recorder := httptest.NewRecorder()
-	h.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v2/open", strings.NewReader("{}")))
+	h.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/open", strings.NewReader("{}")))
 	if recorder.Code != 502 || m.stats().TransportErrors != 1 || m.stats().Errors != 1 {
 		t.Fatalf("transport stats=%+v", m.stats())
 	}
 	failedEvents := httptest.NewRecorder()
-	h.ServeHTTP(failedEvents, httptest.NewRequest(http.MethodGet, "/v2/events", nil))
+	h.ServeHTTP(failedEvents, httptest.NewRequest(http.MethodGet, "/v1/events", nil))
 	if m.stats().NotificationFrames != 0 {
 		t.Fatal("error page counted as notification")
 	}
 	recorder = httptest.NewRecorder()
-	h.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v2/open", io.LimitReader(zeroReader{}, maxBody+1)))
+	h.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/open", io.LimitReader(zeroReader{}, maxBody+1)))
 	s := m.stats()
 	if recorder.Code != 413 || s.TransportErrors != 2 || s.Errors != 3 || s.RequestBytes != maxBody+3 {
 		t.Fatalf("bounds stats=%+v", s)
@@ -214,7 +214,7 @@ func TestProxyCloseJoinsBlockedStream(t *testing.T) {
 	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
-	response, err := client.Get("http://broker/v2/events")
+	response, err := client.Get("http://broker/v1/events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func (w partialResponse) WriteHeader(int)           {}
 func (w partialResponse) Write([]byte) (int, error) { return 3, errors.New("partial write") }
 func TestResponseCountersUseSuccessfulBytes(t *testing.T) {
 	m := &meter{}
-	w := &measuredResponse{ResponseWriter: partialResponse{make(http.Header)}, meter: m, op: "GET /v2/events", events: true}
+	w := &measuredResponse{ResponseWriter: partialResponse{make(http.Header)}, meter: m, op: "GET /v1/events", events: true}
 	n, err := w.Write([]byte("{}\n{}\n"))
 	if n != 3 || err == nil || m.stats().ResponseBytes != 3 || m.stats().NotificationFrames != 1 {
 		t.Fatalf("stats=%+v n=%d err=%v", m.stats(), n, err)

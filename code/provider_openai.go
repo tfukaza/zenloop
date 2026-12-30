@@ -17,6 +17,6 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return openai.ModelConfig{Options: options, ReasoningEffort: o.ReasoningEffort, Model: o.ID, MaxOutputTokens: o.MaxOutputTokens, InputContextWindowTokens: o.InputContextWindowTokens}, nil
+		return openai.ModelConfig{Options: options, Discovery: o.Discovery, ReasoningEffort: o.ReasoningEffort, Model: o.ID, MaxOutputTokens: o.MaxOutputTokens, InputContextWindowTokens: o.InputContextWindowTokens}, nil
 	}
 }

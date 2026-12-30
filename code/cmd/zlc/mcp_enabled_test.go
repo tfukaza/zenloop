@@ -3,9 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,12 +63,20 @@ func TestMCPEnabledStdioWiringUsesSessionRelativeCwdAndClosesProcess(t *testing.
 			t.Error(err)
 		}
 	})
-	registry, err := tool.NewRegistry(catalog.Tools())
+	connected, ok := catalog.Server("fixture")
+	if !ok {
+		t.Fatal("fixture server is missing")
+	}
+	tools := connected.Helpers
+	for _, member := range connected.Tools {
+		tools = append(tools, member.Tool)
+	}
+	registry, err := tool.NewRegistry(tools)
 	if err != nil {
 		t.Fatal(err)
 	}
 	remoteName := ""
-	for _, candidate := range catalog.Tools() {
+	for _, candidate := range tools {
 		if strings.HasPrefix(candidate.Definition().Name, "mcp__") {
 			remoteName = candidate.Definition().Name
 		}
@@ -94,5 +106,79 @@ func TestMCPEnabledStdioWiringUsesSessionRelativeCwdAndClosesProcess(t *testing.
 	}
 	if data, err := os.ReadFile(marker); err != nil || string(data) != "stopped" {
 		t.Fatalf("CLI process not closed: %q %v", data, err)
+	}
+}
+
+func TestManagedMCPReadsEnvironmentOnEveryRequest(t *testing.T) {
+	server := protocol.NewServer(&protocol.Implementation{Name: "fixture", Version: "1"}, nil)
+	server.AddTool(&protocol.Tool{Name: "info", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *protocol.CallToolRequest) (*protocol.CallToolResult, error) {
+		return &protocol.CallToolResult{Content: []protocol.Content{&protocol.TextContent{Text: "ok"}}}, nil
+	})
+	handler := protocol.NewStreamableHTTPHandler(func(*http.Request) *protocol.Server { return server }, &protocol.StreamableHTTPOptions{JSONResponse: true})
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Fixture") != "preserved" {
+			t.Error("MCP request is missing its static header")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var call struct{ Method string }
+		_ = json.Unmarshal(body, &call)
+		want := map[string]string{
+			"initialize": "Bearer first-fixture-token",
+			"tools/call": "Bearer next-fixture-token",
+		}[call.Method]
+		if want != "" && r.Header.Get("Authorization") != want {
+			t.Error("MCP request did not carry its current credential and static header")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(endpoint.Close)
+	const env = "ZENLOOP_MCP_TEST_CREDENTIAL"
+	t.Setenv(env, "first-fixture-token")
+	catalog, closeClient, err := openMCP(t.Context(), code.MCPConfig{Servers: map[string]code.MCPServerConfig{
+		"fixture": {URL: endpoint.URL, Headers: map[string]string{"X-Fixture": "preserved"}, Credential: &code.MCPCredential{Source: "env", Variable: env}},
+	}}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := closeClient(); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Setenv(env, "next-fixture-token")
+	connected, ok := catalog.Server("fixture")
+	if !ok {
+		t.Fatal("fixture server is missing")
+	}
+	tools := connected.Helpers
+	for _, member := range connected.Tools {
+		tools = append(tools, member.Tool)
+	}
+	registry, err := tool.NewRegistry(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var remoteName string
+	for _, name := range registry.Names() {
+		if strings.HasPrefix(name, "mcp__fixture__info_") {
+			remoteName = name
+		}
+	}
+	if remoteName == "" {
+		t.Fatalf("expected tool in %v", registry.Names())
+	}
+	result, err := registry.Invoke(tool.Context{Context: t.Context()}, model.NewToolCall(model.ToolCallInput{Name: remoteName, Arguments: json.RawMessage(`{}`)}))
+	if err != nil || !bytes.Contains(result.Data, []byte("ok")) {
+		t.Fatalf("tool invocation failed: %+v, %v", result, err)
 	}
 }

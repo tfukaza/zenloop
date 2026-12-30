@@ -117,7 +117,7 @@ def _records(text):
 def extract(harness, stdout, transcriptdir=None):
     """Normalize public CLI events without inventing missing counters or identity.
 
-    Zenloop's ordinary transcript excludes provider replay; its configured model
+    ZenLoop's ordinary transcript excludes provider replay; its configured model
     in token-count records is not independent evidence of the returned model.
     """
     _check(harness)
@@ -127,7 +127,7 @@ def extract(harness, stdout, transcriptdir=None):
               'tool_calls': None, 'usage': None}
     if harness == 'zenloop':
         if len(records) != 1:
-            raise ValueError('expected one Zenloop result')
+            raise ValueError('expected one ZenLoop result')
         record = records[0]
         result.update(success=record.get('stop_reason') == 'complete' and not record.get('error'),
                       error=record.get('error'), model_calls=record.get('model_calls'),

@@ -1,12 +1,15 @@
-// Command skills demonstrates Zenloop with a real OpenAI model.
+// Command guide-skills registers a disk skill by the path of its SKILL.md and asks
+// the agent to load it with load_skill. It sends a real OpenAI request.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk"
@@ -15,6 +18,16 @@ import (
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/skill"
 )
+
+// checklistPath returns the SKILL.md stored beside this source file, so that
+// `go run` finds it from any working directory.
+func checklistPath() (string, error) {
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", errors.New("cannot locate the example's source directory")
+	}
+	return filepath.Join(filepath.Dir(source), "SKILL.md"), nil
+}
 
 func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -27,7 +40,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	skillPath, err := filepath.Abs("sdk/examples/guide-skills/SKILL.md")
+	skillPath, err := checklistPath()
 	if err != nil {
 		return err
 	}

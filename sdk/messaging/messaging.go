@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
@@ -21,8 +22,8 @@ var (
 	ErrUnregistered = errors.New("agent is not registered")
 	// ErrDuplicateAgent means the identity already has an active registration.
 	ErrDuplicateAgent = errors.New("agent is already registered")
-	// ErrUnknownQueue means the destination does not exist in this broker.
-	ErrUnknownQueue = errors.New("unknown queue")
+	// ErrUnknownChannel means the requested channel ID or name does not exist.
+	ErrUnknownChannel = errors.New("unknown channel")
 	// ErrBusy means the inbox already has an active consumer, including a waiter.
 	ErrBusy = errors.New("inbox has an active consumer")
 	// ErrFull means a registration or pending-message capacity would be exceeded.
@@ -35,14 +36,14 @@ var (
 	ErrInvalidArgument = errors.New("invalid messaging argument")
 	// ErrDenied means an authorization policy rejected an operation.
 	ErrDenied = errors.New("messaging operation denied")
-	// ErrConflict means explicit channel options disagree with existing settings.
-	ErrConflict = errors.New("channel options conflict")
+	// ErrConflict means a channel name is taken or options disagree with existing settings.
+	ErrConflict = errors.New("channel conflict")
 	// ErrNoRecipients means a publication has no eligible current subscribers.
 	ErrNoRecipients = errors.New("channel has no recipients")
 	// ErrNotEmpty means ordinary deletion would discard pending deliveries.
 	ErrNotEmpty = errors.New("channel has pending messages")
-	// ErrQueueClosing means deletion currently fences channel work.
-	ErrQueueClosing = errors.New("channel is closing")
+	// ErrChannelClosing means deletion currently fences channel work.
+	ErrChannelClosing = errors.New("channel is closing")
 )
 
 // MaxAgentIDBytes bounds caller-provided identity metadata independently of bodies.
@@ -80,7 +81,7 @@ type Outgoing struct {
 type Message struct {
 	ID   MessageID
 	From string
-	// Queue is the original publication destination, including for channel copies.
+	// Queue is the channel ID for a broadcast or the resolved inbox ID for a direct message.
 	Queue   QueueID
 	Body    string
 	Urgency Urgency
@@ -94,16 +95,16 @@ type Receipt struct {
 	Recipients int
 }
 
-// ChannelOptions overrides creation defaults. Unspecified urgency and nil Echo
-// accept an existing channel's settings; explicit conflicts return ErrConflict.
+// ChannelOptions sets creation defaults or checks an existing channel's settings.
+// Unspecified urgency and nil Echo accept the broker or channel defaults.
 type ChannelOptions struct {
 	Urgency Urgency
 	Echo    *bool
 }
 
-// QueueInfo is an owned channel snapshot. Subscribers is a count, not identities.
-// OwnerID names the original creator; reusing that name does not inherit ownership.
-type QueueInfo struct {
+// ChannelInfo is an owned channel snapshot. Subscribers is a count, not identities.
+// OwnerID identifies the original creator. Reusing the ID does not transfer ownership.
+type ChannelInfo struct {
 	ID          QueueID
 	Name        string
 	OwnerID     string
@@ -113,9 +114,9 @@ type QueueInfo struct {
 	Closing     bool
 }
 
-// DeleteOptions permits explicit discard of unread messages. Deletion always
+// DeleteChannelOptions permits explicit discard of unread messages. Deletion always
 // waits for affected save callbacks; cancellation leaves the channel intact.
-type DeleteOptions struct{ Discard bool }
+type DeleteChannelOptions struct{ Discard bool }
 
 // ReadOptions bounds one read. MaxMessages and MaxBytes must be positive; bytes
 // count bodies. Wait affects Consume only. UrgentOnly excludes normal messages.
@@ -139,10 +140,10 @@ type Broker interface {
 	ReserveIDs(context.Context, int) ([]string, error)
 	Register(context.Context, string) (Agent, error)
 	Unregister(context.Context, string) error
-	// Queues lists named channels, including closing channels, without agent policy.
-	Queues(context.Context) ([]QueueInfo, error)
-	// DeleteQueue is trusted host administration; it bypasses agent authorization.
-	DeleteQueue(context.Context, QueueID, DeleteOptions) error
+	// Channels lists named channels, including closing channels, without agent policy.
+	Channels(context.Context) ([]ChannelInfo, error)
+	// DeleteChannel is trusted host administration; it bypasses agent authorization.
+	DeleteChannel(context.Context, QueueID, DeleteChannelOptions) error
 	// Close permanently ends admission and cancels accepted operations. Its context
 	// bounds waiting only; later calls can join cleanup after a wait times out.
 	Close(context.Context) error
@@ -157,17 +158,23 @@ type Agent interface {
 	// this channel; check pending messages after subscribing and after each wake.
 	// The channel closes when the registration or broker ends.
 	Notifications() <-chan struct{}
+	// Send admits a direct message to the active registration of the recipient ID.
+	// An absent or replaced recipient returns ErrUnregistered.
+	Send(context.Context, string, Outgoing) (Receipt, error)
+	// Publish admits a message to the subscribers of a channel ID.
 	Publish(context.Context, QueueID, Outgoing) (Receipt, error)
-	// Subscribe creates a missing named channel and joins it atomically. The first
-	// subscriber owns it. Repeated subscriptions with compatible options are no-ops.
+	// CreateChannel creates a named channel and subscribes its owner atomically.
+	// An existing name returns ErrConflict.
+	CreateChannel(context.Context, string, ChannelOptions) (QueueID, error)
+	// Subscribe joins an existing named channel. Compatible repeat joins are no-ops.
 	Subscribe(context.Context, string, ChannelOptions) (QueueID, error)
 	// Unsubscribe waits for this member's affected saves, then discards its unread
 	// channel messages. Cancellation preserves membership and pending messages.
 	Unsubscribe(context.Context, QueueID) error
-	// Queues lists channels visible through authorization, including closing ones.
-	Queues(context.Context) ([]QueueInfo, error)
-	// DeleteQueue defaults to owner-only access. Private inboxes cannot be deleted.
-	DeleteQueue(context.Context, QueueID, DeleteOptions) error
+	// Channels lists channels visible through authorization, including closing ones.
+	Channels(context.Context) ([]ChannelInfo, error)
+	// DeleteChannel defaults to owner-only access. Private inboxes cannot be deleted.
+	DeleteChannel(context.Context, QueueID, DeleteChannelOptions) error
 	Peek(context.Context, ReadOptions) ([]Message, error)
 	// Consume reserves one batch, saves outside state locks, and consumes on nil.
 	// Cancellation racing a successful save does not undo consumption. Without
@@ -223,4 +230,160 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: default urgency", ErrInvalidArgument)
 	}
 	return nil
+}
+
+// Operation identifies a host or agent action; only agent actions are authorized.
+type Operation string
+
+const (
+	RegisterOperation      Operation = "register"
+	UnregisterOperation    Operation = "unregister"
+	PublishOperation       Operation = "publish"
+	PeekOperation          Operation = "peek"
+	ConsumeOperation       Operation = "consume"
+	CreateChannelOperation Operation = "create_channel"
+	SubscribeOperation     Operation = "subscribe"
+	UnsubscribeOperation   Operation = "unsubscribe"
+	ListChannelsOperation  Operation = "list_channels"
+	DeleteChannelOperation Operation = "delete_channel"
+)
+
+// OperationContext contains owned identity snapshots, never management handles.
+type OperationContext struct {
+	context.Context
+	Operation   Operation
+	AgentID     string
+	RecipientID string
+	Queue       QueueID
+	// Channel is an owned snapshot, nil for direct inbox actions. IsOwner compares
+	// registrations, independently of the reusable agent ID in Channel.OwnerID.
+	Channel *ChannelInfo
+	IsOwner bool
+}
+
+// PublishContext adds the body/urgency candidate. A callback may replace Outgoing,
+// but cannot change the bound actor or destination by changing context fields.
+type PublishContext struct {
+	OperationContext
+	Outgoing Outgoing
+}
+
+// PublishResultContext observes an admitted publication after it finishes. Outgoing
+// is the last prepared candidate (also on preparation error); Receipt is populated
+// only after a successful commit. Err preserves error identity, including
+// custom callback errors.
+type PublishResultContext struct {
+	PublishContext
+	Receipt Receipt
+	Err     error
+}
+
+// EventKind identifies a diagnostic observation, not an agent wakeup instruction.
+type EventKind string
+
+const (
+	Registered      EventKind = "registered"
+	Unregistered    EventKind = "unregistered"
+	Published       EventKind = "published"
+	Inspected       EventKind = "inspected"
+	Consumed        EventKind = "consumed"
+	ConsumeFailed   EventKind = "consume_failed"
+	Rejected        EventKind = "rejected"
+	Closed          EventKind = "closed"
+	ChannelCreated  EventKind = "channel_created"
+	Subscribed      EventKind = "subscribed"
+	Unsubscribed    EventKind = "unsubscribed"
+	ChannelClosing  EventKind = "channel_closing"
+	ChannelReopened EventKind = "channel_reopened"
+	ChannelDeleted  EventKind = "channel_deleted"
+)
+
+// Event omits message bodies. Count and Bytes describe the observed batch/effect;
+// Err preserves the identity of callback and cancellation errors raised in the
+// broker's process through errors.Is.
+type Event struct {
+	Kind        EventKind
+	Operation   Operation
+	AgentID     string
+	RecipientID string
+	Queue       QueueID
+	MessageID   MessageID
+	Count       int
+	Bytes       int
+	Err         error
+}
+
+// EventContext carries an operation context or the canceled backend shutdown context.
+type EventContext struct {
+	context.Context
+	Event Event
+}
+
+// AuthorizeCallback replaces default agent-access policy. Registration validity
+// and handle ownership are checked independently and cannot be overridden.
+type AuthorizeCallback func(OperationContext) error
+
+// PreparePublishCallback replaces content before final validation and urgency resolution.
+type PreparePublishCallback func(PublishContext) (Outgoing, error)
+
+// BeforePublishCallback validates the final candidate before commit. Its error
+// rejects publication; changing the context snapshot cannot change the candidate.
+type BeforePublishCallback func(PublishContext) error
+
+// AfterPublishCallback observes a completed publication phase and cannot veto it.
+// It runs once after valid input and authorization, including preparation,
+// validation, cancellation and commit failures. Invalid or unauthorized requests
+// do not enter the phase. Observers are not durable notifications.
+type AfterPublishCallback func(PublishResultContext)
+
+// EventCallback observes committed effects and failures; it cannot veto them.
+type EventCallback func(EventContext)
+
+// Callbacks are optional and run outside broker locks. They may execute concurrently
+// and must synchronize shared application state, honor cancellation, and not panic.
+// Do not synchronously reenter broker/agent operations from a callback. Close joins
+// accepted callbacks; an observer can delay an operation but cannot undo its commit.
+type Callbacks struct {
+	Authorize      AuthorizeCallback
+	PreparePublish PreparePublishCallback
+	BeforePublish  BeforePublishCallback
+	AfterPublish   AfterPublishCallback
+	OnEvent        EventCallback
+}
+
+// DefaultAuthorize permits publication, own-inbox reads, and open channel access.
+// Channel deletion requires the original owner's registration.
+// The backend validates registrations before invoking this policy.
+func DefaultAuthorize(ctx OperationContext) error {
+	if ctx.Context == nil {
+		return ErrInvalidArgument
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ctx.AgentID == "" || ctx.Queue == "" {
+		return ErrDenied
+	}
+	if ctx.Channel != nil {
+		switch ctx.Operation {
+		case CreateChannelOperation, SubscribeOperation, UnsubscribeOperation, ListChannelsOperation, PublishOperation:
+			return nil
+		case DeleteChannelOperation:
+			if ctx.IsOwner {
+				return nil
+			}
+		}
+		return ErrDenied
+	}
+	switch ctx.Operation {
+	case PublishOperation:
+		if ctx.RecipientID != "" {
+			return nil
+		}
+	case PeekOperation, ConsumeOperation:
+		if ctx.AgentID == ctx.RecipientID {
+			return nil
+		}
+	}
+	return ErrDenied
 }

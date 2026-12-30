@@ -1,0 +1,104 @@
+---
+import report from "../../../experiments/bench/reports/2026-10-30-zenloop-comparison-summary.json";
+
+const names = {
+  zenloop: "ZenLoop", adk: "Google ADK", langgraph: "LangGraph",
+  pydantic: "Pydantic AI", vercel: "Vercel AI SDK", codex: "Codex SDK",
+  pi: "Pi", claude: "Claude Agent SDK",
+};
+
+function peakMemory(scenario: "startup" | "tool-loop") {
+  return Object.entries(report[scenario]).map(([key, result]) => ({
+    name: names[key as keyof typeof names],
+    value: result.peak_rss_mib,
+  })).sort((a, b) => a.value - b.value);
+}
+
+const charts = [
+  { title: "Startup", rows: peakMemory("startup") },
+  { title: "50 tool calls", rows: peakMemory("tool-loop") },
+];
+const maxMemory = Math.max(...charts.flatMap(chart => chart.rows.map(row => row.value)));
+---
+<section id="benchmarks" aria-label="Benchmarks">
+  <div class="switcher" role="group" aria-label="Choose benchmark" hidden>
+    {charts.map(({title}, i) => (
+      <button type="button" aria-controls={`benchmark-${i}`} aria-pressed={i === 0}>{title}</button>
+    ))}
+  </div>
+  {charts.map(({title, rows}, i) => (
+    <figure id={`benchmark-${i}`}>
+      <figcaption>
+        <h2>{title}</h2>
+        <span>Peak memory</span>
+      </figcaption>
+      <dl>
+        {rows.map(({name, value}) => (
+          <div class:list={{ featured: name === "ZenLoop" }}>
+            <dt>{name}</dt>
+            <dd>
+              <div aria-hidden="true"><div class="bar" style={{width: value / maxMemory * 100 + "%"}}></div></div>
+              <span>{value.toFixed(1)} MiB</span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </figure>
+  ))}
+</section>
+<script>
+  const switcher = document.querySelector<HTMLElement>("#benchmarks .switcher")!;
+  const buttons = switcher.querySelectorAll("button");
+  function select(active: HTMLButtonElement) {
+    for (const button of buttons) {
+      const panel = document.getElementById(button.getAttribute("aria-controls")!)!;
+      button.setAttribute("aria-pressed", String(button === active));
+      panel.hidden = button !== active;
+    }
+  }
+  for (const button of buttons) button.addEventListener("click", () => select(button));
+  select(buttons[0]);
+  switcher.hidden = false;
+</script>
+<style>
+  section { scroll-margin-top: 24px; border-top: 1px solid var(--line); padding-top: 32px; }
+  .switcher:not([hidden]) { display: flex; gap: clamp(12px, 3vw, 36px); }
+  button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 14px;
+    padding: 10px 0;
+    text-align: left;
+    cursor: pointer;
+  }
+  button:hover, button[aria-pressed="true"] {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  @media (max-width: 680px) {
+    button { font-size: 12px; }
+  }
+  figure:not([hidden]) {
+    display: grid;
+    grid-template-columns: 30% 1fr;
+    gap: 4%;
+    margin: 40px 0 0;
+  }
+  h2 { font-size: 23px; margin-bottom: 6px; }
+  figcaption span { display: block; font-size: 14px; color: var(--muted); }
+  dl, dd { margin: 0; }
+  dl > div, dd { display: grid; align-items: center; gap: 12px; }
+  dl > div { grid-template-columns: 16ch 1fr; padding: 4px 0; font-size: 14px; }
+  dd { grid-template-columns: 1fr 9ch; text-align: right; font-variant-numeric: tabular-nums; }
+  .bar { height: 4px; background: #aaa; }
+  .featured { font-weight: 650; }
+  .featured .bar { background: var(--ink); }
+  @media (max-width: 780px) {
+    figure:not([hidden]) { grid-template-columns: 1fr; gap: 14px; }
+    dl > div { font-size: 12px; }
+    dl > div, dd { gap: 8px; }
+  }
+</style>

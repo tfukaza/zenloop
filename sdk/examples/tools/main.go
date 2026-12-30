@@ -1,4 +1,6 @@
-// Command tools demonstrates Zenloop with a real OpenAI model.
+// Command tools defines a typed tool with generated schemas and a description
+// computed from its configuration, then asks the model to call it. It sends real
+// OpenAI requests.
 package main
 
 import (

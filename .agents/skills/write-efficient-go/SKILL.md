@@ -1,6 +1,6 @@
 ---
 name: write-efficient-go
-description: Implement and review performance-sensitive Go paths and investigate regressions in Zenloop, covering allocations, copies, CPU, latency, and I/O. Prefer simple efficient code and measured improvements over speculative optimization machinery.
+description: Implement and review performance-sensitive Go paths and investigate regressions in ZenLoop, covering allocations, copies, CPU, latency, and I/O. Prefer simple efficient code and measured improvements over speculative optimization machinery.
 ---
 
 # Write Efficient Go

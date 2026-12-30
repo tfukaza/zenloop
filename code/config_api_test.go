@@ -2,17 +2,21 @@ package code_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tfukaza/zenloop/code"
+	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 )
@@ -28,6 +32,35 @@ func (m *apiModel) Generate(_ context.Context, r model.Request) (model.Response,
 	m.request = r
 	return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 }
+
+func TestCodingPromptIncludesWorkingDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "code & workspace")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := &apiModel{}
+	config := code.Config{Root: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}}
+	setup, err := code.BindSession(t.Context(), config, code.Bindings{WorkingDir: dir, Model: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := sdk.NewSession(t.Context(), setup.Root, setup.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close(context.Background())
+	if err := session.Start("Inspect the project"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	escapedDir := strings.ReplaceAll(dir, "&", "&amp;")
+	if !strings.Contains(m.request.SystemPrompt(), escapedDir) {
+		t.Fatalf("escaped working directory missing from system prompt: %q", m.request.SystemPrompt())
+	}
+}
+
 func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
@@ -52,8 +85,20 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 	if m.calls != 0 {
 		t.Fatal("startup invoked model")
 	}
+	sections := []string{"skills", "agents"}
+	sectionUpdate, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{SystemPromptSections: &sections}, code.Bindings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task, err := sectionUpdate.Wait(t.Context()); err != nil || task != nil || m.calls != 0 {
+		t.Fatalf("section update started inference: task=%v err=%v calls=%d", task, err, m.calls)
+	}
+	sections[0] = "identity"
+	if got := s.Parameters().SystemPromptSections; !slices.Contains(got, "skills") || !slices.Contains(got, "agents") || len(got) != 2 {
+		t.Fatalf("section update not applied as an owned list: %v", got)
+	}
 	for _, enabled := range []bool{false, true} {
-		op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": enabled}}}, code.Bindings{})
+		op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Capabilities: capability.Update{Tools: map[string]bool{"bash": enabled}}}, code.Bindings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +111,7 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 		}
 	}
 	before := s.Name()
-	op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Name: new("must-not-apply"), Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"unknown": true}}}, code.Bindings{})
+	op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Name: new("must-not-apply"), Capabilities: capability.Update{Tools: map[string]bool{"unknown": true}}}, code.Bindings{})
 	if err == nil {
 		_, err = op.Wait(t.Context())
 	}
@@ -130,7 +175,7 @@ func TestTypedModelReplacementIsComplete(t *testing.T) {
 
 func TestRuntimeExecutionPreservesSelectionsAndCompactionReplacementIsExplicit(t *testing.T) {
 	m := &apiModel{}
-	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}, Capabilities: sdk.CapabilityUpdate{Tools: map[string]bool{"bash": false}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m})
+	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}, Capabilities: capability.Update{Tools: map[string]bool{"bash": false}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,10 +243,10 @@ func TestCodeSkillSelectionsRequireAssignmentsAndRespectPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setup, err := code.BindSession(t.Context(), code.Config{
 				Skills:  skillDefinitions,
-				Session: code.SessionSettings{Policy: sdk.CapabilityPolicy{Skills: sdk.NameRules{Deny: tc.denied}}},
+				Session: code.SessionSettings{Policy: capability.Policy{Skills: capability.Rules{Deny: tc.denied}}},
 				Root: agentrecipe.AgentConfigUpdate{
 					Skills:       &tc.skills,
-					Capabilities: sdk.CapabilityUpdate{Skills: tc.overrides},
+					Capabilities: capability.Update{Skills: tc.overrides},
 				},
 			}, code.Bindings{Model: &apiModel{}})
 			if tc.wantError {
@@ -265,5 +310,65 @@ func TestQueuedCodeSkillListClearsGrantsAddedByEarlierReload(t *testing.T) {
 	}
 	if len(s.EffectiveDefinition().Skills) != 0 || len(s.Definition().Skills) != 2 {
 		t.Fatalf("queued clear did not preserve registrations and clear selection: %+v", s.Capabilities().Skills)
+	}
+}
+
+func TestSelectModelAcceptsCompiledProviderOptions(t *testing.T) {
+	fixtures := map[string]string{
+		"openai":     `{"reasoning":{"effort":"low"},"temperature":1}`,
+		"anthropic":  `{"thinking":{"type":"disabled"},"temperature":0.5}`,
+		"google":     `{"thinking_level":"low","seed":42}`,
+		"openrouter": `{"reasoning":{"enabled":true},"provider":{"sort":"latency","allow_fallbacks":false},"temperature":0.75}`,
+		"inception":  `{"reasoning_effort":"low","temperature":0.75}`,
+	}
+	bindings, err := code.ConfigureClients(code.Bindings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range code.Providers() {
+		t.Run(name, func(t *testing.T) {
+			options, err := code.NewModelOptions(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := reflect.ValueOf(options)
+			if value.Kind() != reflect.Pointer || value.IsNil() {
+				t.Fatalf("options factory returned %T", options)
+			}
+			fixture, ok := fixtures[name]
+			if !ok {
+				t.Fatalf("missing provider fixture %s", name)
+			}
+			if err := json.Unmarshal([]byte(fixture), options); err != nil {
+				t.Fatal(err)
+			}
+			for _, input := range []any{options, value.Elem().Interface(), nil} {
+				client, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: input}, bindings.Clients)
+				if err != nil {
+					t.Fatalf("options %T: %v", input, err)
+				}
+				if client.ModelID() != "test-model" {
+					t.Fatalf("model ID %q", client.ModelID())
+				}
+			}
+
+			// A recognized type with invalid values proves options reach validation.
+			invalid, _ := code.NewModelOptions(name)
+			field := reflect.ValueOf(invalid).Elem().FieldByName("Temperature")
+			if field.IsValid() {
+				if err := json.Unmarshal([]byte(`{"temperature":-1}`), invalid); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: invalid}, bindings.Clients); err == nil {
+					t.Fatal("provider options bypassed constructor validation")
+				}
+			}
+			if _, err := code.SelectModel(t.Context(), code.ModelDefinition{Client: name, ID: "test-model", Options: struct{}{}}, bindings.Clients); err == nil {
+				t.Fatal("wrong options type accepted")
+			}
+		})
+	}
+	if _, err := code.NewModelOptions("not-compiled"); err == nil {
+		t.Fatal("unknown provider accepted")
 	}
 }

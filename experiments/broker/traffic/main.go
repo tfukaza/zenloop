@@ -17,11 +17,15 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	"github.com/tfukaza/zenloop/internal/brokerwire"
 )
 
 const maxBody = 64 << 20
+
+// The proxy classifies observed broker HTTP traffic without importing the private protocol.
+const (
+	operationPath = "/v1/op"
+	eventsPath    = "/v1/events"
+)
 
 type counters struct {
 	Requests           int64 `json:"requests"`
@@ -174,7 +178,7 @@ func handler(target string, m *meter) (http.Handler, *http.Transport) {
 		op := r.Method + " " + r.URL.Path
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 		_ = r.Body.Close()
-		if r.URL.Path == brokerwire.OperationPath {
+		if r.URL.Path == operationPath {
 			var operation struct{ Kind string }
 			if json.Unmarshal(body, &operation) != nil || operation.Kind == "" {
 				op += " invalid"
@@ -183,7 +187,7 @@ func handler(target string, m *meter) (http.Handler, *http.Transport) {
 			}
 		}
 		m.add(op, func(c *counters) { c.Requests++; c.RequestBytes += int64(len(body)) })
-		mw := &measuredResponse{ResponseWriter: w, meter: m, op: op, events: r.URL.Path == brokerwire.EventsPath}
+		mw := &measuredResponse{ResponseWriter: w, meter: m, op: op, events: r.URL.Path == eventsPath}
 		if err != nil {
 			http.Error(mw, "request read failed", http.StatusBadRequest)
 			return

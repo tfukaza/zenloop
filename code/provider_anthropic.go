@@ -17,6 +17,6 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return anthropic.ModelConfig{Options: options, Effort: o.Effort, Model: o.ID, MaxOutputTokens: o.MaxOutputTokens, InputContextWindowTokens: o.InputContextWindowTokens}, nil
+		return anthropic.ModelConfig{Options: options, Discovery: o.Discovery, Effort: o.Effort, Model: o.ID, MaxOutputTokens: o.MaxOutputTokens, InputContextWindowTokens: o.InputContextWindowTokens}, nil
 	}
 }

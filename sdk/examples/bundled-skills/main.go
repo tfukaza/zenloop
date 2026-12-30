@@ -14,7 +14,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 )
 
 //go:embed files docs
@@ -61,7 +61,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	a := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: &demoModel{}, SystemPrompt: "Use the bundled demo skill."}, Docs: docs, Skills: []skill.Definition{{Name: "demo", Description: "Embedded demo", Instructions: "Read references/guide.md, then invoke the echo script.", Files: files, Scripts: []tool.Tool{echo{}}}}, Tools: []tool.Tool{builtin.ReadFile{}, sdk.RunSkillScriptTool()}}
+	a := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: &demoModel{}, SystemPrompt: "Use the bundled demo skill."}, Docs: docs, Skills: []skill.Definition{{Name: "demo", Description: "Embedded demo", Instructions: "Read references/guide.md, then invoke the echo script.", Files: files, Scripts: []tool.Tool{echo{}}}}, Tools: []tool.Tool{filetools.ReadFile{}, skill.Dispatcher{}}}
 	s, err := sdk.NewSession(context.Background(), a, sdk.SessionConfig{})
 	if err != nil {
 		return err

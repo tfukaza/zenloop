@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
-// ReloadConfigCallback prepares a replacement patch for the invoking agent.
-// It receives an owned snapshot and runs outside runtime locks.
-type ReloadConfigCallback func(context.Context, *Agent) (AgentUpdate, error)
 type reloadRequest struct{ skills, docs, config bool }
 
 // ReloadSkills queues a resource refresh for this agent's assigned skills.
@@ -31,7 +29,11 @@ func (a *Session) reloadPatch(ctx context.Context, r reloadRequest) (AgentUpdate
 	if r.config {
 		current := a.Definition()
 		if current.Callbacks.ReloadConfig != nil {
-			return current.Callbacks.ReloadConfig(ctx, current)
+			patch, err := current.Callbacks.ReloadConfig(ctx, current)
+			if err != nil {
+				return AgentUpdate{}, err
+			}
+			return snapshotUpdate(ctx, patch, current.Parameters)
 		}
 	}
 	return AgentUpdate{}, nil
@@ -54,12 +56,16 @@ type reloadTool struct {
 func (t reloadTool) Definition() tool.Definition {
 	return tool.Definition{Name: t.kind, Description: "Queue a reload for this agent at the next safe turn boundary.", Parameters: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"const": "queued"}}, "required": []any{"status"}, "additionalProperties": false}}
 }
-func (t reloadTool) RequiresForeground() bool       { return true }
+
+func (t reloadTool) RequiresForeground() bool { return true }
+
 func (t reloadTool) BindAgent(a *Session) tool.Tool { t.agent = a; return t }
+
 func (t reloadTool) Execute(c tool.Context, raw json.RawMessage) (tool.Result, error) {
 	data, err := t.executeObject(c, raw)
 	return tool.Result{Data: data}, err
 }
+
 func (t reloadTool) executeObject(c tool.Context, raw json.RawMessage) (json.RawMessage, error) {
 	var in struct{}
 	if err := tool.DecodeArguments(raw, &in); err != nil {

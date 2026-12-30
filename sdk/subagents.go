@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/tracing"
 	"maps"
-	"os"
+	"slices"
 	"strings"
 
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
@@ -57,45 +57,32 @@ func (a *Session) Fork() (*Session, error) {
 func (a *Session) prepareChildren(requests []SpawnRequest, fork, host bool) ([]*Session, error) {
 	if fork {
 		if err := a.wake(a.ctx); err != nil {
-			return nil, err
+			return nil, a.admissionError(err, sessionFirst)
 		}
 	}
 	s := a.session
 	s.mu.Lock()
 	a.mu.Lock()
-	if s.closed || a.closed || a.ctx.Err() != nil {
+	// Preparing children reads no conversation; only a fork needs the agent awake.
+	if err := a.idleAdmissionErrorLocked(idleAdmission{order: sessionFirst, conversation: fork}); err != nil {
 		a.mu.Unlock()
 		s.mu.Unlock()
-		return nil, ErrSessionClosed
-	}
-	if a.failed {
-		a.mu.Unlock()
-		s.mu.Unlock()
-		return nil, ErrAgentFailed
-	}
-	if (fork && a.sleeping) || a.active != nil || a.scheduling || a.editing != nil {
-		a.mu.Unlock()
-		s.mu.Unlock()
-		return nil, ErrBusy
+		return nil, err
 	}
 	d := a.preparedDefinition
-	if !host && !fork && !d.selected.Tools["spawn_agent"] {
+	if !host && !fork && !d.selected.Tools[spawnAgentToolName] {
 		a.mu.Unlock()
 		s.mu.Unlock()
-		return nil, fmt.Errorf("spawn_agent is disabled")
+		return nil, fmt.Errorf("%s is disabled", spawnAgentToolName)
 	}
-	var history ContextWindow
-	var loaded map[string]bool
-	var rootBinding bool
+	var forkedContext forkSnapshot
 	if fork {
 		if err := a.history.validate(); err != nil {
 			a.mu.Unlock()
 			s.mu.Unlock()
 			return nil, err
 		}
-		history = a.history.snapshot()
-		loaded = maps.Clone(a.loadedTools)
-		rootBinding = a.parentID == "" || a.forkRootBinding
+		forkedContext = a.forkSnapshotLocked()
 	}
 	definitions := make([]*preparedDefinition, len(requests))
 	for i, request := range requests {
@@ -131,13 +118,13 @@ func (a *Session) prepareChildren(requests []SpawnRequest, fork, host bool) ([]*
 	var children []*Session
 	var err error
 	for i, definition := range definitions {
-		childCtx, cancel := context.WithCancel(a.ctx)
-		child := &Session{session: s, preparedDefinition: definition, parentID: a.id, ctx: childCtx, cancel: cancel, initialInstruction: requests[i].Instruction}
+		child := a.newChild(definition)
+		child.initialInstruction = requests[i].Instruction
 		if fork {
-			child.initFork(history, loaded, rootBinding)
+			child.initFork(forkedContext)
 		}
 		children = append(children, child)
-		if err = child.initializeChild(childCtx); err != nil {
+		if err = child.initializeChild(child.ctx); err != nil {
 			break
 		}
 	}
@@ -145,8 +132,9 @@ func (a *Session) prepareChildren(requests []SpawnRequest, fork, host bool) ([]*
 	a.mu.Lock()
 	a.scheduling = false
 	s.initializing -= len(requests)
-	if err == nil && (s.closed || a.closed || a.ctx.Err() != nil) {
-		err = ErrSessionClosed
+	// An ending that interrupted the preparation is the reason to report.
+	if ended := a.lifecycleErrorLocked(sessionFirst); ended != nil {
+		err = ended
 	}
 	if err == nil && s.checkpoint != nil {
 		created := make([]AgentCheckpoint, 0, len(children))
@@ -168,7 +156,7 @@ func (a *Session) prepareChildren(requests []SpawnRequest, fork, host bool) ([]*
 	s.mu.Unlock()
 	if err != nil {
 		for _, child := range children {
-			child.discardChild()
+			child.discard()
 		}
 		s.signal()
 		return nil, err
@@ -178,10 +166,10 @@ func (a *Session) prepareChildren(requests []SpawnRequest, fork, host bool) ([]*
 }
 
 func (a *Session) spawn(d *preparedDefinition, name, instruction string, options SpawnOptions) (*Session, *Task, error) {
-	if err := a.checkDeleted(); err != nil {
+	if err := a.lifecycleError(agentFirst); err != nil {
 		return nil, nil, err
 	}
-	if options.Lifetime < work.SessionLifetime || options.Lifetime > work.TaskLifetime {
+	if !options.Lifetime.Valid() {
 		return nil, nil, &ConfigError{fmt.Errorf("invalid child lifetime")}
 	}
 	var definition *preparedDefinition
@@ -191,8 +179,8 @@ func (a *Session) spawn(d *preparedDefinition, name, instruction string, options
 			break
 		}
 	}
-	if !d.selected.Tools["spawn_agent"] {
-		return nil, nil, fmt.Errorf("spawn_agent is disabled")
+	if !d.selected.Tools[spawnAgentToolName] {
+		return nil, nil, fmt.Errorf("%s is disabled", spawnAgentToolName)
 	}
 	if definition == nil {
 		return nil, nil, fmt.Errorf("unknown subagent %q", name)
@@ -206,13 +194,9 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 		return nil, nil, messaging.ErrFull
 	}
 	s.mu.Lock()
-	if err := a.checkDeleted(); err != nil {
+	if err := a.lifecycleError(agentFirst); err != nil {
 		s.mu.Unlock()
 		return nil, nil, err
-	}
-	if s.closed || s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return nil, nil, ErrSessionClosed
 	}
 	if s.runningSubagents+s.initializing >= s.workLimits.MaxSubagentTasks {
 		s.mu.Unlock()
@@ -220,9 +204,7 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	}
 	a.mu.Lock()
 	parentTask := a.active
-	var history ContextWindow
-	var loaded map[string]bool
-	var rootBinding bool
+	var forkedContext forkSnapshot
 	if forkCallID != "" {
 		if parentTask == nil || !a.isForkCallLocked(forkCallID) {
 			a.mu.Unlock()
@@ -230,10 +212,8 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 			return nil, nil, ErrBusy
 		}
 		definition = a.preparedDefinition
-		history = a.history.snapshot()
-		history.messages = history.messages[:len(history.messages)-1]
-		loaded = maps.Clone(a.loadedTools)
-		rootBinding = a.parentID == "" || a.forkRootBinding
+		forkedContext = a.forkSnapshotLocked()
+		forkedContext.history.messages = forkedContext.history.messages[:len(forkedContext.history.messages)-1]
 	}
 	a.mu.Unlock()
 	var parentCtx context.Context
@@ -258,18 +238,17 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	if parentCtx != nil {
 		initializationCtx = parentCtx
 	}
-	childCtx, childCancel := context.WithCancel(a.ctx)
-	child := &Session{preparedDefinition: definition, session: s, parentID: a.id, ctx: childCtx, cancel: childCancel}
+	child := a.newChild(definition)
 
 	if forkCallID != "" {
-		child.initFork(history, loaded, rootBinding)
+		child.initFork(forkedContext)
 	}
 	published := false
 	defer func() {
 		if published {
 			return
 		}
-		child.discardChild()
+		child.discard()
 		s.signal()
 	}()
 	err := child.initializeChild(initializationCtx)
@@ -279,11 +258,8 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	}
 	s.mu.Lock()
 	s.initializing--
-	if a.checkDeleted() != nil {
-		err = ErrAgentDeleted
-	}
-	if err == nil && (s.closed || s.ctx.Err() != nil) {
-		err = ErrSessionClosed
+	if ended := a.lifecycleError(agentFirst); ended != nil {
+		err = ended
 	}
 	if err == nil {
 		err = initializationCtx.Err()
@@ -293,7 +269,7 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 		return nil, nil, err
 	}
 	pending := pendingOperation{
-		operation: Operation{Message: &instruction, Urgency: messaging.Urgent, Checkpoint: s.checkpoint != nil},
+		operation: Operation{Input: &UserMessage{Text: instruction}, Urgency: messaging.Urgent, Checkpoint: s.checkpoint != nil},
 		handle:    &OperationHandle{done: make(chan struct{})}, bytes: len(instruction),
 	}
 	if pending.operation.Checkpoint {
@@ -302,7 +278,7 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	child.pending = append(child.pending, pending)
 	child.pendingBytes = len(instruction)
 	child.mu.Lock()
-	task, err := s.startTaskLocked(child, parentCtx, origin, taskID, operationCheckpoint(child.id, pending, taskID, "pending", nil))
+	task, err := s.startTaskLocked(child, parentCtx, origin, taskID, operationCheckpoint(child.id, pending, taskID, OperationPending, nil))
 	child.mu.Unlock()
 	if err != nil {
 		s.mu.Unlock()
@@ -319,6 +295,15 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	return child, task, err
 }
 
+// newChild creates an unpublished child of a from definition, bound to the
+// definition's tool session. A fork then takes its parent's bindings instead.
+func (a *Session) newChild(definition *preparedDefinition) *Session {
+	ctx, cancel := context.WithCancel(a.ctx)
+	child := newNode(a.session, a.id, "", ctx, cancel)
+	child.preparedDefinition, child.toolSessionBindings = definition, initialToolSessionBindings(definition)
+	return child
+}
+
 func (a *Session) initializeChild(ctx context.Context) error {
 	if err := a.initializeResources(ctx); err != nil {
 		return err
@@ -328,6 +313,16 @@ func (a *Session) initializeChild(ctx context.Context) error {
 		return err
 	}
 	a.id = id
+	initialFacts := a.definitionFacts(a.preparedDefinition, a.loadedTools)
+	if a.runtimeCatalog == nil {
+		a.runtimeCatalog = initialFacts
+	} else {
+		a.runtimeCatalog[runtimeIdentityKey] = initialFacts[runtimeIdentityKey]
+		if a.runtimeSeeded && slices.Contains(a.parameters.SystemPromptSections, runtimeIdentitySection) {
+			a.runtimeRevision++
+			a.history.appendEntry(catalogEntry(initialFacts[runtimeIdentityKey], a.runtimeRevision, false, false))
+		}
+	}
 	a.ctx, a.span = a.session.tracing.StartSpan(a.ctx, tracing.Operation{Name: id, Kind: tracing.KindSession, Attributes: map[string]string{"parent_id": a.parentID}})
 	if err := a.openTranscript(a.session.transcriptDir); err != nil {
 		return err
@@ -336,18 +331,6 @@ func (a *Session) initializeChild(ctx context.Context) error {
 		a.inbox, err = a.session.broker.Register(ctx, id)
 	}
 	return err
-}
-
-func (a *Session) discardChild() {
-	a.cancel()
-	if a.inbox != nil {
-		_ = a.session.broker.Unregister(context.Background(), a.id)
-	}
-	_ = a.closeTranscript()
-	if a.transcript != nil {
-		_ = os.Remove(a.transcript.path)
-	}
-	a.span.End(tracing.Result{Outcome: "error"})
 }
 
 func (a *Session) spawnTool(d *preparedDefinition) tool.Tool {
@@ -390,7 +373,7 @@ func (t spawnAgentTool) ConfigureDefinition(d *tool.Definition) {
 		description += "\n" + child.name + ": " + child.description
 	}
 	*d = tool.Definition{
-		Name: "spawn_agent", Description: description,
+		Name: spawnAgentToolName, Description: description,
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -415,23 +398,54 @@ func (a *Session) isForkCallLocked(id string) bool {
 		return false
 	}
 	for _, call := range a.history.tail.value.Message.ToolCalls().All() {
-		if call.ID() == id && call.Name() == "fork_agent" {
+		if call.ID() == id && call.Name() == forkAgentName {
 			return true
 		}
 	}
 	return false
 }
 
-func (a *Session) initFork(history ContextWindow, loaded map[string]bool, rootBinding bool) {
-	a.forked, a.forkRootBinding, a.awaitAssignment = true, rootBinding, true
-	a.loadedTools = loaded
-	for _, message := range history.messages {
-		a.history.appendEntry(message)
+type forkSnapshot struct {
+	history              ContextWindow
+	loaded               map[string]bool
+	toolExposureVersions map[string]uint64
+	toolSessionBindings  map[string]string
+	catalog              map[string]RuntimeCatalogFact
+	revision             uint64
+	seeded, rootBinding  bool
+}
+
+func (a *Session) forkSnapshotLocked() forkSnapshot {
+	return forkSnapshot{history: a.history.snapshot(), loaded: maps.Clone(a.loadedTools),
+		toolExposureVersions: maps.Clone(a.toolExposureVersions),
+		toolSessionBindings:  maps.Clone(a.toolSessionBindings),
+		catalog:              maps.Clone(a.runtimeCatalog),
+		revision:             a.runtimeRevision, seeded: a.runtimeSeeded, rootBinding: a.parentID == "" || a.forkRootBinding}
+}
+
+func (a *Session) initFork(snapshot forkSnapshot) {
+	a.forked, a.forkRootBinding, a.awaitAssignment = true, snapshot.rootBinding, true
+	a.loadedTools = maps.Clone(snapshot.loaded)
+	a.toolExposureVersions = maps.Clone(snapshot.toolExposureVersions)
+	a.toolSessionBindings = maps.Clone(snapshot.toolSessionBindings)
+	a.runtimeCatalog = maps.Clone(snapshot.catalog)
+	maps.DeleteFunc(a.runtimeCatalog, func(key string, _ RuntimeCatalogFact) bool {
+		return runtimeKeyInSection(key, runtimeChannelsSection)
+	})
+	a.runtimeRevision, a.runtimeSeeded = snapshot.revision, snapshot.seeded
+	for _, message := range snapshot.history.messages {
+		if message.Runtime.Key != runtimeIdentityKey && !runtimeKeyInSection(message.Runtime.Key, runtimeChannelsSection) && message.Kind != RuntimeContinuationKind {
+			a.history.appendEntry(message)
+		}
 	}
 }
 
 // ForkAgentTool returns the opt-in model tool for asynchronous self-forks.
 func ForkAgentTool() tool.Tool { return forkAgentTool{} }
+
+// forkAgentName is not forkAgentToolName: zenloop-toolgen treats a struct with a
+// <Type>Name constant as generated, and forkAgentTool is hand-written.
+const forkAgentName = "fork_agent"
 
 type forkAgentTool struct{ agent *Session }
 
@@ -439,11 +453,12 @@ func (t forkAgentTool) BindAgent(a *Session) tool.Tool {
 	t.agent = a
 	return t
 }
+
 func (forkAgentTool) RequiresForeground() bool { return true }
 
 func (forkAgentTool) Definition() tool.Definition {
 	return tool.Definition{
-		Name: "fork_agent", Description: "Start a child with a copy of the conversation through the last complete tool boundary.",
+		Name: forkAgentName, Description: "Start a child with a copy of the conversation through the last complete tool boundary.",
 		Parameters:   map[string]any{"type": "object", "properties": map[string]any{"instruction": map[string]any{"type": "string"}}, "required": []string{"instruction"}, "additionalProperties": false},
 		OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"agent_id": map[string]any{"type": "string"}, "task_id": map[string]any{"type": "string"}}, "required": []string{"agent_id", "task_id"}},
 	}

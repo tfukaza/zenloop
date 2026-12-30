@@ -53,7 +53,7 @@ func TestStructuredResultCompletesAndReplays(t *testing.T) {
 				return model.Response{}, err
 			}
 		}
-		if spec == nil || parameters.Type != "object" || !strings.Contains(req.SystemPrompt(), "submit_result") {
+		if spec == nil || parameters.Type != "object" || !runtimeTextIn(req, "submit_result") {
 			return model.Response{}, errors.New("missing result tool or guidance")
 		}
 		schemaJSON, err := json.Marshal(spec.Parameters())
@@ -61,7 +61,8 @@ func TestStructuredResultCompletesAndReplays(t *testing.T) {
 			return model.Response{}, errors.New("result description does not show the advertised schema")
 		}
 		if calls == 2 {
-			if req.Messages().Len() != 4 || req.Messages().At(1).Replay().Equal(native) == false || req.Messages().At(1).ToolCalls().At(0).Arguments().String() != `{ "answer": 9007199254740993 }` || req.Messages().At(2).ToolResults().Len() != 1 || req.Messages().At(2).ToolResults().At(0).CallID() != req.Messages().At(1).ToolCalls().At(0).ID() || req.Messages().At(1).ToolCalls().At(0).ProviderID() != "result-1" || req.Messages().At(2).ToolResults().At(0).HasError() {
+			history := conversationMessages(req)
+			if len(history) != 4 || history[1].Replay().Equal(native) == false || history[1].ToolCalls().At(0).Arguments().String() != `{ "answer": 9007199254740993 }` || history[2].ToolResults().Len() != 1 || history[2].ToolResults().At(0).CallID() != history[1].ToolCalls().At(0).ID() || history[1].ToolCalls().At(0).ProviderID() != "result-1" || history[2].ToolResults().At(0).HasError() {
 				return model.Response{}, fmt.Errorf("lost submission replay: %+v", req.Messages())
 			}
 		} else if calls != 1 {
@@ -100,7 +101,7 @@ func TestStructuredResultCompletesAndReplays(t *testing.T) {
 	snapshot.OutputSchema["required"] = []string{"also_mutated"}
 	snapshot.OutputSchema["properties"].(map[string]any)["answer"].(map[string]any)["type"] = "string"
 	for i := 0; i < 2; i++ {
-		task, err := sdk.StartTaskForTest(s, "question")
+		task, err := startTask(s, "question")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +160,7 @@ func TestStructuredResultCorrections(t *testing.T) {
 							return model.Response{}, fmt.Errorf("invalid rejection result: %+v", r)
 						}
 					}
-				} else if !strings.Contains(req.SystemPrompt(), "submit_result") {
+				} else if !runtimeTextIn(req, "submit_result") {
 					return model.Response{}, errors.New("missing correction guidance")
 				}
 				return submission("good", `{"answer":2}`), nil
@@ -194,7 +195,7 @@ func TestStructuredResultCompletionChecks(t *testing.T) {
 	var s *sdk.Session
 	m := modelFunc(func(_ context.Context, req model.Request) (model.Response, error) {
 		calls++
-		if calls == 2 && !strings.Contains(req.SystemPrompt(), "revise the answer") {
+		if calls == 2 && !runtimeTextIn(req, "revise the answer") {
 			return model.Response{}, errors.New("missing completion feedback")
 		}
 		if calls == 3 && req.Messages().At(req.Messages().Len()-1).Text() != "new requirement" {
@@ -212,7 +213,7 @@ func TestStructuredResultCompletionChecks(t *testing.T) {
 			return sdk.TaskEndDecision{Continue: true, Feedback: text}, nil
 		}
 		if hooks == 2 {
-			_, err := s.Submit(c, sdk.Operation{Message: new("new requirement")})
+			_, err := s.Submit(c, sdk.Operation{Input: &sdk.UserMessage{Text: "new requirement"}})
 			return sdk.TaskEndDecision{}, err
 		}
 		return sdk.TaskEndDecision{}, nil
@@ -301,7 +302,7 @@ func TestStructuredResultSchemaValidationAndUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := sdk.StartTaskForTest(s, "use new schema")
+	task, err := startTask(s, "use new schema")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestStructuredResultSchemaValidationAndUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err = sdk.StartTaskForTest(s, "use text output")
+	task, err = startTask(s, "use text output")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +364,7 @@ func TestStructuredResultConfigureAndQueuedUpdate(t *testing.T) {
 			}
 			return submission("old", `{"answer":1}`), nil
 		}
-		if calls != 2 || resultTool(req) == nil || !strings.Contains(req.Messages().At(req.Messages().Len()-1).Text(), "configuration updated") {
+		if calls != 2 || resultTool(req) == nil || !runtimeTextIn(req, `key="result/submission"`) {
 			return model.Response{}, errors.New("queued update lost")
 		}
 		return submission("new", `{"next":true}`), nil
@@ -383,7 +384,7 @@ func TestStructuredResultConfigureAndQueuedUpdate(t *testing.T) {
 			return sdk.TaskEndDecision{}, nil
 		},
 	}})
-	task, err := sdk.StartTaskForTest(s, "start")
+	task, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +421,7 @@ func TestStructuredResultCancellationDoesNotPublishProposal(t *testing.T) {
 		<-c.Done()
 		return sdk.TaskEndDecision{}, c.Err()
 	}}})
-	task, err := sdk.StartTaskForTest(s, "start")
+	task, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,15 +448,23 @@ func TestStructuredSubagentCompletionDelivery(t *testing.T) {
 	calls := 0
 	s := mustSession(t, sdk.Agent{Subagents: []*sdk.Agent{child}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, req model.Request) (model.Response, error) {
 		calls++
-		if calls != 1 || !strings.Contains(html.UnescapeString(req.Messages().At(req.Messages().Len()-1).Text()), `{"answer":12}`) {
+		if calls != 1 || !strings.Contains(html.UnescapeString(historyText(req.Messages())), `{"answer":12}`) {
 			return model.Response{}, fmt.Errorf("missing structured child completion: %+v", req.Messages())
 		}
 		return completion("received"), nil
 	})}})
-	_, task, err := sdk.SpawnForTest(s, "worker", "work", sdk.SpawnOptions{})
+	// The root's start runs its prepared child first and records the child's result.
+	children, err := s.Spawn(sdk.SpawnRequest{Name: "worker", Instruction: "work"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Start("collect"); err != nil {
+		t.Fatal(err)
+	}
+	if len(children[0].Tasks()) != 1 {
+		t.Fatal("root start did not start its prepared child")
+	}
+	task := children[0].Tasks()[0]
 	r, err := task.Wait(t.Context())
 	if err != nil || string(r.Output) != `{"answer":12}` {
 		t.Fatalf("child: %+v %v", r, err)
@@ -499,10 +508,7 @@ func TestStructuredConcurrentAgentsKeepIndependentResults(t *testing.T) {
 	s := mustSession(t, sdk.Agent{Subagents: []*sdk.Agent{child}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("received"), nil })}})
 	var tasks []*sdk.Task
 	for _, text := range []string{"11", "22"} {
-		_, task, err := sdk.SpawnForTest(s, "worker", text, sdk.SpawnOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		_, task := assignChild(t, s, "worker", text)
 		tasks = append(tasks, task)
 		t.Cleanup(task.Cancel)
 	}
@@ -533,7 +539,8 @@ func TestStructuredAgentCanUseOrdinaryTools(t *testing.T) {
 			}
 			return batch(call("read", "inspect")), nil
 		}
-		if calls != 2 || req.Messages().Len() != 3 || req.Messages().At(2).ToolResults().Len() != 1 || req.Messages().At(2).ToolResults().At(0).HasError() || resultText(req.Messages().At(2).ToolResults().At(0)) != "inspected" {
+		history := conversationMessages(req)
+		if calls != 2 || len(history) != 3 || history[2].ToolResults().Len() != 1 || history[2].ToolResults().At(0).HasError() || resultText(history[2].ToolResults().At(0)) != "inspected" {
 			return model.Response{}, fmt.Errorf("ordinary tool result missing: %+v", req.Messages())
 		}
 		return submission("done", `{"answer":8}`), nil

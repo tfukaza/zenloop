@@ -3,12 +3,14 @@ package sdk_test
 import (
 	"bytes"
 	"context"
+	"image"
+	"image/png"
+	"strings"
+	"testing"
+
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
-	"image"
-	"image/png"
-	"testing"
 )
 
 type imageModel struct {
@@ -54,8 +56,8 @@ func TestImageInputDefaultOffAndRetained(t *testing.T) {
 			if s.ContextWindow().At(0).Message.Content()[1].Image.Empty() {
 				t.Fatal("history lost image")
 			}
-			if _, err = s.Submit(t.Context(), sdk.Operation{Input: &input, Message: new(string)}); err == nil {
-				t.Fatal("accepted two inputs")
+			if _, err = s.Submit(t.Context(), sdk.Operation{Input: &sdk.UserMessage{Text: "text", Content: input.Content}}); err == nil {
+				t.Fatal("accepted both text and multipart content")
 			}
 		})
 	}
@@ -195,4 +197,32 @@ func TestImageModelUpdateIsAtomic(t *testing.T) {
 	if _, err = sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: incompatible, Images: true}}, sdk.SessionConfig{}); err == nil {
 		t.Fatal("accepted incompatible startup")
 	}
+}
+
+func resultText(result model.ToolResult) string {
+	if result.HasError() {
+		return result.Error().Message
+	}
+	var output struct {
+		Text         string `json:"text"`
+		Instructions string `json:"instructions"`
+	}
+	if result.Data().Decode(&output) == nil {
+		if output.Instructions != "" {
+			return output.Instructions
+		}
+		if output.Text != "" {
+			return output.Text
+		}
+	}
+	return result.Data().String()
+}
+
+func historyText(messages model.List[model.Message]) string {
+	var text strings.Builder
+	for _, message := range messages.All() {
+		text.WriteString(message.Text())
+		text.WriteByte('\n')
+	}
+	return text.String()
 }

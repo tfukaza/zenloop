@@ -1,49 +1,82 @@
 {
   "load_skill": {
     "output_schema": {
-      "additionalProperties": false,
-      "properties": {
-        "directory": {
-          "type": "string"
-        },
-        "instructions": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "uri": {
-          "type": "string"
-        },
-        "paths": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "scripts": {
-          "type": [
-            "array",
-            "null"
+      "type": "object",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "directory": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "scripts": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "object"
+              }
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name",
+            "directory",
+            "instructions",
+            "uri",
+            "paths",
+            "scripts",
+            "truncated"
           ],
-          "items": {
-            "type": "object"
-          }
+          "type": "object"
         },
-        "truncated": {
-          "type": "boolean"
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description"
+                ]
+              }
+            }
+          },
+          "required": [
+            "skills"
+          ]
         }
-      },
-      "required": [
-        "name",
-        "directory",
-        "instructions",
-        "uri",
-        "paths",
-        "scripts",
-        "truncated"
-      ],
-      "type": "object"
+      ]
     },
     "parameters": {
       "additionalProperties": false,
@@ -52,9 +85,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "name"
-      ],
       "type": "object"
     }
   }

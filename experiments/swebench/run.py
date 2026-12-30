@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare, qualify, and run a one-task Zenloop/Pi/Claude Code development pilot."""
+"""Prepare, qualify, and run a one-task ZenLoop/Pi/Claude Code development pilot."""
 
 import argparse
 import hashlib

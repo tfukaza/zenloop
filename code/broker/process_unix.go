@@ -48,7 +48,7 @@ func acquireLock(path string) (*os.File, error) {
 	file := os.NewFile(uintptr(fd), path)
 	if err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
-		return nil, fmt.Errorf("Zenloop Code Message Broker data directory already in use: %w", err)
+		return nil, fmt.Errorf("ZenLoop Code Message Broker data directory already in use: %w", err)
 	}
 	return file, nil
 }

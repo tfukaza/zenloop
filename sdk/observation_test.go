@@ -27,7 +27,7 @@ func TestQueuedMessageInspection(t *testing.T) {
 		}
 		return completion("done"), nil
 	})}})
-	if _, err := sdk.StartTaskForTest(s, "start"); err != nil {
+	if _, err := startTask(s, "start"); err != nil {
 		t.Fatal(err)
 	}
 	awaitSignal(t, entered, "model entry")
@@ -37,7 +37,7 @@ func TestQueuedMessageInspection(t *testing.T) {
 		if i == 1 {
 			urgency = messaging.Urgent
 		}
-		h, err := s.Submit(t.Context(), sdk.Operation{Message: &text, Urgency: urgency})
+		h, err := s.Submit(t.Context(), sdk.Operation{Input: &sdk.UserMessage{Text: text}, Urgency: urgency})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestSessionSubscriptionLifecycle(t *testing.T) {
 	if _, open := <-a.Changed; open {
 		t.Fatal("closed observer remains open")
 	}
-	task, err := sdk.StartTaskForTest(s, "start")
+	task, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestSubscriptionCancellationDoesNotCancelSession(t *testing.T) {
 	if s.Closed() {
 		t.Fatal("observer cancellation stopped session")
 	}
-	task, err := sdk.StartTaskForTest(s, "still running")
+	task, err := startTask(s, "still running")
 	if err != nil {
 		t.Fatal(err)
 	}

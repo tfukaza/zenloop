@@ -1,4 +1,6 @@
-// Command history demonstrates Zenloop with a real OpenAI model.
+// Command history runs two tasks in one session, where the second depends on the
+// first, then prints the retained conversation with Session.History. It sends
+// real OpenAI requests.
 package main
 
 import (

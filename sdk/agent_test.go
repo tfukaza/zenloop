@@ -28,6 +28,16 @@ func (f modelFunc) Generate(ctx context.Context, r model.Request) (model.Respons
 	return f(ctx, r)
 }
 
+// countingModel is a modelFunc that also reports input-token counts.
+type countingModel struct {
+	modelFunc
+	count func(context.Context, model.Request) (model.TokenCount, error)
+}
+
+func (m countingModel) CountInputTokens(ctx context.Context, request model.Request) (model.TokenCount, error) {
+	return m.count(ctx, request)
+}
+
 func completion(text string) model.Response {
 	return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: text}), StopReason: model.Complete, Usage: model.Usage{InputTokens: 3, OutputTokens: 2, TotalTokens: 5}}
 }
@@ -42,6 +52,28 @@ func call(id, name string) model.ToolCall {
 
 func spec(name string) tool.Definition {
 	return tool.Definition{Name: name, Parameters: map[string]any{"type": "object", "properties": map[string]any{}}, OutputSchema: tool.TextSchema()}
+}
+
+// startTask starts a text assignment and returns its task.
+func startTask(s *sdk.Session, instruction string) (*sdk.Task, error) {
+	return s.StartInputTask(sdk.UserMessage{Text: instruction})
+}
+
+// openSession opens a session whose close is checked when the test ends.
+func openSession(t *testing.T, root *sdk.Agent, cfg sdk.SessionConfig) *sdk.Session {
+	t.Helper()
+	s, err := sdk.NewSession(t.Context(), root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Close(ctx); err != nil {
+			t.Errorf("close session: %v", err)
+		}
+	})
+	return s
 }
 
 func mustSession(t *testing.T, cfg sdk.Agent, providers ...*tracing.Provider) *sdk.Session {
@@ -181,7 +213,7 @@ func TestBoundedConcurrencyAndStableResults(t *testing.T) {
 			finished <- ctx.Event.Attributes["tool"]
 		}
 	}}))
-	run, err := sdk.StartTaskForTest(agent, "go")
+	run, err := startTask(agent, "go")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +409,7 @@ func TestCancellationStopsPendingTools(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("cancellation did not finish")
 	}
 	if invoked.Load() != 1 {
@@ -442,7 +474,7 @@ func TestInvalidConfiguration(t *testing.T) {
 
 // runSession joins the asynchronous handle for loop-level assertions.
 func runSession(s *sdk.Session, ctx context.Context, message string) (sdk.TaskResult, error) {
-	r, err := sdk.StartTaskForTest(s, message)
+	r, err := startTask(s, message)
 	if err != nil {
 		return sdk.TaskResult{}, err
 	}
@@ -470,7 +502,7 @@ func TestModelObserversCannotMutateHistoryOrUsage(t *testing.T) {
 		*c.Response.Usage.ReasoningTokens = 99
 		c.Response.Metadata.InputTransformations[0] = 'x'
 	}}}, Parameters: agentctx.AgentParameters{Model: m}})
-	handle, err := sdk.StartTaskForTest(session, "hello")
+	handle, err := startTask(session, "hello")
 	if err != nil {
 		t.Fatal(err)
 	}

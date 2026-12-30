@@ -15,21 +15,20 @@ jobs:
           cache-dependency-path: |
             sdk/go.sum
             go.sum
-      - run: sh scripts/generate-tools.sh -check
+      - run: go run ./sdk/cmd/zenloop-toolgen -check ./... ./sdk/...
       - run: go test -race ./sdk/... ./...
       - run: go vet ./sdk/... ./...
       - run: go -C code/broker vet ./...
       - run: go build ./code/broker/cli ./code/broker/examples/... ./experiments/broker/...
       - run: go test -tags zenloop_all ./code/cmd/zlc
-      - run: sh scripts/check-builds.sh
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install psutil==7.2.2
       - name: Repository deployment demo (no credentials)
-        run: python -m unittest discover -s code/examples/deployment -p 'test_repository_demo.py' -v
+        run: python -m unittest docs.examples.deployment.local_keychain.test_repository_demo -v
       - name: OpenShell deployment lifecycle tests (no runtime or credentials)
-        run: python3 -m unittest discover -s code/examples/deployment -p 'test_openshell_demo.py' -v
+        run: python3 -m unittest docs.examples.deployment.openshell.test_openshell_demo -v
       - run: python -m unittest discover -s experiments/broker -p 'test_resources*.py'
       - run: python -m unittest discover -s experiments/search -p 'test_*.py'
       - name: Tool discovery controller tests (offline)
@@ -49,6 +48,25 @@ jobs:
           path: |
             ${{ runner.temp }}/resources-quick
             ${{ runner.temp }}/search-resources
+  build-checks:
+    name: Build checks (${{ matrix.os }}, ${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        group: [dependencies, providers, adapters, examples]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: |
+            sdk/go.sum
+            go.sum
+      - run: sh scripts/check-builds.sh "$BUILD_GROUP"
+        env:
+          BUILD_GROUP: ${{ matrix.group }}
   broker:
     runs-on: ubuntu-latest
     steps:
@@ -97,7 +115,7 @@ jobs:
           ZENLOOP_DOCKER_TESTS: '1'
           ZENLOOP_SANDBOX_IMAGE: zenloop-sandbox:test
       - run: go test -race -tags zenloop_sandbox_docker ./code/cmd/zlc -run '^(TestCLISandbox.*|TestCLIExplicitDockerAdapter|TestCLIDockerHelpAndMissingImage)$' -count=1
-      - run: go run ./code/examples/sandbox -image zenloop-sandbox:test
+      - run: go run ./docs/examples/sandbox -image zenloop-sandbox:test
 
   managed-tool-containers:
     runs-on: ubuntu-latest
@@ -107,7 +125,11 @@ jobs:
         with:
           go-version-file: sdk/go.mod
       - run: docker build -t zenloop-tool-worker:test --target qualification -f code/toolcontainer/Dockerfile .
-      - run: go test -race ./code/toolcontainer ./code/server -run 'Test(DockerExecutesOfflineTools|DockerGatewayConnector|Offline)' -count=1
+      - run: go test -race ./code/toolcontainer ./code/server -run 'Test(DockerExecutesOfflineTools|Offline)' -count=1
+        env:
+          ZENLOOP_TOOL_CONTAINER_IMAGE: zenloop-tool-worker:test
+          ZENLOOP_TOOL_CONTAINER_EXTENSIONS: "1"
+      - run: go test -race -tags zenloop_mcp ./code/toolcontainer -run '^Test(Connector|DockerGatewayConnector)' -count=1
         env:
           ZENLOOP_TOOL_CONTAINER_IMAGE: zenloop-tool-worker:test
           ZENLOOP_TOOL_CONTAINER_EXTENSIONS: "1"
@@ -119,7 +141,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: docker build -f code/Dockerfile -t zenloop-code:demo .
-      - run: python3 -m unittest discover -s code/examples/deployment -p 'test_container_demo.py' -v
+      - run: python3 -m unittest docs.examples.deployment.container.test_container_demo -v
         env:
           ZENLOOP_DOCKER_TESTS: '1'
           ZENLOOP_CODE_IMAGE: zenloop-code:demo
@@ -132,15 +154,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: docker build -f code/Dockerfile -t zenloop-code:demo .
-      - run: docker build -f code/examples/deployment/Dockerfile -t zenloop-deployment-example:demo .
+      - run: docker build -f docs/examples/deployment/workload/Dockerfile -t zenloop-deployment-example:demo .
       - name: Pull pinned gateway and synthetic fixture runtime
         run: |
           docker pull cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
           docker pull python:3.12-slim
-      - run: python3 -m unittest discover -s code/examples/deployment -p 'test_agentgateway_demo.py' -v
+      - run: python3 -m unittest docs.examples.deployment.agentgateway.test_agentgateway_demo -v
         env:
           ZENLOOP_DOCKER_TESTS: '1'
-      - run: python3 code/examples/deployment/mcp-connectors/test_gateway.py
+      - run: python3 -m docs.examples.deployment.mcp_connectors.test_gateway
         env:
           ZENLOOP_DOCKER_TESTS: '1'
 
@@ -152,8 +174,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: docker build -f code/broker/Dockerfile -t zlc-broker:demo .
-      - run: docker build -f code/examples/deployment/team/Dockerfile -t zenloop-team:demo .
-      - run: python3 -m unittest discover -s code/examples/deployment -p 'test_broker_demo.py' -v
+      - run: docker build -f docs/examples/deployment/cross_process_messaging/team/Dockerfile -t zenloop-team:demo .
+      - run: python3 -m unittest docs.examples.deployment.cross_process_messaging.test_broker_demo -v
         env:
           ZENLOOP_DOCKER_TESTS: '1'
 

@@ -7,12 +7,13 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 )
 
 func request(t *testing.T, message model.Message) model.Request {
 	t.Helper()
-	registry, err := tool.NewRegistry([]tool.Tool{builtin.ReadFile{}, builtin.WriteFile{}, builtin.Shell{}})
+	registry, err := tool.NewRegistry([]tool.Tool{filetools.ReadFile{}, filetools.WriteFile{}, shell.Shell{}})
 	if err != nil {
 		t.Fatal(err)
 	}

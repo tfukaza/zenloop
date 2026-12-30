@@ -205,7 +205,6 @@ func TestSelectedPackagesValidateBeforeWriting(t *testing.T) {
 func TestGenerationRejectsInvalidContracts(t *testing.T) {
 	for name, source := range map[string]string{
 		"signature":                      invalidSignatureFixture,
-		"name":                           strings.Replace(secondToolFixture, `ReverseName = "reverse"`, `ReverseName = "invalid.name"`, 1),
 		"json option":                    strings.Replace(secondToolFixture, "json:\"text\"", "json:\"text,string\"", 1),
 		"schema option":                  strings.Replace(secondToolFixture, "json:\"text\"", "json:\"text\" schema:\"nullable=maybe\"", 1),
 		"hook signature":                 secondToolFixture + "\nfunc (Reverse) Describe(string) string { return \"bad\" }\n",
@@ -299,6 +298,35 @@ func TestToolDeclarationsRejectBuildConstraints(t *testing.T) {
 		t.Fatalf("build-constrained tool accepted: %s", output)
 	}
 	assertFilesEqual(t, before, goFiles(t, dir))
+}
+
+func TestToolTypesAndMethodsMustBeBuildIndependent(t *testing.T) {
+	const metadata = "package fixture\nconst EchoName = \"echo\"\nconst EchoDescription = \"Echo input.\"\n"
+	const toolType = "package fixture\ntype Echo struct{}\n"
+	const run = `package fixture
+import "github.com/tfukaza/zenloop/sdk/tool"
+func (Echo) Run(ctx tool.Context, input struct{}) (struct{}, error) { return input,ctx.Err() }
+`
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"platform type", map[string]string{"meta.go": metadata, "echo_" + runtime.GOOS + ".go": toolType, "run.go": run}},
+		{"tagged Run", map[string]string{"meta.go": metadata, "echo.go": toolType, "run.go": "//go:build " + runtime.GOOS + "\n\n" + run}},
+		{"platform hook", map[string]string{"meta.go": metadata, "echo.go": toolType, "run.go": run, "hook_" + runtime.GOARCH + ".go": `package fixture
+import "github.com/tfukaza/zenloop/sdk/tool"
+func (Echo) ConfigureDefinition(*tool.Definition) {}
+`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := fixture(t, tc.files)
+			before := goFiles(t, dir)
+			if output, err := runToolgen(t, dir, "."); err == nil || !bytes.Contains(output, []byte("build-independent")) {
+				t.Fatalf("expected build constraint error, got %v: %s", err, output)
+			}
+			assertFilesEqual(t, before, goFiles(t, dir))
+		})
+	}
 }
 
 func TestCheckDetectsDescriptionAndWireFieldChanges(t *testing.T) {

@@ -54,7 +54,7 @@ func (s *ClientSet) SelectModel(name string, config Config) (Model, error) {
 	if nilValue(bound) {
 		return nil, fmt.Errorf("client %q returned a nil model", name)
 	}
-	binding := &clientModel{Model: bound, clients: s, identity: Identity{Client: name, Provider: client.ProviderID(), Model: bound.ModelID()}}
+	binding := &clientModel{Model: bound, clients: s, identity: Identity{Client: name, Provider: client.ProviderID(), Model: bound.ModelID()}, toolHooks: ToolHooksOf(bound)}
 	if resetter, ok := bound.(ContextResetter); ok {
 		return &resetClientModel{clientModel: binding, resetter: resetter}, nil
 	}
@@ -93,21 +93,41 @@ func (s *ClientSet) Owns(m Model) bool {
 
 type clientModel struct {
 	Model
-	clients  *ClientSet
-	identity Identity
+	clients   *ClientSet
+	identity  Identity
+	toolHooks ToolHooks
 }
 
-func (m *clientModel) InputContextWindow() int64 {
+func (m *clientModel) InputContextWindow(ctx context.Context) (int64, error) {
 	if v, ok := m.Model.(InputContextWindow); ok {
-		return v.InputContextWindow()
+		return v.InputContextWindow(ctx)
 	}
-	return 0
+	return 0, nil
 }
 func (m *clientModel) CountInputTokens(ctx context.Context, r Request) (TokenCount, error) {
 	if v, ok := m.Model.(InputTokenCounter); ok {
 		return v.CountInputTokens(ctx, r)
 	}
 	return TokenCount{}, ErrTokenCountingUnsupported
+}
+
+func (m *clientModel) PromotesRuntimeContext() bool {
+	promoter, ok := m.Model.(RuntimeContextPromoter)
+	return ok && promoter.PromotesRuntimeContext()
+}
+
+func (m *clientModel) ToolLoadingCapabilities() ToolLoadingCapabilities {
+	return ToolLoadingCapabilitiesOf(m.Model)
+}
+
+func (m *clientModel) ToolHooks() ToolHooks { return m.toolHooks }
+
+// ImageInputFormats forwards adapter format support through client bindings.
+func (m *clientModel) ImageInputFormats() []string {
+	if v, ok := m.Model.(ImageInput); ok {
+		return v.ImageInputFormats()
+	}
+	return ImageFormats()
 }
 
 type resetClientModel struct {
@@ -138,12 +158,4 @@ func IdentityOf(m Model) Identity {
 		i.Provider = p.ProviderID()
 	}
 	return i
-}
-
-// ImageInputFormats forwards adapter format support through client bindings.
-func (m *clientModel) ImageInputFormats() []string {
-	if v, ok := m.Model.(ImageInput); ok {
-		return v.ImageInputFormats()
-	}
-	return []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
 }

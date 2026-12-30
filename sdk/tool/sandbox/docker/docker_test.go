@@ -33,6 +33,7 @@ func TestDockerHelper(t *testing.T) {
 		}
 	}
 	if len(args) > 0 && args[0] == "--host" {
+		_ = os.WriteFile(filepath.Join(dir, "config"), []byte(args[3]), 0600)
 		args = args[4:]
 	}
 	line, _ := json.Marshal(args)
@@ -81,6 +82,9 @@ func TestDockerHelper(t *testing.T) {
 
 func fakeDocker(t *testing.T) (string, string) {
 	t.Helper()
+	// Endpoint discovery reads these; the host's Docker settings must not reach the fake.
+	t.Setenv("DOCKER_HOST", "")
+	t.Setenv("DOCKER_CONTEXT", "")
 	dir, err := os.MkdirTemp("", "zld-")
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +289,11 @@ func TestDockerStartCancellationCleansUpWithoutClose(t *testing.T) {
 	if strings.Count(string(log), `["rm","--force",`) != 1 {
 		t.Fatalf("cleanup calls: %s", log)
 	}
-	if _, err = os.Stat(process.(*dockerProcess).configDir); !errors.Is(err, os.ErrNotExist) {
+	config, err := os.ReadFile(filepath.Join(dir, "config"))
+	if err != nil || len(config) == 0 {
+		t.Fatalf("Docker config directory not observed: %q %v", config, err)
+	}
+	if _, err = os.Stat(string(config)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Docker config remains: %v", err)
 	}
 }

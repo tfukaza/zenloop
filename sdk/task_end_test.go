@@ -17,33 +17,24 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
-type taskEndCountingModel struct {
-	modelFunc
-	count func(context.Context, model.Request) (model.TokenCount, error)
-}
-
-func (m taskEndCountingModel) CountInputTokens(ctx context.Context, req model.Request) (model.TokenCount, error) {
-	return m.count(ctx, req)
-}
-
 func TestTaskEndContinuationIsOneRequestAndSnapshotsAreOwned(t *testing.T) {
 	calls, hooks, starts, ends, counts := 0, 0, 0, 0, 0
 	const guidance = "Inspect the remaining failure."
 	const secondGuidance = "Validate the fix."
 	checkRequest := func(req model.Request, call int) {
 		t.Helper()
-		has := strings.Contains(req.SystemPrompt(), "<task-continuation>\n"+guidance+"\n</task-continuation>")
-		hasSecond := strings.Contains(req.SystemPrompt(), "<task-continuation>\n"+secondGuidance+"\n</task-continuation>")
-		if has != (call == 2) || hasSecond != (call == 4) || !strings.Contains(req.SystemPrompt(), "baseline") {
-			t.Errorf("call %d system prompt: %s", call, req.SystemPrompt())
+		has := runtimeTextIn(req, guidance)
+		hasSecond := runtimeTextIn(req, secondGuidance)
+		if has != (call >= 2) || hasSecond != (call >= 4) || !strings.Contains(req.SystemPrompt(), "baseline") || strings.Contains(req.SystemPrompt(), guidance) {
+			t.Errorf("call %d retained continuation or system prompt changed: %s", call, req.SystemPrompt())
 		}
 		for _, msg := range req.Messages().All() {
-			if strings.Contains(msg.Text(), guidance) || strings.Contains(msg.Text(), secondGuidance) || msg.Text() == "mutated" {
-				t.Errorf("request contains temporary guidance or snapshot mutation: %+v", msg)
+			if msg.Text() == "mutated" {
+				t.Error("request contains snapshot mutation")
 			}
 		}
 	}
-	m := taskEndCountingModel{modelFunc: func(_ context.Context, req model.Request) (model.Response, error) {
+	m := countingModel{modelFunc: func(_ context.Context, req model.Request) (model.Response, error) {
 		calls++
 		checkRequest(req, calls)
 		var r model.Response
@@ -108,7 +99,7 @@ func TestTaskEndContinuationIsOneRequestAndSnapshotsAreOwned(t *testing.T) {
 	}}))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	task, err := sdk.StartTaskForTest(s, "start")
+	task, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +107,7 @@ func TestTaskEndContinuationIsOneRequestAndSnapshotsAreOwned(t *testing.T) {
 	if err != nil || result.Text != "accepted" || result.ModelCalls != 4 || result.ToolCalls != 1 || result.Usage.TotalTokens != 20 || *result.Usage.ReasoningTokens != 4 || hooks != 3 || starts != 1 || ends != 1 {
 		t.Fatalf("task: %+v err=%v hooks=%d starts=%d ends=%d", result, err, hooks, starts, ends)
 	}
-	next, err := sdk.StartTaskForTest(s, "followup")
+	next, err := startTask(s, "followup")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +117,17 @@ func TestTaskEndContinuationIsOneRequestAndSnapshotsAreOwned(t *testing.T) {
 	if counts != 5 || calls != 5 || hooks != 4 {
 		t.Fatalf("calls=%d counts=%d hooks=%d", calls, counts, hooks)
 	}
-	for _, msg := range s.History().All() {
-		if strings.Contains(msg.Text(), guidance) || strings.Contains(msg.Text(), secondGuidance) || msg.Text() == "mutated" {
-			t.Fatalf("retained temporary text: %+v", msg)
+	var controls []sdk.ContextMessage
+	for _, message := range s.ContextWindow().All() {
+		if message.Kind == sdk.RuntimeContinuationKind {
+			controls = append(controls, message)
 		}
+		if message.Message.Text() == "mutated" {
+			t.Fatal("callback mutated history")
+		}
+	}
+	if len(controls) != 2 || controls[0].Runtime.TaskID != task.ID() || controls[0].Runtime.ModelCall != 2 || controls[1].Runtime.TaskID != task.ID() || controls[1].Runtime.ModelCall != 4 {
+		t.Fatalf("incorrect continuation scope: %+v", controls)
 	}
 }
 
@@ -156,7 +154,7 @@ func TestTaskEndDecisionsAndLimits(t *testing.T) {
 			defer cancelBackend()
 			s, err := sdk.NewSession(backend, &sdk.Agent{Parameters: agentctx.AgentParameters{MaxModelCalls: test.budget, Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				calls++
-				if calls == 2 && !strings.Contains(r.SystemPrompt(), "<task-continuation>\n\n</task-continuation>") {
+				if calls == 2 && !runtimeTextIn(r, "Continue the current task.") {
 					t.Errorf("empty denial not supplied: %s", r.SystemPrompt())
 				}
 				return completion("candidate"), nil
@@ -174,7 +172,7 @@ func TestTaskEndDecisionsAndLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = s.Close(context.Background()) })
-			task, err := sdk.StartTaskForTest(s, "start")
+			task, err := startTask(s, "start")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -200,7 +198,7 @@ func TestTaskEndGateBypassesTerminalFailures(t *testing.T) {
 				r.StopReason = reason
 				return r, nil
 			})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(sdk.TaskEndContext) (sdk.TaskEndDecision, error) { hooks++; return sdk.TaskEndDecision{}, nil }}})
-			task, err := sdk.StartTaskForTest(s, "start")
+			task, err := startTask(s, "start")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -219,7 +217,7 @@ func TestTaskEndRechecksOperationsSubmittedByHook(t *testing.T) {
 			var handle *sdk.OperationHandle
 			s = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				calls++
-				if calls == 2 && r.Messages().At(r.Messages().Len()-1).Text() != "queued during hook" {
+				if history := conversationMessages(r); calls == 2 && history[len(history)-1].Text() != "queued during hook" {
 					t.Errorf("queued operation missing: %+v", r.Messages())
 				}
 				if calls > 2 {
@@ -231,7 +229,7 @@ func TestTaskEndRechecksOperationsSubmittedByHook(t *testing.T) {
 				if hooks == 1 {
 					text := "queued during hook"
 					var err error
-					handle, err = s.Submit(c, sdk.Operation{Message: &text, Urgency: messaging.Normal})
+					handle, err = s.Submit(c, sdk.Operation{Input: &sdk.UserMessage{Text: text}, Urgency: messaging.Normal})
 					if err != nil {
 						return sdk.TaskEndDecision{}, err
 					}
@@ -242,7 +240,7 @@ func TestTaskEndRechecksOperationsSubmittedByHook(t *testing.T) {
 				}
 				return sdk.TaskEndDecision{}, nil
 			}}})
-			task, err := sdk.StartTaskForTest(s, "start")
+			task, err := startTask(s, "start")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -291,7 +289,7 @@ func TestTaskEndWaitsForBoundedBacklogAndInvalidOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
-	task, err := sdk.StartTaskForTest(s, "start")
+	task, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +301,7 @@ func TestTaskEndWaitsForBoundedBacklogAndInvalidOperations(t *testing.T) {
 	}
 	var handles []*sdk.OperationHandle
 	for _, text := range []string{"one", "two", "three"} {
-		h, err := s.Submit(ctx, sdk.Operation{Message: &text, Urgency: messaging.Normal})
+		h, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: text}, Urgency: messaging.Normal})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +333,7 @@ func TestTaskEndCallbackUpdateAndRemoval(t *testing.T) {
 	if calls != 0 {
 		t.Fatal("idle update invoked completion callback")
 	}
-	task, err := sdk.StartTaskForTest(s, "exercise callback")
+	task, err := startTask(s, "exercise callback")
 	if err != nil {
 		t.Fatal(err)
 	}

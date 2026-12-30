@@ -32,7 +32,7 @@ func TestRecoverRunCorrelatesTaskCommittedBeforeStepUpdate(t *testing.T) {
 	if err := store.AppendRun(id, RunRecord{Step: &api.RunStep{Path: "/invoke", Status: api.RunRunning, AgentIDs: []string{id}}}); err != nil {
 		t.Fatal(err)
 	}
-	task := &sdk.TaskCheckpoint{Info: work.Info{ID: "task-example", AgentID: id}, Status: sdk.TaskRunning}
+	task := &sdk.TaskCheckpoint{Info: work.Info{ID: "task-example", AgentID: id, Status: work.Running}}
 	if err := store.append(sdk.Checkpoint{SessionID: id, Task: task}); err != nil {
 		t.Fatal(err)
 	}

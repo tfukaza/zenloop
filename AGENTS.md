@@ -1,6 +1,6 @@
 # Repository instructions
 
-Zenloop is in early development. Every change that replaces an existing design
+ZenLoop is in early development. Every change that replaces an existing design
 MUST make a clean, breaking cutover to the new design. Remove the superseded
 implementation and update all affected callers, tests, examples, and
 documentation in the same change. Do not add compatibility aliases, adapters,

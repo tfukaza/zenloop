@@ -1,3 +1,4 @@
+// Package ui hosts the optional local ZenLoop browser application.
 package ui
 
 import (
@@ -9,7 +10,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -378,4 +384,178 @@ func (s *Server) OpenProject(path string) error {
 	}
 	_, err = s.ensure(p.ID)
 	return err
+}
+
+type worker struct {
+	cmd        *exec.Cmd
+	input      io.WriteCloser
+	url, token string
+	done       chan struct{}
+	err        error
+}
+
+func startWorker(ctx context.Context, binary, path string) (*worker, error) {
+	cmd := exec.Command(binary, "serve", "--cwd", path, "--listen", "127.0.0.1:0")
+	cmd.Stderr = os.Stderr
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		input.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		input.Close()
+		return nil, err
+	}
+	w := &worker{cmd: cmd, input: input, token: rand.Text(), done: make(chan struct{})}
+	go func() { w.err = cmd.Wait(); close(w.done) }()
+	fail := func(err error) (*worker, error) { input.Close(); cmd.Process.Kill(); <-w.done; return nil, err }
+	if err = json.NewEncoder(input).Encode(api.Startup{Token: w.token}); err != nil {
+		return fail(err)
+	}
+	result := make(chan api.Ready, 1)
+	go func() {
+		var r api.Ready
+		if json.NewDecoder(io.LimitReader(output, 4096)).Decode(&r) == nil {
+			result <- r
+		}
+	}()
+	select {
+	case r := <-result:
+		u, e := url.Parse(r.URL)
+		if e != nil || r.Version != api.Version || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Port() == "" {
+			return fail(fmt.Errorf("invalid worker readiness"))
+		}
+		ip := net.ParseIP(u.Hostname())
+		if ip == nil || !ip.IsLoopback() {
+			return fail(fmt.Errorf("worker is not on loopback"))
+		}
+		w.url = r.URL
+		return w, nil
+	case <-w.done:
+		input.Close()
+		return nil, fmt.Errorf("worker exited before readiness: %v", w.err)
+	case <-time.After(10 * time.Second):
+		return fail(fmt.Errorf("worker startup timed out"))
+	case <-ctx.Done():
+		return fail(ctx.Err())
+	}
+}
+func (w *worker) close() {
+	w.input.Close()
+	select {
+	case <-w.done:
+	case <-time.After(10 * time.Second):
+		w.cmd.Process.Kill()
+		<-w.done
+	}
+}
+func (w *worker) request(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, w.url+path, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+w.token)
+	req.Header.Set("Content-Type", "application/json")
+	return http.DefaultClient.Do(req)
+}
+
+// Project identifies a remembered directory. Worker state is never persisted.
+type Project struct {
+	ID     string `json:"id"`
+	Path   string `json:"path"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+type registry struct {
+	path     string
+	projects []Project
+}
+
+func loadRegistry(path string) (*registry, error) {
+	r := &registry{path: path, projects: []Project{}}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return r, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Version  int       `json:"version"`
+		Projects []Project `json:"projects"`
+	}
+	if err = json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	if doc.Version != 1 {
+		return nil, fmt.Errorf("unsupported project registry version")
+	}
+	for _, p := range doc.Projects {
+		p.Status = "inactive"
+		p.Error = ""
+		r.projects = append(r.projects, p)
+	}
+	return r, nil
+}
+func (r *registry) open(path string) (Project, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return Project{}, err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return Project{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return Project{}, err
+	}
+	if !info.IsDir() {
+		return Project{}, fmt.Errorf("project must be a directory")
+	}
+	for _, p := range r.projects {
+		if p.Path == path {
+			return p, nil
+		}
+	}
+	p := Project{ID: rand.Text(), Path: path, Status: "inactive"}
+	r.projects = append(r.projects, p)
+	if err = r.save(); err != nil {
+		r.projects = r.projects[:len(r.projects)-1]
+		return Project{}, err
+	}
+	return p, nil
+}
+func (r *registry) save() error {
+	if err := os.MkdirAll(filepath.Dir(r.path), 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(struct {
+		Version  int       `json:"version"`
+		Projects []Project `json:"projects"`
+	}{1, r.projects})
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(r.path), ".projects-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), r.path)
 }

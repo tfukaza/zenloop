@@ -275,7 +275,10 @@ def run_trial(args, item, index, artifacts):
             for queue, model in zip(ready.get("inboxes", []), ready.get("models", [])):
                 models_by_queue[queue] = [model]
             if workload["scenario"] == "fanout":
+                created = worker.call(kind="create_channel", name="resource-benchmark")["channel"]
                 channel = worker.call(kind="subscribe", name="resource-benchmark")["channel"]
+                if channel != created:
+                    raise RuntimeError("subscriber joined an unexpected channel")
                 models_by_queue[channel] = ready["models"]
             first = checkpoint("ready", ready)
             if admin:
@@ -297,7 +300,7 @@ def run_trial(args, item, index, artifacts):
                     if scenario == "burst":
                         for size in [1024, 16384]:
                             for urgency in [1, 2]:
-                                publish(queues=ready["inboxes"][:workload["active"]], count=16,
+                                publish(agent_ids=ready["ids"][:workload["active"]], count=16,
                                         bytes=size, urgency=urgency, batch=f"burst-{size}-{urgency}")
                     worker.call(kind="release")
                     if publications:
@@ -314,7 +317,7 @@ def run_trial(args, item, index, artifacts):
                     worker.call(kind="wait")
             elif scenario == "targeted":
                 for sequence in range(6):
-                    publish(queues=[ready["inboxes"][sequence % workload["agents"]]], count=1,
+                    publish(agent_ids=[ready["ids"][sequence % workload["agents"]]], count=1,
                             bytes=16384, urgency=1, batch=f"targeted-{sequence}")
                     wait_deliveries(url, publications)
                     worker.call(kind="wait")

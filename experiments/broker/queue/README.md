@@ -54,7 +54,7 @@ memory, dataset memory, server CPU, command counts and AOF size at boundaries;
 INFO itself contributes administrative commands and work. Internal Lua commands
 are not network round trips. Cumulative high-water RSS is not current retained
 RAM, and allocated heap is not a decomposition of RSS. These queue-only results
-do not establish integrated Zenloop resource usage.
+do not establish integrated ZenLoop resource usage.
 
 Check the measurement helpers without Valkey:
 

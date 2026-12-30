@@ -11,7 +11,6 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/mcp"
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/tool"
 	"os"
 	"time"
 )
@@ -66,13 +65,15 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer client.Close()
-	remote := ""
-	for _, t := range client.Tools() {
-		if source, ok := tool.Implementation(t).(interface{ Source() string }); ok && source.Source() == "demo" {
-			remote = t.Definition().Name
-		}
+	server, ok := client.Server("demo")
+	if !ok || len(server.Tools) != 1 {
+		return fmt.Errorf("expected one tool from the demo server")
 	}
-	session, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: &demoModel{name: remote}}, DeferredTools: client.Tools()}, sdk.SessionConfig{})
+	remote := server.Tools[0].Tool.Definition().Name
+	session, err := sdk.NewSession(ctx, &sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: &demoModel{name: remote}},
+		MCPServers: []sdk.MCPServer{{Name: server.Name, Description: server.Description, Tools: server.Tools, Helpers: server.Helpers}},
+	}, sdk.SessionConfig{})
 	if err != nil {
 		return err
 	}

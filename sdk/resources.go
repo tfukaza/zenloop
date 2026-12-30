@@ -3,20 +3,21 @@ package sdk
 import (
 	"context"
 	"errors"
+
 	"github.com/tfukaza/zenloop/sdk/resource"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"io/fs"
 )
 
 func (a *Session) resourceCatalog(ctx context.Context, d *preparedDefinition) (*resource.FS, error) {
 	return a.refreshResources(ctx, d, nil, true, true)
 }
+
 func (a *Session) refreshResources(ctx context.Context, d *preparedDefinition, previous *resource.FS, skills, docs bool) (*resource.FS, error) {
 	r := resource.NewWorkspace(a.session.files)
 	defer r.Seal()
 	if !skills {
-		r.CopyNamespace(previous, "skills://")
+		r.CopyNamespace(previous, resource.SkillsNamespace)
 	} else {
 		for _, s := range d.skills {
 			if err := skill.Mount(tool.Context{Context: ctx, Files: a.session.files}, r, s); err != nil {
@@ -25,10 +26,10 @@ func (a *Session) refreshResources(ctx context.Context, d *preparedDefinition, p
 		}
 	}
 	if !docs {
-		r.CopyNamespace(previous, "docs://")
+		r.CopyNamespace(previous, resource.DocsNamespace)
 		return r, nil
 	}
-	if err := r.Mount(ctx, "docs://", d.docs); err != nil {
+	if err := r.Mount(ctx, resource.DocsNamespace, d.docs); err != nil {
 		return nil, err
 	}
 	if a.session.files == nil || a.session.docsRoot == "" {
@@ -38,8 +39,8 @@ func (a *Session) refreshResources(ctx context.Context, d *preparedDefinition, p
 	if err != nil {
 		return nil, err
 	}
-	err = r.Mount(ctx, "docs://", source)
-	if errors.Is(err, fs.ErrNotExist) {
+	err = r.Mount(ctx, resource.DocsNamespace, source)
+	if errors.Is(err, resource.ErrMountRootMissing) {
 		err = nil
 	}
 	if err != nil {
@@ -47,9 +48,6 @@ func (a *Session) refreshResources(ctx context.Context, d *preparedDefinition, p
 	}
 	return r, nil
 }
-
-// RunSkillScriptTool returns the optional compiled-script dispatcher.
-func RunSkillScriptTool() tool.Tool { return skill.Dispatcher{} }
 
 func (a *Session) initializeResources(ctx context.Context) error {
 	base := a.preparedDefinition

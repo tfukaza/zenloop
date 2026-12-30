@@ -9,28 +9,53 @@ import (
 	"sync"
 
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 )
+
+// ProtocolVersion is the version sent in the runner's start frame.
+const ProtocolVersion = 1
 
 const MaxFrame = 8 << 20
 const MaxPayload = 1 << 20
 const MaxOutput = 64 << 10
 
+// FrameType identifies a message on the executor transport or on the tool socket
+// inside the sandbox. zenloop_tools.py spells the socket request types literally.
+type FrameType string
+
+const (
+	FrameStart     FrameType = "start"
+	FrameExit      FrameType = "exit"
+	FrameCall      FrameType = "call"
+	FrameResult    FrameType = "result"
+	FrameEmitImage FrameType = "emit_image"
+	FrameList      FrameType = "list"
+	FrameDescribe  FrameType = "describe"
+)
+
+// Mode selects the interpreter that runs a start frame's source.
+type Mode string
+
+const (
+	ModePython Mode = "python"
+	ModeShell  Mode = "shell"
+)
+
 // Frame is an invocation-scoped message. IDs correlate calls, never authority.
 type Frame struct {
 	Protocol        int                    `json:"protocol,omitempty"`
 	MaxPayloadBytes int                    `json:"max_payload_bytes,omitempty"`
-	Type            string                 `json:"type"`
+	Type            FrameType              `json:"type"`
 	ID              uint64                 `json:"id,omitempty"`
 	Name            string                 `json:"name,omitempty"`
 	Arguments       json.RawMessage        `json:"arguments,omitempty"`
 	Content         []model.ContentPart    `json:"content"`
 	Data            json.RawMessage        `json:"data,omitempty"`
 	Error           *model.ToolError       `json:"error,omitempty"`
-	Mode            string                 `json:"mode,omitempty"`
+	Mode            Mode                   `json:"mode,omitempty"`
 	Source          string                 `json:"source,omitempty"`
 	Catalog         []model.ToolDefinition `json:"catalog,omitempty"`
-	Output          *builtin.ShellOutput   `json:"output,omitempty"`
+	Output          *shell.ShellOutput     `json:"output,omitempty"`
 }
 
 // Read rejects oversized frames before allocating their payload.

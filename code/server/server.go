@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	codeyaml "github.com/tfukaza/zenloop/code/yaml"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/work"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
@@ -473,9 +476,8 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 	if in.Urgency == "urgent" {
 		urgency = messaging.Urgent
 	}
-	operation := sdk.Operation{Message: &in.Text, Urgency: urgency, Checkpoint: true}
+	operation := sdk.Operation{Input: &sdk.UserMessage{Text: in.Text}, Urgency: urgency, Checkpoint: true}
 	if in.Content != nil {
-		operation.Message = nil
 		operation.Input = &sdk.UserMessage{Content: in.Content}
 	}
 	op, err := a.Submit(r.Context(), operation)
@@ -488,7 +490,7 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notify(h.session.ID())
-	write(w, 202, api.Receipt{OperationID: string(op.ID()), Status: "pending"})
+	write(w, 202, api.Receipt{OperationID: string(op.ID()), Status: string(sdk.OperationPending)})
 }
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	h, a, in, ok := s.input(w, r)
@@ -610,4 +612,550 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *Server) agents() []api.ProjectAgent {
+	s.mu.Lock()
+	sessions := make([]*sdk.Session, 0, len(s.sessions))
+	for _, h := range s.sessions {
+		sessions = append(sessions, h.session)
+	}
+	s.mu.Unlock()
+
+	return agentdirectory.Snapshot(sessions)
+}
+
+func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request) {
+	write(w, http.StatusOK, s.agents())
+}
+
+func (s *Server) openSession(saved *sessionstate.Saved) (session *sdk.Session, cleanup func() error, err error) {
+	cfg := s.sessionConfig()
+	options := s.openOptions()
+	options.Persist = true
+	if saved != nil {
+		options.Recipe = saved.Recipe
+	}
+	setup, recipe, closeResources, err := codeyaml.OpenSession(s.ctx, cfg, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	if saved == nil {
+		session, err = s.store.Create(s.ctx, recipe, setup)
+	} else {
+		session, err = s.store.Restore(s.ctx, saved, setup)
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, closeResources())
+	}
+	return session, closeResources, nil
+}
+
+func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
+	if err := decode(w, r, &struct{}{}); err != nil {
+		failure(w, 400, err)
+		return
+	}
+	id := r.PathValue("session")
+	s.mu.Lock()
+	if s.closing || s.sessions[id] != nil || s.restoring[id] {
+		s.mu.Unlock()
+		failure(w, 409, fmt.Errorf("session is already loaded, restoring, or closing"))
+		return
+	}
+	s.restoring[id] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.restoring, id)
+		s.mu.Unlock()
+	}()
+	v, err := s.store.Get(id)
+	if err != nil {
+		savedError(w, err)
+		return
+	}
+	session, cleanup, err := s.openSession(&v)
+	if err == nil {
+		err = s.host(session, cleanup, "")
+	}
+	if err != nil {
+		failure(w, 422, err)
+		return
+	}
+	write(w, 200, s.savedDTO(v, true))
+}
+
+func savedError(w http.ResponseWriter, err error) {
+	if errors.Is(err, os.ErrNotExist) {
+		failure(w, 404, fmt.Errorf("unknown session"))
+		return
+	}
+	failure(w, 500, err)
+}
+
+func (s *Server) committed(id string) (sessionstate.Saved, bool, error) {
+	s.mu.Lock()
+	h := s.sessions[id]
+	loaded := h != nil
+	s.mu.Unlock()
+	v, err := s.store.Get(id)
+	if !loaded {
+		v.Interrupt()
+	}
+	return v, loaded, err
+}
+
+func (s *Server) readCommitted(w http.ResponseWriter, r *http.Request) (sessionstate.Saved, bool, bool) {
+	v, loaded, err := s.committed(r.PathValue("session"))
+	if err != nil {
+		savedError(w, err)
+	}
+	return v, loaded, err == nil
+}
+
+func savedAgentDTO(agent sdk.AgentCheckpoint) api.Agent {
+	return api.Agent{ID: agent.ID, Name: agent.Name, ParentID: agent.ParentID, Status: string(agent.Status), ActiveTaskID: agent.ActiveTaskID, Model: agent.Model}
+}
+
+func (s *Server) agentResidency(sessionID string, out api.Agent) api.Agent {
+	out.Residency = "saved"
+	s.mu.Lock()
+	hosted := s.sessions[sessionID]
+	s.mu.Unlock()
+	if hosted == nil {
+		return out
+	}
+	out.Residency = "loaded"
+	if agent, ok := hosted.session.Agent(out.ID); ok {
+		snapshot := agent.Snapshot()
+		if snapshot.Hibernated {
+			out.Residency = "hibernated"
+		}
+		out.ResidencyError = snapshot.ResidencyError
+	}
+	return out
+}
+
+func (s *Server) savedDTO(v sessionstate.Saved, loaded bool) api.Session {
+	residency := "saved"
+	if loaded {
+		residency = "loaded"
+	}
+	out := api.Session{ID: v.ID, RootAgentID: v.ID, Closed: !loaded, Residency: residency, Agents: []api.Agent{}, Tasks: []api.Task{}, Background: []api.Work{}}
+	for _, a := range v.State.Agents {
+		if a.Status != sdk.AgentDeleting && a.Status != sdk.AgentDeleted {
+			out.Agents = append(out.Agents, s.agentResidency(v.ID, savedAgentDTO(a)))
+		}
+	}
+	for _, task := range v.State.Tasks {
+		out.Tasks = append(out.Tasks, api.Task{ID: task.Info.ID, AgentID: task.Info.AgentID, Status: string(task.Info.Status)})
+		if task.Info.InvokedByAgentID != "" {
+			out.Background = append(out.Background, savedWorkDTO(task.Info))
+		}
+	}
+	for _, item := range v.State.Work {
+		out.Background = append(out.Background, savedWorkDTO(item.Info))
+	}
+	return out
+}
+
+func savedReceipt(op sdk.OperationCheckpoint) api.Receipt {
+	u := "normal"
+	if op.Urgency == messaging.Urgent {
+		u = "urgent"
+	}
+	return api.Receipt{
+		OperationID: string(op.ID), Status: string(op.Status), TaskID: op.TaskID, Error: op.Error,
+		Input: &api.MessageInput{Text: op.Input.Text, Content: op.Input.Content, Urgency: u},
+	}
+}
+
+func (s *Server) inspectAgent(w http.ResponseWriter, r *http.Request) {
+	v, _, ok := s.readCommitted(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("agent")
+	for _, a := range v.State.Agents {
+		if a.ID != id || a.Status == sdk.AgentDeleting || a.Status == sdk.AgentDeleted {
+			continue
+		}
+		out := api.AgentDetail{Agent: s.agentResidency(v.ID, savedAgentDTO(a)), Messages: []api.ContextMessage{}, QueuedMessages: []api.QueuedMessage{}}
+		for _, message := range a.Messages {
+			value, err := json.Marshal(message.Message)
+			if err != nil {
+				failure(w, 500, err)
+				return
+			}
+			runtime := message.Runtime
+			out.Messages = append(out.Messages, api.ContextMessage{
+				ID: string(message.ID), Kind: message.Kind, Message: value,
+				Runtime: api.RuntimeContextRecord{
+					Key: runtime.Key, Revision: runtime.Revision, Removed: runtime.Removed,
+					TaskID: runtime.TaskID, ModelCall: runtime.ModelCall,
+				},
+			})
+		}
+		for _, operationID := range v.OperationOrder {
+			op := v.Operations[operationID]
+			if op.AgentID != id {
+				continue
+			}
+			in := savedReceipt(op).Input
+			message := api.QueuedMessage{ID: string(op.ID), Text: in.Text, Content: in.Content, Urgency: in.Urgency}
+			switch op.Status {
+			case sdk.OperationPending:
+				out.QueuedMessages = append(out.QueuedMessages, message)
+			case sessionstate.OperationInterrupted:
+				out.InterruptedMessages = append(out.InterruptedMessages, message)
+			}
+		}
+		write(w, 200, out)
+		return
+	}
+	failure(w, 404, fmt.Errorf("unknown agent"))
+}
+
+func savedWorkDTO(info work.Info) api.Work {
+	return api.Work{ID: info.ID, Kind: string(info.Kind), Name: info.Name, AgentID: info.AgentID, InvokedByAgentID: info.InvokedByAgentID, Status: string(info.Status)}
+}
+
+func (s *Server) inspectWork(w http.ResponseWriter, r *http.Request) {
+	v, _, ok := s.readCommitted(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("work")
+	for _, task := range v.State.Tasks {
+		if task.Info.ID == id {
+			out := savedWorkDTO(task.Info)
+			out.Status, out.Error = string(task.Info.Status), task.Error
+			if task.Info.Status != work.Running {
+				out.Output, _ = json.Marshal(task.Result)
+			}
+			write(w, 200, out)
+			return
+		}
+	}
+	for _, item := range v.State.Work {
+		if item.Info.ID == id {
+			out := savedWorkDTO(item.Info)
+			out.Error = item.Error
+			if item.Info.Status != work.Running {
+				out.Output, _ = json.Marshal(item.Result)
+			}
+			write(w, 200, out)
+			return
+		}
+	}
+	failure(w, 404, fmt.Errorf("unknown work"))
+}
+
+func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
+	list := func() ([]api.Definition, error) { return codeyaml.ListDefinitions(r.Context(), s.cfg.WorkingDir) }
+	if s.placement != nil {
+		list = func() ([]api.Definition, error) { return s.placement.ListDefinitions(r.Context()) }
+	}
+	definitions, err := list()
+	if err != nil {
+		failure(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+	write(w, http.StatusOK, definitions)
+}
+
+func (s *Server) registerSettings(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+api.Prefix+"/settings", s.projectSettings)
+	mux.HandleFunc("GET "+api.Prefix+"/sessions/{session}/agents/{agent}/settings", s.agentSettings)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/agents/{agent}/reload", s.reloadSettings)
+}
+
+func (s *Server) projectSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := codeyaml.InspectProject(r.Context(), s.cfg.WorkingDir, nil, s.placement)
+	if err != nil {
+		failure(w, http.StatusUnprocessableEntity, fmt.Errorf("could not read project settings. Check .zenloop configuration for errors"))
+		return
+	}
+	write(w, http.StatusOK, settings)
+}
+
+func (s *Server) readAgentSettings(w http.ResponseWriter, r *http.Request) (api.AgentSettings, bool, bool) {
+	sessionID := r.PathValue("session")
+	agents, err := s.store.AgentMetadata(r.Context(), sessionID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			failure(w, http.StatusNotFound, fmt.Errorf("unknown session"))
+		} else {
+			failure(w, http.StatusInternalServerError, fmt.Errorf("committed agent settings could not be read"))
+		}
+		return api.AgentSettings{}, false, false
+	}
+	id := r.PathValue("agent")
+	for _, agent := range agents {
+		if agent.ID != id || agent.Status == sdk.AgentDeleting || agent.Status == sdk.AgentDeleted {
+			continue
+		}
+		settings, err := codeyaml.InspectAgent(sessionID, agent)
+		if err != nil {
+			failure(w, http.StatusInternalServerError, fmt.Errorf("committed agent settings are invalid"))
+			return api.AgentSettings{}, false, false
+		}
+		s.mu.Lock()
+		loaded := s.sessions[sessionID] != nil
+		s.mu.Unlock()
+		return settings, loaded, true
+	}
+	failure(w, http.StatusNotFound, fmt.Errorf("unknown agent"))
+	return api.AgentSettings{}, false, false
+}
+
+func (s *Server) agentSettings(w http.ResponseWriter, r *http.Request) {
+	if settings, _, ok := s.readAgentSettings(w, r); ok {
+		write(w, http.StatusOK, settings)
+	}
+}
+
+func (s *Server) reloadSettings(w http.ResponseWriter, r *http.Request) {
+	if err := decode(w, r, &struct{}{}); err != nil {
+		failure(w, http.StatusBadRequest, err)
+		return
+	}
+	settings, loaded, ok := s.readAgentSettings(w, r)
+	if !ok {
+		return
+	}
+	if !loaded || settings.Pinned {
+		failure(w, http.StatusConflict, fmt.Errorf("reload requires loaded, unpinned settings"))
+		return
+	}
+	h := s.writableSession(w, r)
+	if h == nil {
+		return
+	}
+	agent, ok := h.session.Agent(settings.AgentID)
+	if !ok {
+		failure(w, http.StatusNotFound, fmt.Errorf("unknown agent"))
+		return
+	}
+	op, err := agent.Reload(r.Context())
+	if err != nil {
+		failure(w, http.StatusConflict, err)
+		return
+	}
+	if _, err := op.Wait(r.Context()); err != nil {
+		switch {
+		case errors.Is(err, sdk.ErrCheckpoint):
+			failure(w, http.StatusInternalServerError, fmt.Errorf("could not commit the configuration reload"))
+		case r.Context().Err() != nil:
+			failure(w, http.StatusRequestTimeout, fmt.Errorf("stopped waiting for the configuration reload"))
+		default:
+			failure(w, http.StatusUnprocessableEntity, fmt.Errorf("configuration reload rejected. Check .zenloop configuration for errors"))
+		}
+		return
+	}
+	s.agentSettings(w, r)
+}
+
+type runClaim struct {
+	id, fingerprint string
+	ready           chan struct{}
+}
+
+func (s *Server) recoverRuns() error {
+	ids, err := s.store.IDs()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		run, key, fingerprint, err := s.store.RecoverRun(s.ctx, id)
+		if err != nil {
+			return err
+		}
+		if run.ID == "" {
+			continue
+		}
+		s.runIDs[id] = true
+		if s.modelRuns != nil {
+			s.modelRuns.Recover(run, fingerprint)
+		}
+		if key != "" {
+			s.runKeys[key] = runClaim{id: id, fingerprint: fingerprint}
+		}
+
+	}
+	return nil
+}
+
+func (s *Server) submitRun(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key == "" || len(key) > 256 {
+		failure(w, 400, fmt.Errorf("Idempotency-Key must contain 1 to 256 bytes"))
+		return
+	}
+	var input api.RunRequest
+	if err := decodeLimit(w, r, &input, s.cfg.MaxRequestBytes); err != nil {
+		failure(w, 400, err)
+		return
+	}
+	request, fingerprint, err := runs.Request(input)
+	if err != nil {
+		failure(w, 400, err)
+		return
+	}
+
+	for {
+		s.runMu.Lock()
+		claim, exists := s.runKeys[key]
+		if !exists {
+			s.runKeys[key] = runClaim{fingerprint: fingerprint, ready: make(chan struct{})}
+		}
+		s.runMu.Unlock()
+		if !exists {
+			break
+		}
+		if claim.fingerprint != fingerprint {
+			failure(w, 409, fmt.Errorf("idempotency key already selects a different request"))
+			return
+		}
+		if claim.ready == nil {
+			s.writeRun(w, r, claim.id, 200)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-claim.ready:
+		}
+	}
+	publish := func(id string) {
+		s.runMu.Lock()
+		claim := s.runKeys[key]
+		if id == "" {
+			delete(s.runKeys, key)
+		} else {
+			s.runKeys[key] = runClaim{id: id, fingerprint: fingerprint}
+		}
+		close(claim.ready)
+		s.runMu.Unlock()
+	}
+
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		publish("")
+		failure(w, 503, fmt.Errorf("worker is closing"))
+		return
+	}
+	s.workers.Add(1)
+	s.mu.Unlock()
+
+	cfg := s.sessionConfig()
+	execution, err := runs.Open(s.ctx, cfg, s.openOptions(), s.store, request, key, fingerprint, s.notify)
+	if err != nil {
+		s.workers.Done()
+		publish("")
+		failure(w, 422, err)
+		return
+	}
+	id := execution.Session.ID()
+	if s.modelRuns != nil {
+		execution.JoinClosedCaller = s.modelRuns.JoinCaller
+	}
+	ctx, cancel := context.WithCancelCause(s.ctx)
+	if err := s.hostModelRun(execution, cancel); err != nil {
+		cancel(nil)
+		_, commitErr := execution.InterruptAdmission()
+		s.workers.Done()
+		publish(id)
+		failure(w, 503, errors.Join(err, commitErr))
+		return
+	}
+	go func() {
+		defer s.workers.Done()
+		defer cancel(nil)
+		_, err := execution.Run(ctx)
+		s.settleRun(id, err)
+	}()
+	publish(id)
+	s.writeRun(w, r, id, 201)
+}
+
+func (s *Server) writeRun(w http.ResponseWriter, r *http.Request, id string, status int) {
+	run, err := runs.Read(r.Context(), s.store, id)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			failure(w, 404, fmt.Errorf("unknown run"))
+			return
+		}
+		failure(w, 500, err)
+		return
+	}
+	write(w, status, run)
+}
+
+func (s *Server) inspectRun(w http.ResponseWriter, r *http.Request) {
+	s.writeRun(w, r, r.PathValue("run"), 200)
+}
+
+func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) {
+	s.runMu.Lock()
+	ids := make([]string, 0, len(s.runIDs))
+	for id := range s.runIDs {
+		ids = append(ids, id)
+	}
+	s.runMu.Unlock()
+	list, err := runs.List(r.Context(), s.store, ids)
+	if err != nil {
+		failure(w, 500, err)
+		return
+	}
+	write(w, 200, list)
+}
+
+func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("run")
+	s.runMu.Lock()
+	cancel := s.runActive[id]
+	if cancel != nil {
+		cancel(context.Canceled)
+	}
+	s.runMu.Unlock()
+	s.writeRun(w, r, id, 200)
+}
+
+func (s *Server) openOptions() codeyaml.OpenOptions {
+	return codeyaml.OpenOptions{ToolContainer: s.placement, OpenMCP: s.cfg.OpenMCP}
+}
+
+func (s *Server) sessionConfig() codeyaml.SessionConfig {
+	cfg := codeyaml.SessionConfig{RootedWorkspace: s.placement != nil, WorkingDir: s.cfg.WorkingDir, Messaging: s.broker, ResolveModel: s.cfg.ResolveModel, Tools: agentdirectory.Tools(s.agents)}
+	if s.modelRuns != nil {
+		cfg.ModelRuns = s.modelRuns.Tools()
+	}
+	return cfg
+}
+
+func (s *Server) hostModelRun(execution *runs.Execution, cancel context.CancelCauseFunc) error {
+	id := execution.Session.ID()
+	s.runMu.Lock()
+	s.runIDs[id] = true
+	s.runActive[id] = cancel
+	s.runMu.Unlock()
+	if err := s.host(execution.Session, execution.CloseResources, execution.ScopeOwner); err != nil {
+		s.settleRun(id, nil)
+		return err
+	}
+	return nil
+}
+
+func (s *Server) settleRun(id string, err error) {
+	if err != nil {
+		s.mu.Lock()
+		s.runErr = errors.Join(s.runErr, fmt.Errorf("run %s: %w", id, err))
+		s.mu.Unlock()
+	}
+	s.runMu.Lock()
+	delete(s.runActive, id)
+	s.runMu.Unlock()
 }

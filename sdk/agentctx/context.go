@@ -14,15 +14,23 @@ import (
 // Runtime updates are applied at model-turn boundaries.
 type AgentParameters struct {
 	// DeleteOnTaskEnd removes the agent and its descendants after any terminal outcome.
-	Images             bool
-	DeleteOnTaskEnd    bool
-	SubagentLifetime   work.Lifetime
-	Model              model.Model
-	SystemPrompt       string
-	MaxModelCalls      int
-	MaxConcurrentTools int
-	ModelTimeout       time.Duration
-	ToolTimeout        time.Duration
+	Images           bool
+	DeleteOnTaskEnd  bool
+	SubagentLifetime work.Lifetime
+	Model            model.Model
+	SystemPrompt     string
+	// SystemPromptSections selects the catalog sections to seed at startup.
+	SystemPromptSections []string
+	MaxModelCalls        int
+	MaxConcurrentTools   int
+	ModelTimeout         time.Duration
+	ToolTimeout          time.Duration
+}
+
+// Clone makes the mutable prompt selection independent of its owner.
+func (p AgentParameters) Clone() AgentParameters {
+	p.SystemPromptSections = slices.Clone(p.SystemPromptSections)
+	return p
 }
 
 // Session is an independently owned snapshot, not a session management handle.
@@ -61,6 +69,7 @@ func (a *Agent) Clone() *Agent {
 		return nil
 	}
 	v := *a
+	v.Parameters = a.Parameters.Clone()
 	v.BackgroundWork = slices.Clone(a.BackgroundWork)
 	v.Subagents = slices.Clone(a.Subagents)
 	if a.Session != nil {

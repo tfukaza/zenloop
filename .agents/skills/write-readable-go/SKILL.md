@@ -1,14 +1,14 @@
 ---
 name: write-readable-go
-description: Write, refactor, and review Go for readability, minimal specified functionality, clear ownership, and complete API cutovers in Zenloop. Keep implementations simple and within the requested scope.
+description: Write, refactor, and review Go for readability, minimal specified functionality, clear ownership, and complete API cutovers in ZenLoop. Keep implementations simple and within the requested scope.
 ---
 
 # Write Readable Go
 
 Optimize for the reader's understanding with explicit data flow and accurate
 names. Read relevant repository instructions and the [overview](../../../README.md).
-Consult the [session design](../../../docs/sdk/session-agent-design.md) or
-[provider contracts](../../../docs/sdk/reasoning-providers.md) when those areas change.
+Consult the [session design](../../../docs/public/adk/03-reference/03-runtime/01-session-runtime.md) or
+[provider contracts](../../../docs/public/adk/03-reference/02-models/01-provider-models.md) when those areas change.
 
 ## Implement only the specified capability
 
@@ -68,10 +68,10 @@ Preserve required Go directives. Use American English and `gofmt` changed Go fil
 Choose names that distinguish session, agent, and run lifetimes; native replay
 and display text; shared and per-run limits; and token totals and subsets.
 
-## Respect Zenloop's ownership boundaries
+## Respect ZenLoop's ownership boundaries
 
 - Keep the core independent of vendor SDKs. Adapters own native translation and
-  replay; public options use Zenloop-owned types configured through Go values.
+  replay; public options use ZenLoop-owned types configured through Go values.
   Keep the CLI a thin SDK consumer, and avoid configuration loaders without a
   requirement.
 - Preserve native reasoning and continuation data as immutable replay state,

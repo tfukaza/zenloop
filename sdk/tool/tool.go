@@ -3,16 +3,12 @@
 package tool
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"regexp"
+	"slices"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/resource"
 	"github.com/tfukaza/zenloop/sdk/wordid"
@@ -81,162 +77,36 @@ type Tool interface {
 	Execute(Context, json.RawMessage) (Result, error)
 }
 
-// Implementation unwraps SDK metadata, validation, and scheduling decorators.
-// The returned implementation remains shared and application-owned. Inspecting
-// optional interfaces must not discard the original tool's schema or policy.
-func Implementation(t Tool) Tool {
-	for {
-		switch v := t.(type) {
-		case resultTool:
-			t = v.inner
-		case executionTool:
-			t = v.inner
-		case executionBaseTool:
-			t = v.inner
-		case reboundTool:
-			t = v.implementation
-		default:
-			return t
-		}
-	}
-}
-
-// DecodeArguments decodes exactly one JSON object, rejecting unknown fields.
-func DecodeArguments(args json.RawMessage, dst any) error {
-	object := bytes.TrimLeft(args, " \t\r\n")
-	if len(object) == 0 || object[0] != '{' {
-		return fmt.Errorf("arguments must be a valid JSON object")
-	}
-	d := json.NewDecoder(bytes.NewReader(args))
-	d.DisallowUnknownFields()
-	if err := d.Decode(dst); err != nil {
-		return fmt.Errorf("invalid arguments: %w", err)
-	}
-	if len(bytes.Trim(args[d.InputOffset():], " \t\r\n")) != 0 {
-		return fmt.Errorf("arguments must contain exactly one JSON object")
-	}
-	return nil
-}
-
-func ValidateArguments(args json.RawMessage) error {
-	b := bytes.TrimSpace(args)
-	if len(b) == 0 || b[0] != '{' || !json.Valid(b) {
-		return fmt.Errorf("arguments must be a valid JSON object")
-	}
-	return nil
-}
-
-var validName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
-
-// Registry snapshots definitions and provides an immutable tool lookup.
-type Registry struct {
-	tools   map[string]Tool
-	defs    []Definition
-	schemas map[string]*jsonschema.Schema
-}
-
-func NewRegistry(tools []Tool) (*Registry, error) {
-	r := &Registry{tools: make(map[string]Tool, len(tools)), schemas: make(map[string]*jsonschema.Schema, len(tools))}
-	for _, t := range tools {
-		registered, err := register(t)
-		if err != nil {
-			return nil, err
-		}
-		name := registered.spec.Name
-		if _, exists := r.tools[name]; exists {
-			return nil, fmt.Errorf("duplicate tool %q", name)
-		}
-		r.tools[name] = registered
-		r.schemas[name] = registered.input
-		r.defs = append(r.defs, registered.spec)
-	}
-	return r, nil
-}
-
-func (r *Registry) Lookup(name string) (Tool, bool) {
-	t, ok := r.tools[name]
-	return t, ok
-}
-
-// Names returns registered tool names in registration order.
-func (r *Registry) Names() []string {
-	names := make([]string, len(r.defs))
-	for i, d := range r.defs {
-		names[i] = d.Name
-	}
-	return names
-}
-
-// HasDynamicDescriptions reports whether resolving descriptions invokes callbacks.
-func (r *Registry) HasDynamicDescriptions() bool {
-	for _, d := range r.defs {
-		if d.DescriptionCallback != nil {
-			return true
-		}
-	}
-	return false
-}
-
-func (r *Registry) Definitions() []Definition {
-	// Return owned schemas so callers cannot mutate the registry.
-	if len(r.defs) == 0 {
-		return nil
-	}
-	defs := append([]Definition(nil), r.defs...)
-	for i := range defs {
-		defs[i] = cloneDefinition(defs[i])
-	}
-	return defs
-}
-
-func cloneDefinition(d Definition) Definition {
-	d.Parameters = jsonsnapshot.Object(d.Parameters)
-	d.OutputSchema = jsonsnapshot.Object(d.OutputSchema)
-	return d
-}
-
-// ResolveDefinitions renders independently owned wire definitions in registration
-// order. Each callback receives its own agent snapshot. Registration never invokes
-// callbacks, and resolution does not change registry schemas or descriptions.
-func (r *Registry) ResolveDefinitions(ctx DescriptionContext) ([]model.ToolDefinition, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	defs := r.Definitions()
-	resolved := make([]model.ToolDefinition, 0, len(defs))
-	for _, d := range defs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if d.DescriptionCallback != nil {
-			c := ctx
-			c.Agent = ctx.Agent.Clone()
-			text, err := d.DescriptionCallback(c)
-			if errors.Is(err, ErrToolHidden) {
-				continue
-			}
-			if err != nil {
-				return nil, fmt.Errorf("tool %q description callback: %w", d.Name, err)
-			}
-			d.Description = text
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		definition, err := model.NewToolDefinition(model.ToolDefinitionInput{Name: d.Name, Description: d.Description, Parameters: d.Parameters, OutputSchema: d.OutputSchema})
-		if err != nil {
-			return nil, err
-		}
-		resolved = append(resolved, definition)
-	}
-	if len(resolved) == 0 {
-		return nil, nil
-	}
-	return resolved, nil
-}
-
 // Clients returns the invoking agent's immutable provider client registry.
 func (c DescriptionContext) Clients() *model.ClientSet { return c.Agent.Clients() }
 
 // Clients returns the invoking agent's immutable provider client registry.
 func (c Context) Clients() *model.ClientSet { return c.Agent.Clients() }
+
+// Result separates validated object data from optional model-facing content.
+// Nil Content uses the JSON data envelope; an explicitly empty slice suppresses it.
+// Callers transfer ownership of returned bytes and content to the executor.
+type Result struct {
+	Data    json.RawMessage     `json:"data"`
+	Content []model.ContentPart `json:"content"`
+}
+
+// Clone returns an independently owned result, preserving absent versus empty content.
+func (r Result) Clone() Result {
+	r.Data = slices.Clone(r.Data)
+	r.Content = slices.Clone(r.Content)
+	return r
+}
+
+// TextResult is the conventional object returned by text-oriented tools.
+type TextResult struct {
+	Text string `json:"text"`
+}
+
+// Text encodes a text result as a JSON object.
+func Text(value string) json.RawMessage { b, _ := json.Marshal(TextResult{value}); return b }
+
+// TextSchema returns an independently owned schema for TextResult.
+func TextSchema() map[string]any {
+	return map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}, "additionalProperties": false}
+}

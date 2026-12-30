@@ -16,12 +16,15 @@ type ToolDefinitionInput struct {
 	Description  string
 	Parameters   map[string]any
 	OutputSchema map[string]any
+	Deferred     bool
 }
 
 // ToolDefinition contains immutable tool guidance and schemas.
 type ToolDefinition struct {
 	name, description        string
 	parameters, outputSchema JSON
+	deferred                 bool
+	exposureVersion          uint64
 }
 
 // NewToolDefinition freezes both schemas, rejecting values JSON cannot represent.
@@ -34,24 +37,40 @@ func NewToolDefinition(in ToolDefinitionInput) (ToolDefinition, error) {
 	if e != nil {
 		return ToolDefinition{}, e
 	}
-	return ToolDefinition{in.Name, in.Description, NewJSON(p), NewJSON(o)}, nil
+	return ToolDefinition{name: in.Name, description: in.Description, parameters: NewJSON(p), outputSchema: NewJSON(o), deferred: in.Deferred}, nil
 }
 
-// Name returns immutable name.
+// Deferred reports whether the definition requires provider-hosted retrieval.
+func (d ToolDefinition) Deferred() bool { return d.deferred }
+
+// WithDeferred changes exposure without rebuilding the immutable schemas.
+func (d ToolDefinition) WithDeferred(value bool) ToolDefinition { d.deferred = value; return d }
+
+// WithExposureVersion identifies the current authorization epoch of this definition.
+// The version is used for replay validation and is not a provider schema field.
+func (d ToolDefinition) WithExposureVersion(version uint64) ToolDefinition {
+	d.exposureVersion = version
+	return d
+}
+
+// ExposureVersion identifies the authorization epoch of a retrieved declaration.
+func (d ToolDefinition) ExposureVersion() uint64 { return d.exposureVersion }
+
+// Name is the identifier the model uses to invoke this tool.
 func (d ToolDefinition) Name() string { return d.name }
 
-// Description returns immutable description.
+// Description is the model-facing guidance for this request.
 func (d ToolDefinition) Description() string { return d.description }
 
-// Parameters returns immutable parameters.
+// Parameters describes the JSON object accepted as arguments.
 func (d ToolDefinition) Parameters() JSON { return d.parameters }
 
-// OutputSchema returns immutable output schema.
+// OutputSchema describes the JSON object expected from a successful invocation.
 func (d ToolDefinition) OutputSchema() JSON { return d.outputSchema }
 
 // Input decodes independently owned editable schemas.
 func (d ToolDefinition) Input() ToolDefinitionInput {
-	in := ToolDefinitionInput{Name: d.name, Description: d.description}
+	in := ToolDefinitionInput{Name: d.name, Description: d.description, Deferred: d.deferred}
 	parameterDecoder := json.NewDecoder(strings.NewReader(d.parameters.String()))
 	parameterDecoder.UseNumber()
 	_ = parameterDecoder.Decode(&in.Parameters)
@@ -64,11 +83,48 @@ func (d ToolDefinition) Input() ToolDefinitionInput {
 // MarshalJSON encodes this value without exposing its storage.
 func (d ToolDefinition) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Name         string `json:"name"`
-		Description  string `json:"description"`
-		Parameters   JSON   `json:"parameters"`
-		OutputSchema JSON   `json:"output_schema"`
-	}{d.name, d.description, d.parameters, d.outputSchema})
+		Name            string `json:"name"`
+		Description     string `json:"description"`
+		Parameters      JSON   `json:"parameters"`
+		OutputSchema    JSON   `json:"output_schema"`
+		Deferred        bool   `json:"deferred,omitempty"`
+		ExposureVersion uint64 `json:"exposure_version,omitempty"`
+	}{d.name, d.description, d.parameters, d.outputSchema, d.deferred, d.exposureVersion})
+}
+
+// UnmarshalJSON replaces this definition with frozen, number-preserving schemas.
+func (d *ToolDefinition) UnmarshalJSON(raw []byte) error {
+	var fields struct {
+		Name            string          `json:"name"`
+		Description     string          `json:"description"`
+		Parameters      json.RawMessage `json:"parameters"`
+		OutputSchema    json.RawMessage `json:"output_schema"`
+		Deferred        bool            `json:"deferred"`
+		ExposureVersion uint64          `json:"exposure_version"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	input := ToolDefinitionInput{Name: fields.Name, Description: fields.Description, Deferred: fields.Deferred}
+	for _, schema := range []struct {
+		raw    json.RawMessage
+		target *map[string]any
+	}{{fields.Parameters, &input.Parameters}, {fields.OutputSchema, &input.OutputSchema}} {
+		if len(schema.raw) == 0 {
+			continue
+		}
+		decoder := json.NewDecoder(strings.NewReader(string(schema.raw)))
+		decoder.UseNumber()
+		if err := decoder.Decode(schema.target); err != nil {
+			return err
+		}
+	}
+	frozen, err := NewToolDefinition(input)
+	if err != nil {
+		return err
+	}
+	*d = frozen.WithExposureVersion(fields.ExposureVersion)
+	return nil
 }
 
 // ToolCallInput constructs a call from editable argument bytes.
@@ -90,17 +146,23 @@ func NewToolCall(in ToolCallInput) ToolCall {
 	return ToolCall{in.ID, in.ProviderID, in.Name, NewJSON(in.Arguments)}
 }
 
-// ID returns immutable i d.
+// ID is the ZenLoop identifier used to match a call with its result.
 func (c ToolCall) ID() string { return c.id }
 
-// ProviderID returns immutable provider i d.
+// ProviderID is the optional native call identifier used during provider replay.
 func (c ToolCall) ProviderID() string { return c.providerID }
 
-// Name returns immutable name.
+// Name is the tool identifier supplied by the model.
 func (c ToolCall) Name() string { return c.name }
 
-// Arguments returns immutable arguments.
+// Arguments preserves the submitted JSON bytes. Tool execution validates them separately.
 func (c ToolCall) Arguments() JSON { return c.arguments }
+
+// WithIdentity returns a call with public and provider correlation changed.
+func (c ToolCall) WithIdentity(id, providerID string) ToolCall {
+	c.id, c.providerID = id, providerID
+	return c
+}
 
 // Input returns an independently editable construction value.
 func (c ToolCall) Input() ToolCallInput {
@@ -116,6 +178,20 @@ func (c ToolCall) MarshalJSON() ([]byte, error) {
 	}{c.id, c.name, c.arguments})
 }
 
+// UnmarshalJSON replaces this call with a newly frozen construction value.
+func (c *ToolCall) UnmarshalJSON(raw []byte) error {
+	var in struct {
+		ID        string          `json:"id"`
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return err
+	}
+	*c = NewToolCall(ToolCallInput{ID: in.ID, Name: in.Name, Arguments: in.Arguments})
+	return nil
+}
+
 // ToolError describes a tool failure. Returned values contain no shared state.
 type ToolError struct {
 	Message string `json:"message"`
@@ -123,13 +199,14 @@ type ToolError struct {
 
 // ToolResultInput constructs a result from independently editable fields.
 type ToolResultInput struct {
-	CallID     string
-	ProviderID string
-	Name       string
-	Data       json.RawMessage
-	Content    []ContentPart
-	Error      *ToolError
-	Work       *work.Info
+	CallID      string
+	ProviderID  string
+	Name        string
+	Data        json.RawMessage
+	Content     []ContentPart
+	Error       *ToolError
+	Work        *work.Info
+	SchemaTools []ToolDefinition
 }
 
 // ToolResult contains immutable validated data and execution metadata.
@@ -144,11 +221,16 @@ type ToolResult struct {
 	failed                   bool
 	work                     work.Info
 	hasWork                  bool
+	schemaTools              *List[ToolDefinition]
 }
 
 // NewToolResult freezes result bytes and execution metadata.
 func NewToolResult(in ToolResultInput) ToolResult {
 	r := ToolResult{callID: in.CallID, providerID: in.ProviderID, name: in.Name, data: NewJSON(in.Data), dataLen: len(in.Data)}
+	if len(in.SchemaTools) > 0 {
+		definitions := NewList(in.SchemaTools)
+		r.schemaTools = &definitions
+	}
 	if in.Content != nil {
 		r.content = &frozenContent{parts: slices.Clone(in.Content)}
 		r.hasContent = true
@@ -169,14 +251,22 @@ func NewToolResult(in ToolResultInput) ToolResult {
 	return r
 }
 
-// CallID returns immutable call i d.
+// CallID matches the result to its ZenLoop tool call.
 func (r ToolResult) CallID() string { return r.callID }
 
-// ProviderID returns immutable provider i d.
+// ProviderID carries the original native call identifier when one was supplied.
 func (r ToolResult) ProviderID() string { return r.providerID }
 
-// Name returns immutable name.
+// Name identifies the tool that produced this result.
 func (r ToolResult) Name() string { return r.name }
+
+// SchemaTools holds callable definitions returned by client-side retrieval.
+func (r ToolResult) SchemaTools() List[ToolDefinition] {
+	if r.schemaTools == nil {
+		return List[ToolDefinition]{}
+	}
+	return *r.schemaTools
+}
 
 // DataLen returns the original input JSON byte length without decoding its storage.
 func (r ToolResult) DataLen() int { return r.dataLen }
@@ -195,7 +285,7 @@ func (r ToolResult) Data() JSON {
 
 // Equal compares result values, including transport correlation and execution metadata.
 func (r ToolResult) Equal(other ToolResult) bool {
-	if r.callID != other.callID || r.providerID != other.providerID || r.name != other.name || r.failure != other.failure || r.failed != other.failed || r.work != other.work || r.hasWork != other.hasWork || !slices.Equal(r.Content(), other.Content()) || r.hasContent != other.hasContent {
+	if r.callID != other.callID || r.providerID != other.providerID || r.name != other.name || r.failure != other.failure || r.failed != other.failed || r.work != other.work || r.hasWork != other.hasWork || !slices.Equal(r.Content(), other.Content()) || r.hasContent != other.hasContent || !slices.Equal(r.SchemaTools().values, other.SchemaTools().values) {
 		return false
 	}
 	if !r.envelope.Empty() && !other.envelope.Empty() {
@@ -212,21 +302,27 @@ func (r ToolResult) Content() []ContentPart {
 	return slices.Clone(r.contentParts())
 }
 
-// Error returns immutable error.
+// Error returns the tool failure. Use HasError to distinguish an absent failure.
 func (r ToolResult) Error() ToolError { return r.failure }
 
-// HasError returns immutable has error.
+// HasError reports whether the tool failed, even if it supplied data.
 func (r ToolResult) HasError() bool { return r.failed }
 
-// Work returns immutable work.
+// Work returns the background operation's identity and state when HasWork is true.
 func (r ToolResult) Work() work.Info { return r.work }
 
-// HasWork returns immutable has work.
+// HasWork distinguishes an attached work record from an absent one.
 func (r ToolResult) HasWork() bool { return r.hasWork }
+
+// WithCorrelation returns a result with request-only correlation changed.
+func (r ToolResult) WithCorrelation(providerID, name string) ToolResult {
+	r.providerID, r.name = providerID, name
+	return r
+}
 
 // Input returns an independently editable construction value.
 func (r ToolResult) Input() ToolResultInput {
-	in := ToolResultInput{CallID: r.callID, ProviderID: r.providerID, Name: r.name, Data: r.Data().input(), Content: r.Content()}
+	in := ToolResultInput{CallID: r.callID, ProviderID: r.providerID, Name: r.name, Data: r.Data().input(), Content: r.Content(), SchemaTools: slices.Clone(r.SchemaTools().values)}
 	if r.failed {
 		v := r.failure
 		in.Error = &v
@@ -242,13 +338,32 @@ func (r ToolResult) Input() ToolResultInput {
 func (r ToolResult) MarshalJSON() ([]byte, error) {
 	failure, background := r.metadata()
 	return json.Marshal(struct {
-		CallID  string         `json:"call_id"`
-		Name    string         `json:"name"`
-		Data    JSON           `json:"data"`
-		Content *[]ContentPart `json:"content,omitempty"`
-		Error   *ToolError     `json:"error"`
-		Work    *work.Info     `json:"work,omitempty"`
-	}{r.callID, r.name, r.Data(), r.contentPointer(), failure, background})
+		CallID      string           `json:"call_id"`
+		Name        string           `json:"name"`
+		Data        JSON             `json:"data"`
+		Content     *[]ContentPart   `json:"content,omitempty"`
+		Error       *ToolError       `json:"error"`
+		Work        *work.Info       `json:"work,omitempty"`
+		SchemaTools []ToolDefinition `json:"schema_tools,omitempty"`
+	}{r.callID, r.name, r.Data(), r.contentPointer(), failure, background, r.SchemaTools().values})
+}
+
+// UnmarshalJSON replaces this result with a newly frozen construction value.
+func (r *ToolResult) UnmarshalJSON(raw []byte) error {
+	var in struct {
+		CallID      string           `json:"call_id"`
+		Name        string           `json:"name"`
+		Data        json.RawMessage  `json:"data"`
+		Content     []ContentPart    `json:"content"`
+		Error       *ToolError       `json:"error"`
+		Work        *work.Info       `json:"work"`
+		SchemaTools []ToolDefinition `json:"schema_tools"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return err
+	}
+	*r = NewToolResult(ToolResultInput{CallID: in.CallID, Name: in.Name, Data: in.Data, Content: in.Content, Error: in.Error, Work: in.Work, SchemaTools: in.SchemaTools})
+	return nil
 }
 
 // Envelope returns provider-visible data and status. Prepared results decode on demand.
@@ -295,49 +410,6 @@ func (r ToolResult) encodeEnvelope() string {
 	return strings.TrimSuffix(body.String(), "\n")
 }
 
-// WithIdentity returns a call with public and provider correlation changed.
-func (c ToolCall) WithIdentity(id, providerID string) ToolCall {
-	c.id, c.providerID = id, providerID
-	return c
-}
-
-// WithCorrelation returns a result with request-only correlation changed.
-func (r ToolResult) WithCorrelation(providerID, name string) ToolResult {
-	r.providerID, r.name = providerID, name
-	return r
-}
-
-// UnmarshalJSON replaces this call with a newly frozen construction value.
-func (c *ToolCall) UnmarshalJSON(raw []byte) error {
-	var in struct {
-		ID        string          `json:"id"`
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return err
-	}
-	*c = NewToolCall(ToolCallInput{ID: in.ID, Name: in.Name, Arguments: in.Arguments})
-	return nil
-}
-
-// UnmarshalJSON replaces this result with a newly frozen construction value.
-func (r *ToolResult) UnmarshalJSON(raw []byte) error {
-	var in struct {
-		CallID  string          `json:"call_id"`
-		Name    string          `json:"name"`
-		Data    json.RawMessage `json:"data"`
-		Content []ContentPart   `json:"content"`
-		Error   *ToolError      `json:"error"`
-		Work    *work.Info      `json:"work"`
-	}
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return err
-	}
-	*r = NewToolResult(ToolResultInput{CallID: in.CallID, Name: in.Name, Data: in.Data, Content: in.Content, Error: in.Error, Work: in.Work})
-	return nil
-}
-
 func (r ToolResult) metadata() (*ToolError, *work.Info) {
 	var failure *ToolError
 	var background *work.Info
@@ -350,39 +422,6 @@ func (r ToolResult) metadata() (*ToolError, *work.Info) {
 		background = &v
 	}
 	return failure, background
-}
-
-// UnmarshalJSON replaces this definition with frozen, number-preserving schemas.
-func (d *ToolDefinition) UnmarshalJSON(raw []byte) error {
-	var fields struct {
-		Name         string          `json:"name"`
-		Description  string          `json:"description"`
-		Parameters   json.RawMessage `json:"parameters"`
-		OutputSchema json.RawMessage `json:"output_schema"`
-	}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	input := ToolDefinitionInput{Name: fields.Name, Description: fields.Description}
-	for _, schema := range []struct {
-		raw    json.RawMessage
-		target *map[string]any
-	}{{fields.Parameters, &input.Parameters}, {fields.OutputSchema, &input.OutputSchema}} {
-		if len(schema.raw) == 0 {
-			continue
-		}
-		decoder := json.NewDecoder(strings.NewReader(string(schema.raw)))
-		decoder.UseNumber()
-		if err := decoder.Decode(schema.target); err != nil {
-			return err
-		}
-	}
-	frozen, err := NewToolDefinition(input)
-	if err != nil {
-		return err
-	}
-	*d = frozen
-	return nil
 }
 
 func (r ToolResult) contentPointer() *[]ContentPart {

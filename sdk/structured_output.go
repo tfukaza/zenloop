@@ -1,7 +1,6 @@
 package sdk
 
 import (
-"github.com/tfukaza/zenloop/sdk/tracing"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,9 +9,8 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
-
-const submitResultName = "submit_result"
 
 func resultSubmissionTool(schema map[string]any) (tool.Tool, error) {
 	schemaJSON, err := json.Marshal(schema)
@@ -26,7 +24,7 @@ func resultSubmissionTool(schema map[string]any) (tool.Tool, error) {
 
 func hasSubmission(calls model.List[model.ToolCall]) bool {
 	for _, call := range calls.All() {
-		if call.Name() == submitResultName {
+		if call.Name() == resultSubmissionToolDefinitionName {
 			return true
 		}
 	}
@@ -57,7 +55,7 @@ func (a *Session) submitResult(ctx context.Context, calls model.List[model.ToolC
 	}
 	var output bytes.Buffer
 	if err := json.Compact(&output, []byte(calls.At(0).Arguments().String())); err != nil {
-		return nil, fmt.Errorf("submit_result: %w", err)
+		return nil, fmt.Errorf("%s: %w", resultSubmissionToolDefinitionName, err)
 	}
 	candidate := *result
 	candidate.Output = output.Bytes()
@@ -67,7 +65,7 @@ func (a *Session) submitResult(ctx context.Context, calls model.List[model.ToolC
 }
 
 func rejectSubmissionBatch(calls model.List[model.ToolCall], emit func(diagnosticEvent)) []model.ToolResult {
-	err := fmt.Errorf("submit_result must be the only tool call in a response; retry the operations separately")
+	err := fmt.Errorf("%s must be the only tool call in a response; retry the operations separately", resultSubmissionToolDefinitionName)
 	results := make([]model.ToolResult, calls.Len())
 	for i, call := range calls.All() {
 		started := time.Now()
@@ -96,6 +94,7 @@ func (t resultSubmissionToolDefinition) ConfigureDefinition(d *tool.Definition) 
 	d.Parameters = t.schema
 	d.Description = t.guidance
 }
+
 func (t resultSubmissionToolDefinition) Describe(tool.DescriptionContext) (string, error) {
 	return t.description, nil
 }

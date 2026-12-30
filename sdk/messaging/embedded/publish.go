@@ -2,7 +2,6 @@ package embedded
 
 import (
 	"context"
-
 	"fmt"
 	"strings"
 
@@ -10,27 +9,48 @@ import (
 	"github.com/tfukaza/zenloop/sdk/wordid"
 )
 
-func (a *agent) Publish(ctx context.Context, to messaging.QueueID, out messaging.Outgoing) (receipt messaging.Receipt, err error) {
+func (a *agent) Send(ctx context.Context, agentID string, out messaging.Outgoing) (messaging.Receipt, error) {
+	if agentID == "" || len(agentID) > messaging.MaxAgentIDBytes {
+		return messaging.Receipt{}, messaging.ErrInvalidArgument
+	}
+	return a.publish(ctx, agentID, "", out)
+}
+
+func (a *agent) Publish(ctx context.Context, channelID messaging.QueueID, out messaging.Outgoing) (messaging.Receipt, error) {
+	return a.publish(ctx, "", channelID, out)
+}
+
+func (a *agent) publish(ctx context.Context, recipientID string, channelID messaging.QueueID, out messaging.Outgoing) (receipt messaging.Receipt, err error) {
 	b := a.broker
 	ctx, finish, err := b.begin(ctx)
 	if err != nil {
 		return messaging.Receipt{}, err
 	}
 	defer finish()
-	op := messaging.OperationContext{Context: ctx, Operation: messaging.PublishOperation, AgentID: a.id, Queue: to}
+	op := messaging.OperationContext{Context: ctx, Operation: messaging.PublishOperation, AgentID: a.id, RecipientID: recipientID, Queue: channelID}
 	b.mu.Lock()
 	err = a.valid(ctx)
-	recipient, c := b.queues[to], b.channels[to]
-	if err == nil && recipient == nil && c == nil {
-		err = messaging.ErrUnknownQueue
-	}
-	if c != nil {
-		op = a.channelOperation(ctx, messaging.PublishOperation, c)
-		if err == nil && c.closing {
-			err = messaging.ErrQueueClosing
+	var recipient *agent
+	var c *channel
+	if err == nil {
+		if recipientID != "" {
+			recipient = b.agents[recipientID]
+			if recipient == nil {
+				err = messaging.ErrUnregistered
+			} else {
+				op.Queue = recipient.queue
+			}
+		} else {
+			c = b.channels[channelID]
+			if c == nil {
+				err = messaging.ErrUnknownChannel
+			} else {
+				op = a.channelOperation(ctx, messaging.PublishOperation, c)
+				if c.closing {
+					err = messaging.ErrChannelClosing
+				}
+			}
 		}
-	} else if recipient != nil {
-		op.RecipientID = recipient.id
 	}
 	b.mu.Unlock()
 	if err == nil {
@@ -82,14 +102,17 @@ func (a *agent) Publish(ctx context.Context, to messaging.QueueID, out messaging
 	}
 	b.mu.Lock()
 	err = a.valid(ctx)
-	if err == nil && ((c != nil && b.channels[to] != c) || (c == nil && b.queues[to] != recipient)) {
-		err = messaging.ErrUnknownQueue
+	if err == nil && recipient != nil && b.agents[recipientID] != recipient {
+		err = messaging.ErrUnregistered
+	}
+	if err == nil && c != nil && b.channels[channelID] != c {
+		err = messaging.ErrUnknownChannel
 	}
 	if err == nil && c != nil && c.closing {
-		err = messaging.ErrQueueClosing
+		err = messaging.ErrChannelClosing
 	}
 	if err == nil {
-		receipt, err = a.commitPublish(ctx, to, out, recipient, c)
+		receipt, err = a.commitPublish(ctx, op.Queue, out, recipient, c)
 	}
 	b.mu.Unlock()
 	if err != nil {
@@ -101,6 +124,16 @@ func (a *agent) Publish(ctx context.Context, to messaging.QueueID, out messaging
 	e.Bytes = len(out.Body) * receipt.Recipients
 	b.emit(ctx, e)
 	return receipt, nil
+}
+
+func (a *agent) validateOutgoing(out messaging.Outgoing) error {
+	if out.Urgency > messaging.Normal {
+		return fmt.Errorf("%w: urgency", messaging.ErrInvalidArgument)
+	}
+	if len(out.Body) > a.broker.cfg.Limits.MaxMessageBytes {
+		return messaging.ErrTooLarge
+	}
+	return nil
 }
 
 // commitPublish holds the broker lock through quota validation and fanout. Bodies
@@ -146,14 +179,6 @@ func (a *agent) commitPublish(ctx context.Context, to messaging.QueueID, out mes
 	b.count += recipients
 	b.bytes += n * recipients
 	return messaging.Receipt{MessageID: m.ID, Queue: to, Recipients: recipients}, nil
-}
-
-func (a *agent) enqueue(m messaging.Message) {
-	lane := int(m.Urgency - messaging.Urgent)
-	a.lanes[lane].items = append(a.lanes[lane].items, m)
-	a.count++
-	a.bytes += len(m.Body)
-	a.wake()
 }
 
 // publishContext isolates each callback's mutable channel metadata.

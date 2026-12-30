@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
@@ -32,8 +33,8 @@ type AgentUpdate struct {
 	ReplaceSkillSelections bool
 	Docs                   *fs.FS
 	Execution              map[string]ToolExecutionUpdate
-	Capabilities           CapabilityUpdate
-	Policy                 *CapabilityPolicy
+	Capabilities           capability.Update
+	Policy                 *capability.Policy
 	Name                   *string
 	Description            *string
 	// OutputSchema preserves the schema when omitted and clears it when pointing
@@ -42,7 +43,7 @@ type AgentUpdate struct {
 	Parameters    AgentParametersUpdate
 	Callbacks     AgentCallbacksUpdate
 	Tools         *[]tool.Tool
-	DeferredTools *[]tool.Tool
+	DeferredTools *[]DeferredTool
 	Skills        *[]skill.Definition
 	Subagents     *[]*Agent
 }
@@ -50,15 +51,16 @@ type AgentUpdate struct {
 // AgentParametersUpdate supplies optional execution settings. Zero values use
 // the same defaults as initial configuration; a supplied nil model is invalid.
 type AgentParametersUpdate struct {
-	Images             *bool
-	DeleteOnTaskEnd    *bool
-	SubagentLifetime   *work.Lifetime
-	Model              *model.Model
-	SystemPrompt       *string
-	MaxModelCalls      *int
-	MaxConcurrentTools *int
-	ModelTimeout       *time.Duration
-	ToolTimeout        *time.Duration
+	Images               *bool
+	DeleteOnTaskEnd      *bool
+	SubagentLifetime     *work.Lifetime
+	Model                *model.Model
+	SystemPrompt         *string
+	SystemPromptSections *[]string
+	MaxModelCalls        *int
+	MaxConcurrentTools   *int
+	ModelTimeout         *time.Duration
+	ToolTimeout          *time.Duration
 }
 
 // AgentCallbacksUpdate patches individual callbacks. Omitted pointers preserve fields.
@@ -83,173 +85,173 @@ type AgentCallbacksUpdate struct {
 
 	ReviewTaskResult *ReviewTaskResultCallback
 	SystemPrompt     *SystemPromptCallback
-	SystemMetadata   *SystemMetadataCallback
 }
 
-// ConfigureCallback resolves overrides for one turn without changing the baseline.
-// It runs once before other turn callbacks, outside state locks. Replacing itself
-// or task/delivery callbacks requires Session.Update, not an ephemeral turn patch.
-type ConfigureCallback func(ConfigurationContext) (AgentUpdate, error)
-
-// ConfigurationContext supplies an owned baseline definition and turn identity.
-// Model/tool implementations and captured application state remain shared.
-type ConfigurationContext struct {
-	context.Context
-	Agent      *agentctx.Agent
-	Definition Agent
-	TaskID     string
-	ModelCall  int
+// ToolExecutionUpdate patches one registered tool's scheduling policy.
+// Omitted fields preserve the current policy, including for disabled tools.
+type ToolExecutionUpdate struct {
+	Mode     *tool.ExecutionMode
+	Lifetime *work.Lifetime
+	Timeout  *time.Duration
 }
 
-func assign[T any](dst *T, value *T) {
-	if value != nil {
-		*dst = *value
-	}
+// Update queues a baseline patch for the next safe turn boundary. The returned
+// handle reports application; callers may separately wait for its consuming task.
+func (a *Session) Update(ctx context.Context, patch AgentUpdate) (*OperationHandle, error) {
+	return a.Submit(ctx, Operation{Update: &patch})
 }
 
-func (u AgentUpdate) apply(d *Agent) {
-	assign(&d.SourcePath, u.SourcePath)
-	assign(&d.SourceTarget, u.SourceTarget)
+func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.AgentParameters) (AgentUpdate, error) {
+	u.SourcePath = copyPointer(u.SourcePath)
+	u.SourceTarget = copyPointer(u.SourceTarget)
 	if u.HostInputs != nil {
-		d.HostInputs = slices.Clone(*u.HostInputs)
+		paths := slices.Clone(*u.HostInputs)
+		u.HostInputs = &paths
 	}
-	if u.CheckpointBinding != nil {
-		d.CheckpointBinding = slices.Clone(u.CheckpointBinding)
-	}
-	assign(&d.Docs, u.Docs)
-	mergeCapabilities(&d.Capabilities, u.Capabilities)
-	if u.Policy != nil {
-		d.Policy = u.Policy.clone()
-	}
-	assign(&d.Name, u.Name)
-	assign(&d.Description, u.Description)
-	assign(&d.OutputSchema, u.OutputSchema)
-	p := &d.Parameters
-	v := u.Parameters
-	assign(&p.Images, v.Images)
-	assign(&p.DeleteOnTaskEnd, v.DeleteOnTaskEnd)
-	assign(&p.SubagentLifetime, v.SubagentLifetime)
-	assign(&p.Model, v.Model)
-	assign(&p.SystemPrompt, v.SystemPrompt)
-	assign(&p.MaxModelCalls, v.MaxModelCalls)
-	assign(&p.MaxConcurrentTools, v.MaxConcurrentTools)
-	assign(&p.ModelTimeout, v.ModelTimeout)
-	assign(&p.ToolTimeout, v.ToolTimeout)
-	c := &d.Callbacks
-	b := u.Callbacks
-	assign(&c.ReloadConfig, b.ReloadConfig)
-	assign(&c.Configure, b.Configure)
-	assign(&c.PrepareContext, b.PrepareContext)
-	assign(&c.ManageContext, b.ManageContext)
-	assign(&c.BeforeModel, b.BeforeModel)
-	assign(&c.AfterModel, b.AfterModel)
-	assign(&c.BeforeTask, b.BeforeTask)
-	assign(&c.AfterTask, b.AfterTask)
-	assign(&c.BeforeTool, b.BeforeTool)
-	assign(&c.AfterTool, b.AfterTool)
-	assign(&c.BeforeDelivery, b.BeforeDelivery)
-	assign(&c.AfterDelivery, b.AfterDelivery)
-	assign(&c.ShouldDeliver, b.ShouldDeliver)
-	assign(&c.ShouldWake, b.ShouldWake)
-	assign(&c.FormatDelivery, b.FormatDelivery)
 
-	assign(&c.ReviewTaskResult, b.ReviewTaskResult)
-	assign(&c.SystemPrompt, b.SystemPrompt)
-	assign(&c.SystemMetadata, b.SystemMetadata)
+	u.CheckpointBinding = slices.Clone(u.CheckpointBinding)
+	u.Docs = copyPointer(u.Docs)
+	u.Execution = snapshotExecutionUpdates(u.Execution)
+	u.Capabilities = u.Capabilities.Clone()
+	if u.Policy != nil {
+		v := u.Policy.Clone()
+		u.Policy = &v
+	}
+	u.Name = copyPointer(u.Name)
+	u.Description = copyPointer(u.Description)
+	if u.OutputSchema != nil {
+		var schema map[string]any
+		if err := jsonsnapshot.Freeze(*u.OutputSchema, &schema); err != nil {
+			return u, fmt.Errorf("output schema: %w", err)
+		}
+		u.OutputSchema = &schema
+	}
+	p := &u.Parameters
+	p.Images = copyPointer(p.Images)
+	p.DeleteOnTaskEnd = copyPointer(p.DeleteOnTaskEnd)
+	p.SubagentLifetime = copyPointer(p.SubagentLifetime)
+	p.Model = copyPointer(p.Model)
+	p.SystemPrompt = copyPointer(p.SystemPrompt)
+	if p.SystemPromptSections != nil {
+		p.SystemPromptSections = new(slices.Clone(*p.SystemPromptSections))
+	}
+	p.MaxModelCalls = copyPointer(p.MaxModelCalls)
+	p.MaxConcurrentTools = copyPointer(p.MaxConcurrentTools)
+	p.ModelTimeout = copyPointer(p.ModelTimeout)
+	p.ToolTimeout = copyPointer(p.ToolTimeout)
+	c := &u.Callbacks
+	c.ReloadConfig = copyPointer(c.ReloadConfig)
+	c.Configure = copyPointer(c.Configure)
+	c.PrepareContext = copyPointer(c.PrepareContext)
+	c.ManageContext = copyPointer(c.ManageContext)
+	c.BeforeModel = copyHookList(c.BeforeModel)
+	c.AfterModel = copyHookList(c.AfterModel)
+	c.BeforeTask = copyHookList(c.BeforeTask)
+	c.AfterTask = copyHookList(c.AfterTask)
+	c.BeforeTool = copyHookList(c.BeforeTool)
+	c.AfterTool = copyHookList(c.AfterTool)
+	c.BeforeDelivery = copyHookList(c.BeforeDelivery)
+	c.AfterDelivery = copyHookList(c.AfterDelivery)
+	c.ShouldDeliver = copyPointer(c.ShouldDeliver)
+	c.ShouldWake = copyPointer(c.ShouldWake)
+	c.FormatDelivery = copyPointer(c.FormatDelivery)
+
+	c.ReviewTaskResult = copyPointer(c.ReviewTaskResult)
+	c.SystemPrompt = copyPointer(c.SystemPrompt)
+	if u.Skills != nil {
+		catalog, err := skill.NewCatalog(*u.Skills)
+		if err != nil {
+			return u, err
+		}
+		v := catalog.Skills()
+		u.Skills = &v
+	}
 	if u.DeferredTools != nil {
-		d.DeferredTools = slices.Clone(*u.DeferredTools)
+		v := slices.Clone(*u.DeferredTools)
+		r, err := tool.NewRegistry(deferredImplementations(v))
+		if err != nil {
+			return u, err
+		}
+		for i := range v {
+			v[i].Tool, _ = r.Lookup(v[i].Tool.Definition().Name)
+		}
+		u.DeferredTools = &v
 	}
 	if u.Tools != nil {
-		d.Tools = slices.Clone(*u.Tools)
-	}
-	if u.Skills != nil {
-		d.Skills = slices.Clone(*u.Skills)
+		r, err := tool.NewRegistry(*u.Tools)
+		if err != nil {
+			return u, err
+		}
+		var v []tool.Tool
+		for _, name := range r.Names() {
+			t, _ := r.Lookup(name)
+			v = append(v, t)
+		}
+		u.Tools = &v
 	}
 	if u.Subagents != nil {
-		d.Subagents = slices.Clone(*u.Subagents)
+		// Preparing a temporary root snapshots shared/cyclic child definitions.
+		root := &Agent{Parameters: parameters, Subagents: *u.Subagents}
+		prepared, err := prepareDefinitions(ctx, root, capability.Policy{})
+		if err != nil {
+			return u, err
+		}
+		v := prepared.catalogDefinition().Subagents
+		u.Subagents = &v
 	}
+	return u, nil
 }
 
-func (d *preparedDefinition) definition() *Agent { return d.snapshotDefinition(false, false) }
-func (d *preparedDefinition) catalogDefinition() *Agent {
-	return d.snapshotDefinition(true, false)
-}
-func (d *preparedDefinition) snapshotDefinition(catalog, effectiveSelections bool) *Agent {
-	seen := make(map[*preparedDefinition]*Agent)
-	var visit func(*preparedDefinition) *Agent
-	visit = func(p *preparedDefinition) *Agent {
-		if v := seen[p]; v != nil {
-			return v
-		}
-		v := p.rootDefinition()
-		if effectiveSelections {
-			v.Capabilities = p.selected.clone()
-		}
-		children := p.subagents
-		if catalog {
-			v.Tools = slices.Clone(p.catalogTools)
-			v.DeferredTools = slices.Clone(p.catalogDeferredTools)
-			v.Skills = cloneSkills(p.catalogSkills)
-			children = p.catalogSubagents
-		}
-		seen[p] = v
-		for _, child := range children {
-			v.Subagents = append(v.Subagents, visit(child))
-		}
-		return v
+func snapshotExecutionUpdates(input map[string]ToolExecutionUpdate) map[string]ToolExecutionUpdate {
+	if input == nil {
+		return nil
 	}
-	return visit(d)
-}
-
-// rootDefinition snapshots this recipe without traversing its subagent graph.
-func (d *preparedDefinition) rootDefinition() *Agent {
-	v := &Agent{SourcePath: d.sourcePath, SourceTarget: d.sourceTarget, HostInputs: slices.Clone(d.hostInputs), Docs: d.docs, Clients: d.clients, Policy: d.policy.clone(), Capabilities: d.capabilities.clone(), CatalogKey: d.catalogKey, CheckpointBinding: slices.Clone(d.checkpointBinding), Name: d.name, Description: d.description, Parameters: d.parameters, Callbacks: d.callbacks.clone(), Skills: cloneSkills(d.skills), OutputSchema: jsonsnapshot.Object(d.outputSchema)}
-	for _, name := range d.tools.Names() {
-		if d.outputSchema != nil && name == submitResultName || name == "load_skill" && len(d.skills) > 0 || len(d.deferredNames) > 0 && (name == "search_tools" || name == "load_tools") {
-			continue
-		}
-		t, _ := d.tools.Lookup(name)
-		if d.deferredNames[name] {
-			v.DeferredTools = append(v.DeferredTools, t)
-		} else {
-			v.Tools = append(v.Tools, t)
-		}
+	out := make(map[string]ToolExecutionUpdate, len(input))
+	for name, v := range input {
+		out[name] = ToolExecutionUpdate{Mode: copyPointer(v.Mode), Lifetime: copyPointer(v.Lifetime), Timeout: copyPointer(v.Timeout)}
 	}
-	return v
+	return out
 }
 
-// Definition returns an independently owned reusable recipe, including registered
-// disabled capabilities and effective selections, preserving cycles.
-// Mutating the returned recipe does not reconfigure this agent.
-func (a *Session) Definition() *Agent {
-	return a.configuration().snapshotDefinition(true, true)
+func copyPointer[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
-// EffectiveDefinition returns only enabled capabilities for inspection.
-// Use Definition when a reusable recipe is required.
-func (a *Session) EffectiveDefinition() *Agent { return a.configuration().definition() }
-
-func (a *Session) configuration() *preparedDefinition {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.preparedDefinition
+func copyHookList[T any](p *[]T) *[]T {
+	if p == nil {
+		return nil
+	}
+	v := slices.Clone(*p)
+	return &v
 }
 
 func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpdate) (*preparedDefinition, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if patch.SourcePath != nil || patch.SourceTarget != nil || patch.HostInputs != nil || patch.Docs != nil || len(patch.Execution) > 0 || patch.Tools != nil || patch.DeferredTools != nil || patch.changesSkills() || patch.Subagents != nil || patch.OutputSchema != nil || !patch.Capabilities.empty() {
+	// Runtime patches with no named selections leave the existing maps alone.
+	if len(patch.Capabilities.Tools) == 0 {
+		patch.Capabilities.Tools = nil
+	}
+	if len(patch.Capabilities.Skills) == 0 {
+		patch.Capabilities.Skills = nil
+	}
+	if len(patch.Capabilities.Subagents) == 0 {
+		patch.Capabilities.Subagents = nil
+	}
+
+	if patch.SourcePath != nil || patch.SourceTarget != nil || patch.HostInputs != nil || patch.Docs != nil || len(patch.Execution) > 0 || patch.Tools != nil || patch.DeferredTools != nil || patch.changesSkills() || patch.Subagents != nil || patch.OutputSchema != nil || !patch.Capabilities.IsEmpty() {
 		recipe := base.catalogDefinition()
+		var replacedTools []tool.Tool
 		if patch.Tools != nil {
-			for _, t := range recipe.Tools {
-				delete(recipe.Capabilities.Tools, t.Definition().Name)
-			}
+			replacedTools = append(replacedTools, recipe.Tools...)
 		}
 		if patch.DeferredTools != nil {
-			for _, t := range recipe.DeferredTools {
-				delete(recipe.Capabilities.Tools, t.Definition().Name)
-			}
+			replacedTools = append(replacedTools, deferredImplementations(recipe.DeferredTools)...)
 		}
 		if patch.Skills != nil {
 			recipe.Capabilities.Skills = nil
@@ -268,15 +270,33 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 			}
 		}
 		patch.apply(recipe)
+		if len(replacedTools) > 0 {
+			assigned := make(map[string]bool)
+			for _, list := range [][]tool.Tool{recipe.Tools, deferredImplementations(recipe.DeferredTools)} {
+				for _, candidate := range list {
+					assigned[candidate.Definition().Name] = true
+				}
+			}
+			for _, previous := range replacedTools {
+				name := previous.Definition().Name
+				if _, explicit := patch.Capabilities.Tools[name]; !explicit && !assigned[name] {
+					delete(recipe.Capabilities.Tools, name)
+				}
+			}
+		}
 		if patch.ReplaceSkillSelections {
 			recipe.Capabilities.Skills = make(map[string]bool, len(recipe.Skills))
 			for _, def := range recipe.Skills {
 				recipe.Capabilities.Skills[def.Name] = false
 			}
-			mergeCapabilities(&recipe.Capabilities, CapabilityUpdate{Skills: patch.Capabilities.Skills})
+			recipe.Capabilities.Merge(capability.Update{Skills: patch.Capabilities.Skills})
 		}
-		if len(recipe.DeferredTools) == 0 && len(base.deferredNames) > 0 {
-			for _, name := range []string{"search_tools", "load_tools"} {
+		hasDeferred := len(recipe.DeferredTools) > 0
+		for name := range base.mcpToolNames {
+			hasDeferred = hasDeferred || base.deferredNames[name]
+		}
+		if !hasDeferred && len(base.deferredNames) > 0 {
+			for _, name := range discoveryToolNames {
 				registered := false
 				for _, candidate := range recipe.Tools {
 					registered = registered || candidate.Definition().Name == name
@@ -289,30 +309,26 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 		if err := applyExecutionUpdates(recipe, patch.Execution); err != nil {
 			return nil, err
 		}
-		check := func(name string, policy, ceiling NameRules) error {
-			if !policy.permits(name) || !ceiling.permits(name) {
+		check := func(name string, policy, ceiling capability.Rules) error {
+			if !policy.Permits(name) || !ceiling.Permits(name) {
 				return fmt.Errorf("capability %q is forbidden", name)
 			}
 			return nil
 		}
+		var changedTools []tool.Tool
 		if patch.Tools != nil {
-			for _, t := range *patch.Tools {
-				if enabled, ok := recipe.Capabilities.Tools[t.Definition().Name]; ok && !enabled {
-					continue
-				}
-				if err := check(t.Definition().Name, recipe.Policy.Tools, base.ceiling.Tools); err != nil {
-					return nil, err
-				}
-			}
+			changedTools = append(changedTools, (*patch.Tools)...)
 		}
 		if patch.DeferredTools != nil {
-			for _, t := range *patch.DeferredTools {
-				if enabled, ok := recipe.Capabilities.Tools[t.Definition().Name]; ok && !enabled {
-					continue
-				}
-				if err := check(t.Definition().Name, recipe.Policy.Tools, base.ceiling.Tools); err != nil {
-					return nil, err
-				}
+			changedTools = append(changedTools, deferredImplementations(*patch.DeferredTools)...)
+		}
+		for _, t := range changedTools {
+			name := t.Definition().Name
+			if enabled, ok := recipe.Capabilities.Tools[name]; ok && !enabled {
+				continue
+			}
+			if err := check(name, recipe.Policy.Tools, base.ceiling.Tools); err != nil {
+				return nil, err
 			}
 		}
 		if patch.Skills != nil {
@@ -339,9 +355,9 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 			}
 		}
 		if patch.Policy != nil {
-			restrict := func(values map[string]bool, rules NameRules) {
+			restrict := func(values map[string]bool, rules capability.Rules) {
 				for name := range values {
-					if !rules.permits(name) {
+					if !rules.Permits(name) {
 						values[name] = false
 					}
 				}
@@ -349,11 +365,11 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 			restrict(recipe.Capabilities.Tools, recipe.Policy.Tools)
 			restrict(recipe.Capabilities.Skills, recipe.Policy.Skills)
 			restrict(recipe.Capabilities.Subagents, recipe.Policy.Subagents)
-			mergeCapabilities(&recipe.Capabilities, patch.Capabilities)
+			recipe.Capabilities.Merge(patch.Capabilities)
 		}
-		return prepareDefinitionsWithPolicy(ctx, recipe, base.ceiling)
+		return prepareDefinitions(ctx, recipe, base.ceiling)
 	}
-	if patch.CheckpointBinding == nil && patch.Docs == nil && patch.Policy == nil && patch.Capabilities.empty() && patch.Name == nil && patch.Description == nil && patch.OutputSchema == nil && patch.Tools == nil && patch.DeferredTools == nil && patch.Skills == nil && patch.Subagents == nil && patch.Parameters == (AgentParametersUpdate{}) && patch.Callbacks == (AgentCallbacksUpdate{}) {
+	if patch.CheckpointBinding == nil && patch.Docs == nil && patch.Policy == nil && patch.Capabilities.IsEmpty() && patch.Name == nil && patch.Description == nil && patch.OutputSchema == nil && patch.Tools == nil && patch.DeferredTools == nil && patch.Skills == nil && patch.Subagents == nil && patch.Parameters == (AgentParametersUpdate{}) && patch.Callbacks == (AgentCallbacksUpdate{}) {
 		return base, ctx.Err()
 	}
 	// Capability changes need new validated bindings; other updates reuse them.
@@ -364,6 +380,12 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 		return nil, err
 	}
 	next := *base
+	if patch.Parameters.Model != nil {
+		next.toolBinding, err = validateToolSession(parameters.Model)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if len(d.CheckpointBinding) > 0 && !json.Valid(d.CheckpointBinding) {
 		return nil, fmt.Errorf("invalid checkpoint binding")
 	}
@@ -392,173 +414,17 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 	return &next, ctx.Err()
 }
 
-// Update queues a baseline patch for the next safe turn boundary. The returned
-// handle reports application; callers may separately wait for its consuming task.
-func (a *Session) Update(ctx context.Context, patch AgentUpdate) (*OperationHandle, error) {
-	return a.Submit(ctx, Operation{Update: &patch})
-}
-
-func copyPointer[T any](p *T) *T {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
-}
-
-func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.AgentParameters) (AgentUpdate, error) {
-	u.SourcePath = copyPointer(u.SourcePath)
-	u.SourceTarget = copyPointer(u.SourceTarget)
-	if u.HostInputs != nil {
-		paths := slices.Clone(*u.HostInputs)
-		u.HostInputs = &paths
-	}
-
-	u.CheckpointBinding = slices.Clone(u.CheckpointBinding)
-	u.Docs = copyPointer(u.Docs)
-	u.Execution = snapshotExecutionUpdates(u.Execution)
-	u.Capabilities = u.Capabilities.clone()
-	if u.Policy != nil {
-		v := u.Policy.clone()
-		u.Policy = &v
-	}
-	u.Name = copyPointer(u.Name)
-	u.Description = copyPointer(u.Description)
-	if u.OutputSchema != nil {
-		var schema map[string]any
-		if err := jsonsnapshot.Freeze(*u.OutputSchema, &schema); err != nil {
-			return u, fmt.Errorf("output schema: %w", err)
-		}
-		u.OutputSchema = &schema
-	}
-	p := &u.Parameters
-	p.Images = copyPointer(p.Images)
-	p.DeleteOnTaskEnd = copyPointer(p.DeleteOnTaskEnd)
-	p.SubagentLifetime = copyPointer(p.SubagentLifetime)
-	p.Model = copyPointer(p.Model)
-	p.SystemPrompt = copyPointer(p.SystemPrompt)
-	p.MaxModelCalls = copyPointer(p.MaxModelCalls)
-	p.MaxConcurrentTools = copyPointer(p.MaxConcurrentTools)
-	p.ModelTimeout = copyPointer(p.ModelTimeout)
-	p.ToolTimeout = copyPointer(p.ToolTimeout)
-	c := &u.Callbacks
-	c.ReloadConfig = copyPointer(c.ReloadConfig)
-	c.Configure = copyPointer(c.Configure)
-	c.PrepareContext = copyPointer(c.PrepareContext)
-	c.ManageContext = copyPointer(c.ManageContext)
-	c.BeforeModel = copyHookList(c.BeforeModel)
-	c.AfterModel = copyHookList(c.AfterModel)
-	c.BeforeTask = copyHookList(c.BeforeTask)
-	c.AfterTask = copyHookList(c.AfterTask)
-	c.BeforeTool = copyHookList(c.BeforeTool)
-	c.AfterTool = copyHookList(c.AfterTool)
-	c.BeforeDelivery = copyHookList(c.BeforeDelivery)
-	c.AfterDelivery = copyHookList(c.AfterDelivery)
-	c.ShouldDeliver = copyPointer(c.ShouldDeliver)
-	c.ShouldWake = copyPointer(c.ShouldWake)
-	c.FormatDelivery = copyPointer(c.FormatDelivery)
-
-	c.ReviewTaskResult = copyPointer(c.ReviewTaskResult)
-	c.SystemPrompt = copyPointer(c.SystemPrompt)
-	c.SystemMetadata = copyPointer(c.SystemMetadata)
-	if u.Skills != nil {
-		catalog, err := skill.NewCatalog(*u.Skills)
-		if err != nil {
-			return u, err
-		}
-		v := catalog.Skills()
-		u.Skills = &v
-	}
-	if u.DeferredTools != nil {
-		r, err := tool.NewRegistry(*u.DeferredTools)
-		if err != nil {
-			return u, err
-		}
-		v := snapshotToolList(r, nil)
-		u.DeferredTools = &v
-	}
-	if u.Tools != nil {
-		r, err := tool.NewRegistry(*u.Tools)
-		if err != nil {
-			return u, err
-		}
-		var v []tool.Tool
-		for _, name := range r.Names() {
-			t, _ := r.Lookup(name)
-			v = append(v, t)
-		}
-		u.Tools = &v
-	}
-	if u.Subagents != nil {
-		// Preparing a temporary root snapshots shared/cyclic child definitions.
-		root := &Agent{Parameters: parameters, Subagents: *u.Subagents}
-		prepared, err := prepareDefinitions(ctx, root)
-		if err != nil {
-			return u, err
-		}
-		v := prepared.catalogDefinition().Subagents
-		u.Subagents = &v
-	}
-	return u, nil
-}
-
-func (a *Session) configureTurn(ctx context.Context, run *Task, call int) (*preparedDefinition, error) {
-	base := a.configuration()
-	if base.callbacks.Configure == nil {
-		return base, ctx.Err()
-	}
-	patch, err := base.callbacks.Configure(ConfigurationContext{Context: ctx, Agent: a.agentContext(base), Definition: *base.definition(), TaskID: run.id, ModelCall: call})
-	if err != nil {
-		return nil, fmt.Errorf("configure callback: %w", err)
-	}
-	c := patch.Callbacks
-	if c.Configure != nil || c.BeforeTask != nil || c.AfterTask != nil || c.BeforeDelivery != nil || c.AfterDelivery != nil || c.ShouldDeliver != nil || c.ShouldWake != nil || c.FormatDelivery != nil {
-		return nil, fmt.Errorf("configure callback: task, delivery, and Configure callbacks require Session.Update")
-	}
-	next, err := a.prepareUpdateWithResources(ctx, base, patch, false, false)
-	if err != nil {
-		return nil, fmt.Errorf("configure callback: %w", err)
-	}
-	return next, nil
-}
-
-// cloneDefinitionEdges copies the graph and remaps cycles to the new root.
-func cloneDefinitionEdges(base, next *preparedDefinition) map[*preparedDefinition]*preparedDefinition {
-	seen := map[*preparedDefinition]*preparedDefinition{base: next}
-	var visit func(*preparedDefinition) *preparedDefinition
-	visit = func(p *preparedDefinition) *preparedDefinition {
-		if v := seen[p]; v != nil {
-			return v
-		}
-		v := *p
-		seen[p] = &v
-		v.subagents = nil
-		v.catalogSubagents = nil
-		for _, c := range p.catalogSubagents {
-			v.catalogSubagents = append(v.catalogSubagents, visit(c))
-		}
-		for _, c := range p.subagents {
-			v.subagents = append(v.subagents, visit(c))
-		}
-		return &v
-	}
-	next.subagents = nil
-	next.catalogSubagents = nil
-	for _, child := range base.catalogSubagents {
-		next.catalogSubagents = append(next.catalogSubagents, visit(child))
-	}
-	for _, child := range base.subagents {
-		next.subagents = append(next.subagents, visit(child))
-	}
-	return seen
-}
-
-func (u AgentUpdate) changesSkills() bool {
-	return u.Skills != nil || u.ReplaceSkillSelections || u.Policy != nil || len(u.Capabilities.Skills) > 0
-}
-
 func (a *Session) prepareUpdateWithResources(ctx context.Context, base *preparedDefinition, patch AgentUpdate, skills, docs bool) (*preparedDefinition, error) {
 	next, err := prepareUpdate(ctx, base, patch)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateProviderMCPUpdate(base, next); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	_, _, err = bindToolSession(a.toolSessionBindings, next.toolBinding)
+	a.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -583,13 +449,113 @@ func (a *Session) prepareUpdateWithResources(ctx context.Context, base *prepared
 	return next, nil
 }
 
-// Clients returns the invoking agent's immutable provider client registry.
-func (c ConfigurationContext) Clients() *model.ClientSet { return c.Agent.Clients() }
+func (u AgentUpdate) changesSkills() bool {
+	return u.Skills != nil || u.ReplaceSkillSelections || u.Policy != nil || len(u.Capabilities.Skills) > 0
+}
 
-func cloneSkills(in []skill.Definition) []skill.Definition {
-	out := slices.Clone(in)
-	for i := range out {
-		out[i].Scripts = slices.Clone(out[i].Scripts)
+func (u AgentUpdate) apply(d *Agent) {
+	assign(&d.SourcePath, u.SourcePath)
+	assign(&d.SourceTarget, u.SourceTarget)
+	if u.HostInputs != nil {
+		d.HostInputs = slices.Clone(*u.HostInputs)
 	}
-	return out
+	if u.CheckpointBinding != nil {
+		d.CheckpointBinding = slices.Clone(u.CheckpointBinding)
+	}
+	assign(&d.Docs, u.Docs)
+	d.Capabilities.Merge(u.Capabilities)
+	if u.Policy != nil {
+		d.Policy = u.Policy.Clone()
+	}
+	assign(&d.Name, u.Name)
+	assign(&d.Description, u.Description)
+	assign(&d.OutputSchema, u.OutputSchema)
+	p := &d.Parameters
+	v := u.Parameters
+	assign(&p.Images, v.Images)
+	assign(&p.DeleteOnTaskEnd, v.DeleteOnTaskEnd)
+	assign(&p.SubagentLifetime, v.SubagentLifetime)
+	assign(&p.Model, v.Model)
+	assign(&p.SystemPrompt, v.SystemPrompt)
+	assign(&p.SystemPromptSections, v.SystemPromptSections)
+	assign(&p.MaxModelCalls, v.MaxModelCalls)
+	assign(&p.MaxConcurrentTools, v.MaxConcurrentTools)
+	assign(&p.ModelTimeout, v.ModelTimeout)
+	assign(&p.ToolTimeout, v.ToolTimeout)
+	c := &d.Callbacks
+	b := u.Callbacks
+	assign(&c.ReloadConfig, b.ReloadConfig)
+	assign(&c.Configure, b.Configure)
+	assign(&c.PrepareContext, b.PrepareContext)
+	assign(&c.ManageContext, b.ManageContext)
+	assign(&c.BeforeModel, b.BeforeModel)
+	assign(&c.AfterModel, b.AfterModel)
+	assign(&c.BeforeTask, b.BeforeTask)
+	assign(&c.AfterTask, b.AfterTask)
+	assign(&c.BeforeTool, b.BeforeTool)
+	assign(&c.AfterTool, b.AfterTool)
+	assign(&c.BeforeDelivery, b.BeforeDelivery)
+	assign(&c.AfterDelivery, b.AfterDelivery)
+	assign(&c.ShouldDeliver, b.ShouldDeliver)
+	assign(&c.ShouldWake, b.ShouldWake)
+	assign(&c.FormatDelivery, b.FormatDelivery)
+
+	assign(&c.ReviewTaskResult, b.ReviewTaskResult)
+	assign(&c.SystemPrompt, b.SystemPrompt)
+	if u.DeferredTools != nil {
+		d.DeferredTools = slices.Clone(*u.DeferredTools)
+	}
+
+	if u.Tools != nil {
+		d.Tools = slices.Clone(*u.Tools)
+	}
+	if u.Skills != nil {
+		d.Skills = slices.Clone(*u.Skills)
+	}
+	if u.Subagents != nil {
+		d.Subagents = slices.Clone(*u.Subagents)
+	}
+}
+
+func assign[T any](dst *T, value *T) {
+	if value != nil {
+		*dst = *value
+	}
+}
+
+func applyExecutionUpdates(recipe *Agent, updates map[string]ToolExecutionUpdate) error {
+	for name, patch := range updates {
+		found := false
+		for _, slot := range recipe.toolSlots() {
+			t := *slot
+			if t.Definition().Name != name {
+				continue
+			}
+			found = true
+			options := tool.Execution(t)
+			assign(&options.Mode, patch.Mode)
+			assign(&options.Lifetime, patch.Lifetime)
+			assign(&options.Timeout, patch.Timeout)
+			next, err := tool.WithExecution(t, options)
+			if err != nil {
+				return err
+			}
+			*slot = next
+		}
+		if !found {
+			return fmt.Errorf("unknown execution tool %q", name)
+		}
+	}
+	return nil
+}
+
+func configurationRejectionText(err error) string {
+	var b strings.Builder
+	b.WriteString("<configuration-update-error>\nThe queued update was rejected; the previous configuration remains active.")
+	if err != nil {
+		b.WriteByte('\n')
+		writePromptText(&b, err.Error())
+	}
+	b.WriteString("\n</configuration-update-error>")
+	return b.String()
 }

@@ -4,7 +4,7 @@ COPY go.mod go.sum go.work ./
 COPY code ./code
 COPY sdk ./sdk
 RUN CGO_ENABLED=0 go build -trimpath -o /worker ./code/toolcontainer/cmd/worker && \
-    CGO_ENABLED=0 go build -trimpath -o /runner ./sdk/tool/sandbox/internal/runnercmd
+    CGO_ENABLED=0 go build -trimpath -o /runner ./sdk/tool/sandbox/cmd/zenloop-sandbox
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends bash git python3 && rm -rf /var/lib/apt/lists/* && mkdir /workspace

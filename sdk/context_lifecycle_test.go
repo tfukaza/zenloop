@@ -2,7 +2,9 @@ package sdk_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +13,9 @@ import (
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
+	"github.com/tfukaza/zenloop/sdk/work"
 )
 
 func TestContextEditingPreservesOrderAndPartialChanges(t *testing.T) {
@@ -83,7 +88,7 @@ func TestContextEditReservesAgentAndShutdownJoinsCallback(t *testing.T) {
 		})
 	}()
 	awaitSignal(t, entered, "edit callback entry")
-	if _, err := sdk.StartTaskForTest(s, "busy"); !errors.Is(err, sdk.ErrBusy) {
+	if _, err := startTask(s, "busy"); !errors.Is(err, sdk.ErrBusy) {
 		t.Errorf("start during edit: %v", err)
 	}
 	if err := s.EditContext(context.Background(), func(sdk.ContextEditContext) error { return nil }); !errors.Is(err, sdk.ErrBusy) {
@@ -160,7 +165,7 @@ func TestContextPreparationNoticesAreRequestLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, prompt := range []string{"original task", "followup"} {
-		r, err := sdk.StartTaskForTest(s, prompt)
+		r, err := startTask(s, prompt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +187,7 @@ func TestIncompleteToolUnitCanBeRepairedBeforeStart(t *testing.T) {
 		}
 		return completion("done"), nil
 	})}})
-	r, err := sdk.StartTaskForTest(s, "task")
+	r, err := startTask(s, "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +204,7 @@ func TestIncompleteToolUnitCanBeRepairedBeforeStart(t *testing.T) {
 		t.Fatal("orphaned tool call accepted")
 	}
 	tasks := len(s.Tasks())
-	if _, err = sdk.StartTaskForTest(s, "rejected"); err == nil {
+	if _, err = startTask(s, "rejected"); err == nil {
 		t.Fatal("invalid window admitted run")
 	}
 	if len(s.Tasks()) != tasks {
@@ -208,7 +213,7 @@ func TestIncompleteToolUnitCanBeRepairedBeforeStart(t *testing.T) {
 	if err = s.EditContext(context.Background(), func(ctx sdk.ContextEditContext) error { e := ctx.Editor; return e.Remove(callID) }); err != nil {
 		t.Fatal(err)
 	}
-	r, err = sdk.StartTaskForTest(s, "repaired")
+	r, err = startTask(s, "repaired")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +231,7 @@ func TestContextAtomicUnitTraversalAndSelection(t *testing.T) {
 		}
 		return completion("done"), nil
 	})}})
-	r, err := sdk.StartTaskForTest(s, "task")
+	r, err := startTask(s, "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,5 +305,529 @@ func awaitError(t *testing.T, result <-chan error, label string) error {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timed out waiting for %s", label)
 		return nil
+	}
+}
+
+func TestManageContextComposesOnceAndAccountsUsage(t *testing.T) {
+	var order []string
+	var escaped sdk.ContextManagementContext
+	prompts := 0
+	s := mustSession(t, sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			order = append(order, "generate")
+			if r.Messages().Len() != 3 || len(r.Input().Messages) != 2 || r.RequestOnlyMessages().Len() != 1 || r.Messages().At(0).Text() != "checkpoint" || r.Messages().At(1).Text() != "question" || !strings.Contains(r.RequestOnlyMessages().At(0).Text(), "notice") {
+				return model.Response{}, errors.New("wrong final request")
+			}
+			out := completion("done")
+			out.Usage = model.Usage{InputTokens: 7, OutputTokens: 1, TotalTokens: 8}
+			return out, nil
+		})},
+		Callbacks: sdk.AgentCallbacks{
+			PrepareContext: func(c sdk.ModelCallContext) (sdk.ContextPreparation, error) {
+				order = append(order, "prepare")
+				return sdk.ContextPreparation{SystemNotices: []string{"notice"}}, nil
+			},
+			SystemPrompt: func(c sdk.PromptContext) (string, error) {
+				prompts++
+				order = append(order, "prompt")
+				return "guidance", nil
+			},
+			ManageContext: func(c sdk.ContextManagementContext) error {
+				escaped = c
+				order = append(order, "manage")
+				r := c.Request.Request()
+				if !strings.Contains(r.SystemPrompt(), "guidance") || c.RequestOnlyMessages.Len() != 1 || c.Window.Len() != 1 {
+					return errors.New("incomplete callback snapshot")
+				}
+				if err := c.RecordUsage(model.Usage{InputTokens: 3, OutputTokens: 2, TotalTokens: 5}); err != nil {
+					return err
+				}
+				w := sdk.NewContextWindow(sdk.ContextWindowInput{Messages: append([]sdk.ContextMessage{{Message: model.NewMessage(model.MessageInput{Role: model.User, Text: "checkpoint"})}}, c.Window.Input().Messages...)})
+				return c.Editor.Replace(w)
+			},
+			BeforeModel: []sdk.BeforeModelCallback{func(c sdk.ModelRequestContext) error {
+				order = append(order, "before")
+				if c.Request.Request().Messages().At(0).Text() != "checkpoint" {
+					return errors.New("before saw old request")
+				}
+				return nil
+			}},
+		},
+	})
+	result, err := runSession(s, t.Context(), "question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompts != 1 || !reflect.DeepEqual(order, []string{"prepare", "prompt", "manage", "before", "generate"}) {
+		t.Fatalf("order=%v prompts=%d", order, prompts)
+	}
+	if result.Usage.TotalTokens != 13 || result.ModelCalls != 1 {
+		t.Fatalf("accounting: %+v", result)
+	}
+	for _, message := range s.History().All() {
+		if strings.Contains(message.Text(), "notice") {
+			t.Fatal("request-only notice persisted in history")
+		}
+	}
+	if err := escaped.RecordUsage(model.Usage{TotalTokens: 99}); !errors.Is(err, sdk.ErrEditorExpired) {
+		t.Fatalf("escaped recorder: %v", err)
+	}
+	if err := escaped.Editor.Replace(sdk.NewContextWindow(sdk.ContextWindowInput{})); !errors.Is(err, sdk.ErrEditorExpired) {
+		t.Fatalf("escaped editor: %v", err)
+	}
+}
+
+func TestReplaceValidatesAtomicallyAndPreservesIDs(t *testing.T) {
+	s, before, _ := contextWithToolExchange(t)
+	bad := []sdk.ContextWindow{sdk.NewContextWindow(sdk.ContextWindowInput{Messages: []sdk.ContextMessage{before.At(2)}}), sdk.NewContextWindow(sdk.ContextWindowInput{Messages: []sdk.ContextMessage{before.At(0), before.At(0)}}), sdk.NewContextWindow(sdk.ContextWindowInput{Messages: []sdk.ContextMessage{{ID: "foreign", Message: model.NewMessage(model.MessageInput{Role: model.User, Text: "bad"})}}})}
+	for _, w := range bad {
+		err := s.EditContext(t.Context(), func(c sdk.ContextEditContext) error { return c.Editor.Replace(w) })
+		if err == nil || !reflect.DeepEqual(s.ContextWindow(), before) {
+			t.Fatalf("non-atomic rejection: %v", err)
+		}
+	}
+	replacement := sdk.NewContextWindow(sdk.ContextWindowInput{Messages: append([]sdk.ContextMessage{{Message: model.NewMessage(model.MessageInput{Role: model.User, Text: "summary"})}}, before.Input().Messages[1:3]...)})
+	if err := s.EditContext(t.Context(), func(c sdk.ContextEditContext) error { return c.Editor.Replace(replacement) }); err != nil {
+		t.Fatal(err)
+	}
+	after := s.ContextWindow()
+	if after.At(0).ID == "" || !reflect.DeepEqual(after.Input().Messages[1:], before.Input().Messages[1:3]) {
+		t.Fatalf("wrong replacement: %+v", after)
+	}
+	editable := replacement.Input()
+	child := editable.Messages[1].Message.ToolCalls().At(0).Input()
+	child.Arguments[0] = '!'
+	input := editable.Messages[1].Message.Input()
+	input.ToolCalls[0] = model.NewToolCall(child)
+	editable.Messages[1].Message = model.NewMessage(input)
+	if !reflect.DeepEqual(s.ContextWindow(), after) {
+		t.Fatal("replacement aliases caller")
+	}
+}
+
+func TestManageContextSnapshotsAndFailedAuxiliaryAccounting(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "owned snapshots", true: "callback failure"}[fail], func(t *testing.T) {
+			generations := 0
+			failure := errors.New("policy failed")
+			callbacks := 0
+			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+				generations++
+				if r.RequestOnlyMessages().Len() != 1 || r.Messages().At(0).Text() != "question" || !strings.Contains(r.RequestOnlyMessages().At(0).Text(), "notice") || strings.Contains(r.SystemPrompt(), "tampered") {
+					return model.Response{}, errors.New("callback snapshot mutation escaped")
+				}
+				out := completion("done")
+				out.InputTokenCount = &model.TokenCount{Known: true, Tokens: 20}
+				out.Usage.OutputTokens = 3
+				return out, nil
+			})}, Callbacks: sdk.AgentCallbacks{
+				PrepareContext: func(sdk.ModelCallContext) (sdk.ContextPreparation, error) {
+					return sdk.ContextPreparation{SystemNotices: []string{"notice"}}, nil
+				},
+				ManageContext: func(c sdk.ContextManagementContext) error {
+					callbacks++
+					r := c.Request.Request().Input()
+					r.SystemPrompt = "tampered"
+					r.Messages[0] = model.NewMessage(model.MessageInput{Role: model.User, Text: "tampered"})
+					r.RequestOnlyMessages[0] = r.Messages[0]
+					window := c.Window.Input()
+					window.Messages[0].Message = r.Messages[0]
+					c.RequestOnlyMessages = model.NewList(r.Messages[:1])
+					if callbacks == 1 && c.Previous != nil {
+						return errors.New("unexpected previous observation")
+					}
+					if callbacks > 1 && (c.Previous == nil || c.Previous.Request.CachedTokenCount().Tokens != 20 || c.Previous.OutputTokens != 3 || c.Previous.Model.ModelID() != c.Agent.Parameters.Model.ModelID() || c.Previous.Request.Request().Messages().At(0).Text() != "question") {
+						return errors.New("wrong previous observation")
+					}
+					if c.Previous != nil {
+						old := c.Previous.Request.Request().Input()
+						old.Messages[0] = model.NewMessage(model.MessageInput{Role: model.User, Text: "tampered"})
+						c.Previous.OutputTokens = -99
+					}
+					if fail {
+						if err := c.RecordUsage(model.Usage{TotalTokens: 17}); err != nil {
+							return err
+						}
+						return failure
+					}
+					return nil
+				},
+			}})
+			result, err := runSession(s, t.Context(), "question")
+			if fail {
+				if !errors.Is(err, failure) || generations != 0 || result.Usage.TotalTokens != 17 {
+					t.Fatalf("failure accounting: %+v %v calls=%d", result, err, generations)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runSession(s, t.Context(), "followup"); err != nil {
+				t.Fatal(err)
+			}
+			if callbacks != 2 || generations != 2 || s.History().At(0).Text() != "question" {
+				t.Fatal("snapshot or lifecycle corruption")
+			}
+		})
+	}
+}
+
+func TestManageContextUpdateInstallAndRemove(t *testing.T) {
+	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}})
+	calls := 0
+	hook := sdk.ManageContextCallback(func(sdk.ContextManagementContext) error { calls++; return nil })
+	for _, install := range []bool{true, false} {
+		selected := hook
+		if !install {
+			selected = nil
+		}
+		op, err := s.Update(t.Context(), sdk.AgentUpdate{Callbacks: sdk.AgentCallbacksUpdate{ManageContext: &selected}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = op.Wait(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := startTask(s, "exercise context hook")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := task.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("hook update not applied: %d", calls)
+	}
+}
+
+func contextWithToolExchange(t *testing.T) (*sdk.Session, sdk.ContextWindow, []sdk.MessageID) {
+	t.Helper()
+	requests := 0
+	s := mustSession(t, sdk.Agent{
+		Tools: []tool.Tool{tooltest.Fixture{Spec: spec("echo"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+			return tool.Text("result"), nil
+		}}}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, request model.Request) (model.Response, error) {
+			requests++
+			switch requests {
+			case 1:
+				if request.Messages().Len() != 1 || request.Messages().At(0).Text() != "task" {
+					return model.Response{}, fmt.Errorf("unexpected initial request: %+v", request.Messages())
+				}
+				return batch(call("call", "echo")), nil
+			case 2:
+				if request.Messages().Len() != 3 || request.Messages().At(2).ToolResults().Len() != 1 || resultText(request.Messages().At(2).ToolResults().At(0)) != "result" {
+					return model.Response{}, fmt.Errorf("unexpected tool follow-up: %+v", request.Messages())
+				}
+				return completion("done"), nil
+			default:
+				return model.Response{}, fmt.Errorf("unexpected request %d", requests)
+			}
+		})},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := runSession(s, ctx, "task"); err != nil {
+		t.Fatal(err)
+	}
+	window := s.ContextWindow()
+	if requests != 2 || window.Len() != 4 {
+		t.Fatalf("incomplete fixture: requests=%d window=%+v", requests, window)
+	}
+	ids := make([]sdk.MessageID, window.Len())
+	for i, message := range window.All() {
+		ids[i] = message.ID
+	}
+	return s, window, ids
+}
+
+func TestContextOperationsPreserveUnitsAndMessageIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		edit  func(*sdk.ContextEditor, []sdk.MessageID) error
+		order []int
+	}{
+		{"move complete exchange", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.MoveUnitBefore(ids[1], ids[0]) }, []int{1, 2, 0, 3}},
+		{"remove complete exchange", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.RemoveUnits(ids[1]) }, []int{0, 3}},
+		{"move message to end", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.MoveToEnd(ids[0]) }, []int{1, 2, 3, 0}},
+		{"clear window", func(e *sdk.ContextEditor, _ []sdk.MessageID) error { return e.Select() }, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, before, ids := contextWithToolExchange(t)
+			err := s.EditContext(t.Context(), func(ctx sdk.ContextEditContext) error { return tc.edit(ctx.Editor, ids) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := make([]sdk.ContextMessage, len(tc.order))
+			for i, original := range tc.order {
+				want[i] = before.At(original)
+			}
+			if got := s.ContextWindow(); !reflect.DeepEqual(got.Input().Messages, want) {
+				t.Fatalf("message identity, order, or payload changed: got %+v, want %+v", got, want)
+			}
+			if len(want) == 0 {
+				if err := s.EditContext(t.Context(), func(ctx sdk.ContextEditContext) error { _, err := ctx.Editor.AppendUser("fresh"); return err }); err != nil {
+					t.Fatal(err)
+				}
+				if got := s.History(); got.Len() != 1 || got.At(0).Role() != model.User || got.At(0).Text() != "fresh" {
+					t.Fatalf("append after clearing: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestContextOperationsRejectInvalidIDsWithoutMutation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*sdk.ContextEditor, []sdk.MessageID) error
+	}{
+		{"remove unknown message", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.Remove(ids[0], "missing") }},
+		{"remove duplicate message", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.Remove(ids[0], ids[0]) }},
+		{"select unknown message", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.Select(ids[0], "missing") }},
+		{"select duplicate message", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.Select(ids[0], ids[0]) }},
+		{"remove unknown unit", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.RemoveUnits(ids[1], "missing") }},
+		{"select duplicate unit", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.SelectUnits(ids[1], ids[1]) }},
+		{"move result as unit", func(e *sdk.ContextEditor, ids []sdk.MessageID) error { return e.MoveUnitBefore(ids[2], ids[0]) }},
+		{"move to unknown unit", func(e *sdk.ContextEditor, ids []sdk.MessageID) error {
+			return e.MoveUnitBefore(ids[1], "missing")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, before, ids := contextWithToolExchange(t)
+			err := s.EditContext(t.Context(), func(ctx sdk.ContextEditContext) error { return tc.edit(ctx.Editor, ids) })
+			var invalid *sdk.ContextEditError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("invalid ID was not rejected: %v", err)
+			}
+			if after := s.ContextWindow(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("rejected operation changed window: got %+v, want %+v", after, before)
+			}
+		})
+	}
+}
+
+func TestHistorySnapshotsOwnNestedMessageFields(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		snapshot func(*sdk.Session) []model.Message
+	}{
+		{"history", func(a *sdk.Session) []model.Message {
+			values := []model.Message{}
+			for _, m := range a.History().All() {
+				values = append(values, m)
+			}
+			return values
+		}},
+		{"window", func(a *sdk.Session) []model.Message {
+			window := a.ContextWindow()
+			messages := make([]model.Message, window.Len())
+			for i, entry := range window.All() {
+				messages[i] = entry.Message
+			}
+			return messages
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, _, _ := contextWithToolExchange(t)
+			snapshot := tc.snapshot(session)
+			input := snapshot[0].Input()
+			input.Text = "changed"
+			callInput := snapshot[1].ToolCalls().At(0).Input()
+			callInput.Name = "changed"
+			callInput.Arguments[0] = '['
+			resultInput := snapshot[2].ToolResults().At(0).Input()
+			resultInput.Data[0] = 'x'
+
+			after := session.ContextWindow()
+			if after.At(0).Message.Text() != "task" || after.At(1).Message.ToolCalls().At(0).Name() != "echo" ||
+				after.At(1).Message.ToolCalls().At(0).Arguments().String() != `{}` || resultText(after.At(2).Message.ToolResults().At(0)) != "result" {
+				t.Fatalf("inspection mutation changed retained history: %+v", after)
+			}
+		})
+	}
+}
+
+type frozenHistoryModel struct {
+	generate func(model.Request) (model.Response, error)
+	count    func(context.Context, model.Request) (model.TokenCount, error)
+}
+
+func (*frozenHistoryModel) ModelID() string { return "frozen-history" }
+func (m *frozenHistoryModel) Generate(_ context.Context, r model.Request) (model.Response, error) {
+	return m.generate(r)
+}
+func (m *frozenHistoryModel) CountInputTokens(ctx context.Context, r model.Request) (model.TokenCount, error) {
+	return m.count(ctx, r)
+}
+
+func TestInternalRequestHistoryRemainsFrozenAcrossEdits(t *testing.T) {
+	native := model.NewReplay("provider", "model", "endpoint", []model.JSON{model.NewJSON([]byte(`{"signature":"opaque"}`))})
+	original := []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: "seed"}), model.NewMessage(model.MessageInput{Role: model.Assistant, Reasoning: []string{"summary"}, Replay: native,
+		ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "original-call", Name: "echo", Arguments: json.RawMessage(`{"text":"original"}`)})}}), model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "original-call", Name: "echo", Data: json.RawMessage(`{"text":"result"}`), Error: &model.ToolError{Message: "recoverable"}, Work: &work.Info{ID: "work", Status: work.Completed}})}}), model.NewMessage(model.MessageInput{Role: model.User, Text: "question"}),
+	}
+	var prepared *model.PreparedRequest
+	var prompt string
+	calls := 0
+	m := &frozenHistoryModel{generate: func(r model.Request) (model.Response, error) {
+		calls++
+		want := original
+		if calls == 2 {
+			want = append(append([]model.Message(nil), original[1:]...), model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), model.NewMessage(model.MessageInput{Role: model.User, Text: "later"}), model.NewMessage(model.MessageInput{Role: model.User, Text: "next"}))
+		}
+		if calls > 2 || !reflect.DeepEqual(r.Messages(), model.NewList(want)) {
+			return model.Response{}, fmt.Errorf("unexpected generation history: %+v", r.Messages())
+		}
+		prompt = r.SystemPrompt()
+		return completion("done"), nil
+	}}
+	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Callbacks: sdk.AgentCallbacks{BeforeModel: []sdk.BeforeModelCallback{func(c sdk.ModelRequestContext) error {
+		if prepared == nil {
+			prepared = c.Request
+		}
+		return nil
+	}}}})
+	seed := sdk.ContextWindowInput{}
+	for _, message := range original[:3] {
+		seed.Messages = append(seed.Messages, sdk.ContextMessage{Message: message})
+	}
+	if err := s.EditContext(t.Context(), func(c sdk.ContextEditContext) error { return c.Editor.Replace(sdk.NewContextWindow(seed)) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runSession(s, t.Context(), "question"); err != nil {
+		t.Fatal(err)
+	}
+	if prepared == nil {
+		t.Fatal("missing prepared request")
+	}
+	assertOriginal := func(r model.Request) error {
+		if r.SystemPrompt() != prompt || !reflect.DeepEqual(r.Messages(), model.NewList(original)) || !r.Messages().At(1).Replay().Equal(native) {
+			return fmt.Errorf("frozen request changed: %+v", r)
+		}
+		return nil
+	}
+	mutate := func(messages []model.Message) {
+		for i, m := range messages {
+			input := m.Input()
+			input.Text = "changed"
+			if len(input.Reasoning) > 0 {
+				input.Reasoning[0] = "changed"
+			}
+			for j, call := range input.ToolCalls {
+				c := call.Input()
+				c.Arguments[0] = '['
+				input.ToolCalls[j] = model.NewToolCall(c)
+			}
+			for j, result := range input.ToolResults {
+				r := result.Input()
+				r.Data[0] = '['
+				r.Error.Message = "changed"
+				r.Work.Status = work.Failed
+				input.ToolResults[j] = model.NewToolResult(r)
+			}
+			messages[i] = model.NewMessage(input)
+		}
+	}
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	m.count = func(ctx context.Context, r model.Request) (model.TokenCount, error) {
+		close(entered)
+		if err := assertOriginal(r); err != nil {
+			return model.TokenCount{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return model.TokenCount{}, ctx.Err()
+		case <-release:
+		}
+		for range 100 {
+			if err := assertOriginal(r); err != nil {
+				return model.TokenCount{}, err
+			}
+		}
+		return model.TokenCount{Known: true, Tokens: 42}, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() { _, err := prepared.TokenCount(ctx); done <- err }()
+	joined := false
+	t.Cleanup(func() {
+		cancel()
+		if !joined {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("count worker did not stop")
+			}
+		}
+	})
+	awaitSignal(t, entered, "frozen token count")
+	for _, edit := range []func(*sdk.ContextEditor) error{
+		func(e *sdk.ContextEditor) error { _, err := e.AppendUser("later"); return err },
+		func(e *sdk.ContextEditor) error {
+			ids, err := e.IDs()
+			if err != nil {
+				return err
+			}
+			return e.MoveToEnd(ids[0])
+		},
+		func(e *sdk.ContextEditor) error {
+			ids, err := e.IDs()
+			if err != nil {
+				return err
+			}
+			return e.Remove(ids[len(ids)-1])
+		},
+		func(e *sdk.ContextEditor) error {
+			window, err := e.Window()
+			if err != nil {
+				return err
+			}
+			if err := e.Replace(window); err != nil {
+				return err
+			}
+			for i := range window.All() {
+				mutate([]model.Message{window.At(i).Message})
+			}
+			return nil
+		},
+	} {
+		if err := s.EditContext(t.Context(), func(c sdk.ContextEditContext) error { return edit(c.Editor) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := assertOriginal(prepared.Request()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(release)
+	for range 100 {
+		mutate(prepared.Request().Input().Messages)
+		history := []model.Message{}
+		for _, m := range s.History().All() {
+			history = append(history, m)
+		}
+		mutate(history)
+		window := s.ContextWindow()
+		for _, entry := range window.All() {
+			mutate([]model.Message{entry.Message})
+		}
+	}
+	if err := awaitError(t, done, "frozen request count"); err != nil {
+		t.Fatal(err)
+	}
+	joined = true
+	if prepared.CachedTokenCount().Tokens != 42 {
+		t.Fatal("token measurement changed")
+	}
+	if err := assertOriginal(prepared.Request()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runSession(s, t.Context(), "next"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("generations=%d", calls)
 	}
 }

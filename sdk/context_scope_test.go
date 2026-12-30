@@ -3,10 +3,13 @@ package sdk
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,7 +96,7 @@ func TestContextScopeValidatesAfterPendingMutation(t *testing.T) {
 					finished <- a.EditContext(ctx, func(ctx ContextEditContext) error { return edit(ctx.Editor) })
 					return
 				}
-				run, err := StartTaskForTest(session, "next task")
+				run, err := session.StartInputTask(UserMessage{Text: "next task"})
 				if err == nil {
 					_, err = run.Wait(ctx)
 				}
@@ -194,4 +197,154 @@ func expiredEditorReferences(t *testing.T, transcriptDir string) (*ContextEditor
 		t.Fatal(err)
 	}
 	return editor, weak.Make(session), weak.Make(payload)
+}
+
+func TestReplaceWritesOneMutationBeforeChangingHistory(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "success", true: "write failure"}[fail], func(t *testing.T) {
+			s, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}}, SessionConfig{TranscriptDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close(context.Background()) })
+			a := s
+			if err := a.EditContext(t.Context(), func(c ContextEditContext) error { _, err := c.Editor.AppendUser("original archived"); return err }); err != nil {
+				t.Fatal(err)
+			}
+			if fail {
+				if err := a.transcript.file.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = a.EditContext(t.Context(), func(c ContextEditContext) error {
+				return c.Editor.Replace(NewContextWindow(ContextWindowInput{Messages: []ContextMessage{{Kind: "application.checkpoint", Message: model.NewMessage(model.MessageInput{Role: model.User, Text: "checkpoint"})}}}))
+			})
+			if fail {
+				if history := a.History(); err == nil || history.Len() != 1 || history.At(0).Text() != "checkpoint" {
+					t.Fatalf("flush failure lost accepted replacement: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(a.transcript.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacements := 0
+			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				var record transcriptRecord
+				if err := json.Unmarshal([]byte(line), &record); err != nil {
+					t.Fatal(err)
+				}
+				if record.Kind == "replace" {
+					replacements++
+					if len(record.Messages) != 1 || record.Messages[0].ID == "" || record.Messages[0].Kind != "application.checkpoint" {
+						t.Fatalf("incomplete replacement record: %+v", record)
+					}
+				}
+			}
+			if replacements != 1 || !strings.Contains(string(raw), "original archived") {
+				t.Fatal("missing original or duplicate mutation")
+			}
+		})
+	}
+}
+
+func TestDeletionReleasesObservedRequest(t *testing.T) {
+	s, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}}, SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	a := s
+	task, err := s.StartInputTask(UserMessage{Text: "retained input"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a.observation == nil {
+		t.Fatal("missing observation")
+	}
+	if err := a.Delete(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a.observation != nil {
+		t.Fatal("deleted agent retained model request")
+	}
+}
+
+func TestContextValidationContracts(t *testing.T) {
+	call := model.NewToolCall(model.ToolCallInput{ID: "call", Name: "echo", Arguments: json.RawMessage(`{}`)})
+	assistant := model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{call}})
+	result := model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "call", Name: "echo", Data: json.RawMessage("{\"text\":\"original\"}")})}})
+	for _, tc := range []struct {
+		name     string
+		messages []model.Message
+		valid    bool
+	}{
+		{"empty", nil, true},
+		{"ordinary text", []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: "task"}), model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "answer"})}, true},
+		{"complete tool exchange", []model.Message{assistant, result}, true},
+		{"unknown role", []model.Message{model.NewMessage(model.MessageInput{Role: "system", Text: "unsupported"})}, false},
+		{"user tool calls", []model.Message{model.NewMessage(model.MessageInput{Role: model.User, ToolCalls: []model.ToolCall{call}})}, false},
+		{"user tool results", []model.Message{model.NewMessage(model.MessageInput{Role: model.User, ToolResults: result.Input().ToolResults})}, false},
+		{"assistant tool results", []model.Message{model.NewMessage(model.MessageInput{Role: model.Assistant, ToolResults: result.Input().ToolResults})}, false},
+		{"missing results", []model.Message{assistant}, false},
+		{"orphan results", []model.Message{result}, false},
+		{"missing call identity", []model.Message{model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{Name: "echo"})}}), result}, false},
+		{"missing call name", []model.Message{model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "call"})}}), result}, false},
+		{"duplicate call identity", []model.Message{model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{call, call}}), model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{result.ToolResults().At(0), result.ToolResults().At(0)}})}, false},
+		{"missing result entry", []model.Message{assistant, model.NewMessage(model.MessageInput{Role: model.Tool})}, false},
+		{"wrong result identity", []model.Message{assistant, model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "other", Name: "echo"})}})}, false},
+		{"wrong result name", []model.Message{assistant, model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "call", Name: "other"})}})}, false},
+		{"result contains calls", []model.Message{assistant, model.NewMessage(model.MessageInput{Role: model.Tool, ToolCalls: []model.ToolCall{call}, ToolResults: result.Input().ToolResults})}, false},
+		{"interrupted exchange", []model.Message{assistant, model.NewMessage(model.MessageInput{Role: model.User, Text: "interrupted"}), result}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var list messageList
+			for _, message := range tc.messages {
+				list.appendMessage(message)
+			}
+			if err := list.validate(); (err == nil) != tc.valid {
+				t.Fatalf("list validity = %v, expected valid=%t", err, tc.valid)
+			}
+			if _, err := list.snapshot().UnitCursor(); (err == nil) != tc.valid {
+				t.Fatalf("cursor validity = %v, expected valid=%t", err, tc.valid)
+			}
+		})
+	}
+}
+
+func BenchmarkContextReplacement(b *testing.B) {
+	for _, recording := range []bool{false, true} {
+		b.Run(fmt.Sprint(recording), func(b *testing.B) {
+			var list messageList
+			for _, m := range benchmarkRequest(1000).Messages().All() {
+				list.appendMessage(m)
+			}
+			window := list.snapshot()
+			editor := newContextEditor(&list, func(f func() error) error { return f() })
+			if recording {
+				editor.record = func(contextMutation) error { return nil }
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if err := editor.Replace(window); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// appendMessage adds a message under a fresh identity for list-level tests.
+func (l *messageList) appendMessage(m model.Message) MessageID {
+	id := MessageID(newInternalID())
+	l.appendEntry(ContextMessage{ID: id, Message: m})
+	return id
 }

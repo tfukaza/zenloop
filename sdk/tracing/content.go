@@ -18,21 +18,42 @@ type ContentConfig struct {
 // Content is application-approved readable data, never native provider replay.
 type Content struct{ Kind, Text string }
 
+// Content kinds name the payload categories that ContentConfig enables. They are
+// the kind passed to Captures and Capture and the Kind a Filter receives.
+const (
+	ContentModelInput    = "model_input"
+	ContentModelOutput   = "model_output"
+	ContentToolArguments = "tool_arguments"
+	ContentToolResults   = "tool_results"
+	ContentError         = "error"
+)
+
+// ContentAttributePrefix marks the attribute keys whose values are captured
+// content. Only those values count against MaxBytesPerRecord.
+const ContentAttributePrefix = "content."
+
+// The content limits are both the largest accepted configuration and the
+// default selected by a zero ContentConfig limit.
+const (
+	maxContentFieldBytes  = 4096
+	maxContentRecordBytes = 16384
+)
+
 // Captures reports whether an expensive payload should be prepared at all.
 func (p *Provider) Captures(kind string) bool {
 	if p == nil {
 		return false
 	}
 	switch kind {
-	case "model_input":
+	case ContentModelInput:
 		return p.content.ModelInput
-	case "model_output":
+	case ContentModelOutput:
 		return p.content.ModelOutput
-	case "tool_arguments":
+	case ContentToolArguments:
 		return p.content.ToolArguments
-	case "tool_results":
+	case ContentToolResults:
 		return p.content.ToolResults
-	case "error":
+	case ContentError:
 		return p.content.Errors
 	}
 	return false
@@ -57,7 +78,7 @@ func (p *Provider) Capture(ctx context.Context, kind, text string) (result strin
 	}
 	limit := p.content.MaxBytesPerField
 	if limit == 0 {
-		limit = 4096
+		limit = maxContentFieldBytes
 	}
 	return boundedContent(text, limit), true
 }
@@ -79,7 +100,7 @@ func (p *Provider) limitContent(attributes ...map[string]string) {
 	for _, values := range attributes {
 		var keys []string
 		for key := range values {
-			if strings.HasPrefix(key, "content.") {
+			if strings.HasPrefix(key, ContentAttributePrefix) {
 				keys = append(keys, key)
 			}
 		}
@@ -89,10 +110,4 @@ func (p *Provider) limitContent(attributes ...map[string]string) {
 			remaining -= len(values[key])
 		}
 	}
-}
-
-func (p *Provider) snapshot(s SpanSnapshot) SpanSnapshot {
-	s = clone(s)
-	p.limitContent(s.Operation.Attributes, s.Result.Attributes)
-	return s
 }

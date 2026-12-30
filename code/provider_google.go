@@ -17,6 +17,6 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return google.ModelConfig{Options: options, ThinkingLevel: o.ThinkingLevel, Model: o.ID, MaxOutputTokens: o.MaxOutputTokens, InputContextWindowTokens: o.InputContextWindowTokens}, nil
+		return google.ModelConfig{Options: options, Discovery: o.Discovery, ThinkingLevel: o.ThinkingLevel, Model: o.ID, MaxOutputTokens: o.MaxOutputTokens, InputContextWindowTokens: o.InputContextWindowTokens}, nil
 	}
 }

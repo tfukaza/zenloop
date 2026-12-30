@@ -33,7 +33,7 @@ func TestOfflineWorkerSharesModelRunPlacement(t *testing.T) {
 		}})}
 	}
 	child := runModel(func(_ context.Context, req model.Request) (model.Response, error) {
-		last := req.Messages().At(req.Messages().Len() - 1)
+		last := latestRunConversationMessage(req)
 		if last.Role() != model.Tool {
 			return call("bash", `{"command":"cat /tmp/zlc-scope-marker"}`), nil
 		}
@@ -44,7 +44,7 @@ func TestOfflineWorkerSharesModelRunPlacement(t *testing.T) {
 		return modelRunText("shared scope verified"), nil
 	})
 	root := runModel(func(_ context.Context, req model.Request) (model.Response, error) {
-		last := req.Messages().At(req.Messages().Len() - 1)
+		last := latestRunConversationMessage(req)
 		if last.Role() != model.Tool {
 			return call("bash", `{"command":"printf shared-marker > /tmp/zlc-scope-marker"}`), nil
 		}

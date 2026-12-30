@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider/inception"
+	"github.com/tfukaza/zenloop/sdk/provider/internal/providertest"
 )
 
 func decode(t *testing.T, body []byte) map[string]any {
@@ -56,7 +58,7 @@ func TestMercuryToolRoundTripAndFrozenOptions(t *testing.T) {
 	schema := map[string]any{"type": "object", "default": json.Number("9007199254740993")}
 	extra := map[string]json.RawMessage{"future_option": json.RawMessage(`{"level":7}`)}
 	opts := inception.Options{ReasoningSummary: &summary, ReasoningSummaryWait: &wait, Temperature: &temperature, StopSequences: []string{"STOP"}, StrictTools: &strict, ToolChoice: &inception.ToolChoice{Type: "function", Name: "echo"}, ResponseFormat: &inception.TextFormat{Type: "json_schema", JSONSchema: &inception.JSONSchema{Name: "answer", Schema: schema, Strict: &strict}}, ExtraBody: extra}
-	m, err := bindInceptionModel(inception.ClientConfig{Connection: testConnection(t, "test-key"), BaseURL: server.URL + "/prefix/v1/", HTTPClient: server.Client()}, inception.ModelConfig{Model: "configured", MaxOutputTokens: 777, Options: opts, ReasoningEffort: "low"})
+	m, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "test-key"), BaseURL: server.URL + "/prefix/v1/", HTTPClient: server.Client()}, inception.ModelConfig{Model: "configured", MaxOutputTokens: 777, Options: opts, ReasoningEffort: "low"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +67,7 @@ func TestMercuryToolRoundTripAndFrozenOptions(t *testing.T) {
 	opts.StopSequences[0] = "CHANGED"
 	schema["default"] = 1
 	extra["future_option"][0] = '['
-	req := model.NewRequest(model.RequestInput{SystemPrompt: "instructions", Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: ""})}, Tools: []model.ToolDefinition{testToolDefinition(model.ToolDefinitionInput{Name: "echo", Parameters: map[string]any{"type": "object", "default": json.Number("9007199254740993")}})}})
+	req := model.NewRequest(model.RequestInput{SystemPrompt: "instructions", Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: ""})}, Tools: []model.ToolDefinition{providertest.ToolDefinition(model.ToolDefinitionInput{Name: "echo", Parameters: map[string]any{"type": "object", "default": json.Number("9007199254740993")}})}})
 	first, err := m.Generate(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +75,7 @@ func TestMercuryToolRoundTripAndFrozenOptions(t *testing.T) {
 	if first.StopReason != model.ToolCalls || first.Message.Text() != "" || !reflect.DeepEqual(first.Message.Input().Reasoning, []string{"debug only"}) || first.Message.ToolCalls().At(0).Arguments().String() != `{"value":9007199254740993}` {
 		t.Fatalf("tool projection: %+v", first)
 	}
-	if first.Usage.InputTokens != 12 || first.Usage.OutputTokens != 4 || first.Usage.TotalTokens != 16 || *first.Usage.CachedInputTokens != 3 || *first.Usage.ReasoningTokens != 2 || first.InputTokenCount.Model != "configured" || first.Metadata.Model != "reported" {
+	if first.Usage.InputTokens != 12 || first.Usage.OutputTokens != 4 || first.Usage.TotalTokens != 16 || *first.Usage.CachedInputTokens != 3 || *first.Usage.ReasoningTokens != 2 || first.InputTokenCount.Model != "configured" || first.Metadata.Model != "reported" || first.Metadata.StopReason != "tool_calls" {
 		t.Fatalf("usage or metadata: %+v", first)
 	}
 	first.Message.ToolCalls().At(0).Input().Arguments[9] = '1'
@@ -83,9 +85,11 @@ func TestMercuryToolRoundTripAndFrozenOptions(t *testing.T) {
 		first.Message = model.NewMessage(input)
 	}
 	first.Message.Input().Reasoning[0] = "changed"
+	developer := model.NewMessage(model.MessageInput{Role: model.Developer, Text: "[Runtime context]\nroute changed"})
 	{
 		input := req.Input()
 		input.Messages = append(input.Messages, first.Message, model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "call-one", Data: json.RawMessage("{\"text\":\"failed\"}"), Error: &model.ToolError{Message: "tool failed"}})}}))
+		input.Messages = append(input.Messages, developer)
 		req = model.NewRequest(input)
 	}
 	if _, err := m.Generate(context.Background(), req); err != nil {
@@ -122,6 +126,9 @@ func TestMercuryToolRoundTripAndFrozenOptions(t *testing.T) {
 	if got := decode(t, replayed.Messages[1]); got["content"] != "" {
 		t.Fatal("empty user text disappeared")
 	}
+	if got := decode(t, replayed.Messages[4]); got["role"] != "user" || got["content"] != developer.Text() {
+		t.Fatalf("portable runtime context changed: %+v", got)
+	}
 	if _, err := m.CountInputTokens(context.Background(), req); !errors.Is(err, model.ErrTokenCountingUnsupported) || len(sent) != 2 {
 		t.Fatalf("unsupported counting: %v, requests=%d", err, len(sent))
 	}
@@ -149,7 +156,7 @@ func TestMercuryFinishReasonsAndUnsupportedMessages(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"index":0,"finish_reason":%s,"message":%s}]}`, tc.finish, tc.message)
 			}))
 			defer server.Close()
-			m, err := bindInceptionModel(inception.ClientConfig{Connection: testConnection(t, "key"), BaseURL: server.URL}, inception.ModelConfig{Model: "fake"})
+			m, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "key"), BaseURL: server.URL}, inception.ModelConfig{Model: "fake"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -179,7 +186,7 @@ func TestMercuryUsageDetails(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}],"usage":%s}`, tc.usage)
 			}))
 			defer server.Close()
-			m, err := bindInceptionModel(inception.ClientConfig{Connection: testConnection(t, "key"), BaseURL: server.URL}, inception.ModelConfig{Model: "fake"})
+			m, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "key"), BaseURL: server.URL}, inception.ModelConfig{Model: "fake"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -193,18 +200,137 @@ func TestMercuryUsageDetails(t *testing.T) {
 
 func TestMercuryConfigurationValidation(t *testing.T) {
 	for _, key := range []string{"model", "messages", "tools", "max_tokens", "max_completion_tokens", "stream", "stream_options", "diffusing", "realtime", "n", "extra_body"} {
-		if _, err := bindInceptionModel(inception.ClientConfig{Connection: testConnection(t, "key")}, inception.ModelConfig{Model: "fake", Options: inception.Options{ExtraBody: map[string]json.RawMessage{key: json.RawMessage(`false`)}}}); err == nil {
+		if _, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "key")}, inception.ModelConfig{Model: "fake", Options: inception.Options{ExtraBody: map[string]json.RawMessage{key: json.RawMessage(`false`)}}}); err == nil {
 			t.Errorf("accepted reserved field %q", key)
 		}
 	}
 	for _, choice := range []inception.ToolChoice{{Type: "function"}, {Type: "auto", Name: "bad"}, {Type: "future"}} {
-		if _, err := bindInceptionModel(inception.ClientConfig{Connection: testConnection(t, "key")}, inception.ModelConfig{Model: "fake", Options: inception.Options{ToolChoice: &choice}}); err == nil {
+		if _, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "key")}, inception.ModelConfig{Model: "fake", Options: inception.Options{ToolChoice: &choice}}); err == nil {
 			t.Errorf("accepted invalid tool choice %+v", choice)
 		}
 	}
 	for _, temperature := range []float64{0, 1.1} {
-		if _, err := bindInceptionModel(inception.ClientConfig{Connection: testConnection(t, "key")}, inception.ModelConfig{Model: "fake", Options: inception.Options{Temperature: &temperature}}); err == nil {
+		if _, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "key")}, inception.ModelConfig{Model: "fake", Options: inception.Options{Temperature: &temperature}}); err == nil {
 			t.Errorf("accepted temperature %f", temperature)
 		}
+	}
+}
+
+func bindInceptionModel(connection inception.ClientConfig, config inception.ModelConfig) (*inception.Model, error) {
+	client, err := inception.NewClient(connection)
+	if err != nil {
+		return nil, err
+	}
+	m, err := client.SelectModel(config)
+	if err != nil {
+		return nil, err
+	}
+	return m.(*inception.Model), nil
+}
+
+func TestInputRejectsInvalidNativeReplayShape(t *testing.T) {
+	const endpoint = "https://replay.invalid/v1"
+	requests := 0
+	m, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "test"), BaseURL: endpoint, HTTPClient: &http.Client{Transport: providertest.RoundTripper(func(*http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("invalid replay reached the provider")
+	})}}, inception.ModelConfig{Model: "configured"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blocks := range [][]model.JSON{nil, {model.NewJSON([]byte(`{}`)), model.NewJSON([]byte(`{}`))}} {
+		request := model.NewRequest(model.RequestInput{Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.Assistant, Replay: model.NewReplay("inception", "configured", endpoint, blocks)})}})
+		if _, err := m.Generate(t.Context(), request); err == nil || requests != 0 {
+			t.Fatalf("invalid replay shape accepted: %v, requests = %d", err, requests)
+		}
+	}
+}
+
+func TestInceptionDuplicateMessageReplacesProjection(t *testing.T) {
+	const latest = `{"content":"done"}`
+	body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"stale"},"message":` + latest + `,"finish_reason":"stop"}]}`
+	m, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(t, "test"), BaseURL: "https://response.invalid", HTTPClient: &http.Client{Transport: providertest.RoundTripper(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		_, err := io.Copy(io.Discard, r.Body)
+		return providertest.JSONResponse(r, http.StatusOK, body), err
+	})}}, inception.ModelConfig{Model: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.Generate(t.Context(), model.Request{})
+	if err == nil {
+		t.Fatal("earlier message role incorrectly merged")
+	}
+	if out.Message.Replay().Blocks().Len() != 1 || out.Message.Replay().Blocks().At(0).String() != latest {
+		t.Fatal("latest message replay not retained")
+	}
+}
+
+// BenchmarkMercuryHTTP measures one generation with fixed, prebuilt history.
+// Setup and any seeded tool rounds are outside the timed loop.
+func BenchmarkMercuryHTTP(b *testing.B) {
+	for _, scenario := range []struct {
+		name                               string
+		rounds, summaryBytes, contextBytes int
+	}{
+		{name: "short"},
+		{name: "history50", rounds: 50},
+		{name: "summary128KiB", summaryBytes: 128 << 10},
+		{name: "context4MiB", contextBytes: 4 << 20},
+	} {
+		b.Run(scenario.name, func(b *testing.B) {
+			reply := complete("done")
+			if scenario.summaryBytes > 0 {
+				var envelope map[string]any
+				if err := json.Unmarshal([]byte(reply), &envelope); err != nil {
+					b.Fatal(err)
+				}
+				envelope["reasoning_summary"] = map[string]any{"content": strings.Repeat("x", scenario.summaryBytes), "status": "complete"}
+				encoded, err := json.Marshal(envelope)
+				if err != nil {
+					b.Fatal(err)
+				}
+				reply = string(encoded)
+			}
+			var calls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					b.Error(err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				n := calls.Add(1)
+				if n <= int64(scenario.rounds) {
+					fmt.Fprintf(w, `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-%d","type":"function","function":{"name":"echo","arguments":"{\"value\":\"hello\"}"}}]}}]}`, n)
+					return
+				}
+				fmt.Fprint(w, reply)
+			}))
+			defer server.Close()
+			m, err := bindInceptionModel(inception.ClientConfig{Connection: providertest.Connection(b, "fake"), BaseURL: server.URL, HTTPClient: server.Client()}, inception.ModelConfig{Model: "fake"})
+			if err != nil {
+				b.Fatal(err)
+			}
+			req := model.RequestInput{Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: "hello"})}, Tools: []model.ToolDefinition{providertest.ToolDefinition(model.ToolDefinitionInput{Name: "echo", Parameters: map[string]any{"type": "object"}})}}
+			for range scenario.rounds {
+				out, err := m.Generate(context.Background(), model.NewRequest(req))
+				if err != nil {
+					b.Fatal(err)
+				}
+				req.Messages = append(req.Messages, out.Message, model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: out.Message.ToolCalls().At(0).ID(), Name: "echo", Data: json.RawMessage("{\"text\":\"hello\"}")})}}))
+			}
+			if scenario.contextBytes > 0 {
+				input := req.Messages[0].Input()
+				input.Text = strings.Repeat("x", scenario.contextBytes)
+				req.Messages[0] = model.NewMessage(input)
+			}
+			frozen := model.NewRequest(req)
+			b.ReportAllocs()
+			for b.Loop() {
+				out, err := m.Generate(context.Background(), frozen)
+				if err != nil || out.Message.Text() != "done" {
+					b.Fatalf("generate: %v", err)
+				}
+			}
+		})
 	}
 }

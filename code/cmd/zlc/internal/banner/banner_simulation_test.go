@@ -241,7 +241,7 @@ func TestSandSceneSequence(t *testing.T) {
 	initialRows := parseBannerFrame(t, renderBannerFrame(scene, true))
 	for _, row := range initialRows {
 		for _, cell := range row {
-			if strings.ContainsRune("ZENLOOP", cell.glyph) || cell.background < 220 || cell.background > 252 {
+			if strings.ContainsRune(bannerTitle, cell.glyph) || cell.background < 220 || cell.background > 252 {
 				t.Fatal("initial bed is not flat pale sand")
 			}
 		}
@@ -284,7 +284,7 @@ func TestSandSceneSequence(t *testing.T) {
 	rows := parseBannerFrame(t, renderBannerFrame(scene, true))
 	for _, row := range rows {
 		for _, cell := range row {
-			if strings.ContainsRune("ZENLOOP", cell.glyph) {
+			if strings.ContainsRune(bannerTitle, cell.glyph) {
 				continue
 			}
 			if cell.background < 220 || cell.background > 252 || (cell.glyph != ' ' && (cell.foreground < 220 || cell.foreground > 252)) {
@@ -327,7 +327,7 @@ func TestSandBannerPlayback(t *testing.T) {
 				t.Fatal("wrong frame width")
 			}
 			for _, cell := range row {
-				if i < bannerLetterStart && strings.ContainsRune("ZENLOOP", cell.glyph) {
+				if i < bannerLetterStart && strings.ContainsRune(bannerTitle, cell.glyph) {
 					t.Fatal("wordmark appeared before the letter phase")
 				}
 			}

@@ -1,91 +1,15 @@
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-export const GRAVITY = 65;
-
-// Heights are the sole sand-volume state. px/py carry
-// horizontal momentum; ceilings describe the occupied parts of solid letters.
 export class Sand {
-  constructor(width = 384, height = 256, seed = 73) {
+  constructor(width = 384, height = 256) {
     this.width = width;
     this.height = height;
-    this.initialSeed = seed;
     this.bed = new Float64Array(width * height);
     this.px = new Float64Array(width * height);
     this.py = new Float64Array(width * height);
-    this.ceilings = new Float64Array(width * height);
-    this.reset();
-  }
-  random() {
-    this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
-    return this.seed / 4294967296;
-  }
-  reset() {
-    this.seed = this.initialSeed;
     this.tick = 0;
     this.bed.fill(6);
-    this.px.fill(0);
-    this.py.fill(0);
-    this.ceilings.fill(Infinity);
   }
   volume() {
     return this.bed.reduce((a, b) => a + b, 0);
-  }
-  index(x, y) {
-    return (
-      Math.round(clamp(y, 0, this.height - 1)) * this.width +
-      Math.round(clamp(x, 0, this.width - 1))
-    );
-  }
-  heightAt(x, y) {
-    return this.bed[this.index(x, y)];
-  }
-  // Spread deposits spatially, honoring solid footprints. A wider search is
-  // only needed when the entire initial footprint is obstructed.
-  deposit(x, y, volume, radius = 1.4, vx = 0, vy = 0) {
-    let remaining = volume;
-    for (
-      let attempt = 0;
-      attempt < 5 && remaining > 1e-10;
-      attempt++, radius *= 2
-    ) {
-      const cells = [];
-      let weights = 0;
-      for (
-        let j = Math.max(0, Math.floor(y - radius));
-        j <= Math.min(this.height - 1, Math.ceil(y + radius));
-        j++
-      )
-        for (
-          let i = Math.max(0, Math.floor(x - radius));
-          i <= Math.min(this.width - 1, Math.ceil(x + radius));
-          i++
-        ) {
-          const d = Math.hypot(i - x, j - y),
-            k = j * this.width + i;
-          if (d > radius || this.bed[k] >= this.ceilings[k]) continue;
-          const weight = Math.max(0.01, 1 - d / radius);
-          cells.push([k, weight]);
-          weights += weight;
-        }
-      const share = remaining;
-      for (const [k, weight] of cells) {
-        const amount = Math.min(
-          (share * weight) / weights,
-          this.ceilings[k] - this.bed[k],
-        );
-        this.bed[k] += amount;
-        this.px[k] += amount * vx;
-        this.py[k] += amount * vy;
-        remaining -= amount;
-      }
-    }
-    // Never silently lose volume, even in an artificially fully blocked bed.
-    if (remaining > 1e-10) {
-      let k = this.ceilings.findIndex(
-        (cap, i) => cap - this.bed[i] >= remaining,
-      );
-      if (k < 0) k = this.index(x, y);
-      this.bed[k] += remaining;
-    }
   }
   tool(x, y, r = 2.3, motion = { x: 0, y: 0 }) {
     let removed = 0,
@@ -108,14 +32,13 @@ export class Sand {
         const d = Math.hypot(i - x, j - y),
           k = j * this.width + i;
         if (d < r) {
-          if (Number.isFinite(this.ceilings[k])) continue;
           const cap = Math.max(0, 6 - Math.sqrt(r * r - d * d));
           if (this.bed[k] > cap) {
             removed += this.bed[k] - cap;
             this.bed[k] = cap;
             this.px[k] = this.py[k] = 0;
           }
-        } else if (d < 2 * r && this.bed[k] < this.ceilings[k]) {
+        } else if (d < 2 * r) {
           const forward = ((i - x) * ux + (j - y) * uy) / d;
           const w = (2 * r - d) * (1 + (Math.max(0, forward) * speed) / 80);
           banks.push([k, w]);
@@ -123,18 +46,12 @@ export class Sand {
         }
       }
     if (!removed) return;
-    let remaining = removed;
     for (const [k, w] of banks) {
-      const amount = Math.min(
-        (removed * w) / weight,
-        this.ceilings[k] - this.bed[k],
-      );
+      const amount = (removed * w) / weight;
       this.bed[k] += amount;
-      remaining -= amount;
       this.px[k] += amount * ux * speed * 0.28;
       this.py[k] += amount * uy * speed * 0.28;
     }
-    if (remaining > 1e-10) this.deposit(x, y, remaining, r * 3);
   }
   stroke(a, b, r = 2.3, duration = 1 / 60) {
     const dx = b.x - a.x,
@@ -149,15 +66,6 @@ export class Sand {
       this.tool(a.x + dx * t, a.y + dy * t, r, motion);
     }
   }
-  // An energetic rigid-body contact excavates real volume and passes its
-  // impulse to that volume. Quiet resting contacts do not keep excavating.
-  impact(x, y, depth, area, vx, vy) {
-    const k = this.index(x, y),
-      amount = Math.min(this.bed[k], Math.max(0, depth) * area);
-    if (!amount) return;
-    this.bed[k] -= amount;
-    this.deposit(x, y, amount, 3.5, vx * 0.2, vy * 0.2);
-  }
   transfer(a, b, dt) {
     const delta = this.bed[a] - this.bed[b],
       excess = Math.abs(delta) - 0.57735;
@@ -167,7 +75,6 @@ export class Sand {
     const amount = Math.min(
       this.bed[from],
       excess * Math.min(0.24, dt * 12),
-      Math.max(0, this.ceilings[to] - this.bed[to]),
     );
     this.bed[from] -= amount;
     this.bed[to] += amount;
@@ -177,7 +84,6 @@ export class Sand {
     amount = Math.min(
       amount,
       this.bed[k] * 0.25,
-      Math.max(0, this.ceilings[to] - this.bed[to]),
     );
     const fraction = amount / Math.max(0.001, this.bed[k]);
     const mx = this.px[k] * fraction,

@@ -1,4 +1,4 @@
-# Zenloop UI
+# ZenLoop UI
 
 An optional local SolidJS workspace. Each project is a directory with one `zlc`
 worker process; each worker hosts multiple independent sessions in that directory.

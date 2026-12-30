@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 	"github.com/tfukaza/zenloop/sdk/tool/sandbox"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
@@ -50,7 +51,7 @@ func TestDockerIsolation(t *testing.T) {
 	}
 	defer files.Close()
 	backend := testDocker(t, Config{DiscoverEndpoint: true, Image: image})
-	e, err := sandbox.New(sandbox.Config{Backend: backend, Tools: []tool.Tool{builtin.ReadFile{}}})
+	e, err := sandbox.New(sandbox.Config{Backend: backend, Tools: []tool.Tool{filetools.ReadFile{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ print("isolated")
 	source = strings.ReplaceAll(source, "OUTSIDE", outside)
 	args, _ := json.Marshal(map[string]string{"code": source})
 	data, err := e.CodeTool().Execute(tool.Context{Context: ctx, Files: files}, args)
-	var out builtin.ShellOutput
+	var out shell.ShellOutput
 	_ = json.Unmarshal(data.Data, &out)
 	if err != nil || out.Stdout != "isolated\n" || out.Stderr != "" {
 		t.Fatalf("output=%v error=%v", data, err)

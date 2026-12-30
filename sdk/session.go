@@ -2,21 +2,116 @@ package sdk
 
 import (
 	"context"
-	"crypto/rand"
-	"errors"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/tracing"
 	"log/slog"
 	"sync"
+	"time"
 
-	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/wordid"
 	"github.com/tfukaza/zenloop/sdk/work"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
-func newInternalID() string { return rand.Text() }
+// Session owns one agent's conversation and task lifecycle. Do not copy it.
+type Session struct {
+	fileViewMu          sync.Mutex
+	fileView            *workspace.FS
+	fileResourceVersion uint64
+	// Identity and lifetime are established before the agent is published.
+	span               *tracing.Span
+	session            *sessionRuntime
+	started            bool
+	initialInstruction string
+	closed             bool
+	// closeDone is what Done returns: teardownDone for a child, the runtime's done
+	// for the root. teardownDone closes when this agent's own teardown has finished.
+	closeDone    chan struct{}
+	teardownDone chan struct{}
+	released     bool
+	// The subtree failures are guarded by session.mu.
+	subtreeCleanup  cleanupErrors
+	subtreeDeletion cleanupErrors
+	barrier         []*Task
+	id              string
+	parentID        string
+	forked          bool
+	forkRootBinding bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+	workers         sync.WaitGroup
+
+	invoked []work.Handle // Guarded by session.mu.
+
+	// mu protects runtime state. Graph/admission changes acquire session.mu first.
+	mu sync.Mutex
+	*preparedDefinition
+	turnBase             *preparedDefinition
+	turnPrepared         *preparedDefinition
+	loadedTools          map[string]bool
+	toolExposureVersions map[string]uint64
+	toolSessionBindings  map[string]string
+	pendingLoads         map[string]bool
+	inbox                messaging.Agent
+	inboxVersion         uint64
+	awaitAssignment      bool
+	inboxChecked         uint64
+	active               *Task
+	tasks                []*Task
+	failed               bool
+	suppressResume       bool
+	scheduling           bool
+	continuation         bool
+	// unrecordable is set when recording a completion failed for a reason other
+	// than this agent's shutdown; the scheduler then stops retrying it.
+	unrecordable bool
+
+	history      messageList
+	idleSince    time.Time
+	sleeping     bool
+	waking       *wakeAttempt
+	residencyErr error
+	observation  *ModelObservation
+	editing      chan struct{}
+	transcript   *transcriptLog
+
+	pending               []pendingOperation
+	pendingBytes          int
+	completions           []completion
+	runtimeCatalog        map[string]RuntimeCatalogFact
+	runtimeChannels       map[string]RuntimeCatalogFact
+	runtimeChannelVersion uint64
+	runtimeChannelsListed bool
+	runtimeRevision       uint64
+	runtimeSeeded         bool
+	liveNotices           []*SystemNotice
+
+	deleting  bool
+	deleted   chan struct{}
+	deleteErr cleanupErrors
+}
+
+// newNode creates an agent of the runtime that is not yet published. Its
+// completion channels exist from construction, so no later path creates them.
+func newNode(s *sessionRuntime, parentID, id string, ctx context.Context, cancel context.CancelFunc) *Session {
+	a := &Session{session: s, parentID: parentID, id: id, ctx: ctx, cancel: cancel, teardownDone: make(chan struct{}), deleted: make(chan struct{})}
+	a.closeDone = a.teardownDone
+	if parentID == "" {
+		a.closeDone = s.done
+	}
+	return a
+}
+
+// ID returns the immutable readable identity of this runtime instance.
+func (a *Session) ID() string { return a.id }
+
+// WorkingDir returns the shared runtime working directory.
+func (a *Session) WorkingDir() string { return a.session.files.WorkingDir() }
+
+// Files borrows the shared runtime filesystem. Shutdown closes it after owned work finishes.
+func (a *Session) Files() *workspace.FS { return a.session.files }
 
 // SessionConfig holds session-wide settings. Limits are per agent, not shared caps.
 type SessionConfig struct {
@@ -28,7 +123,7 @@ type SessionConfig struct {
 	RestoreAgent func(context.Context, AgentCheckpoint) (*Agent, error)
 	Tracing      *tracing.Provider
 	Logger       *slog.Logger
-	Policy       CapabilityPolicy
+	Policy       capability.Policy
 	// DocsRoot is an optional workspace-relative documentation directory.
 	DocsRoot string
 	// ManagedPaths identifies host-owned workspace paths reserved from model tools.
@@ -59,16 +154,13 @@ type sessionRuntime struct {
 	tracing          *tracing.Provider
 	trace            *tracing.Trace
 	logger           *slog.Logger
-	policy           CapabilityPolicy
+	policy           capability.Policy
 	tasks            []*Task
-	deletions        int
-	deletionErr      error
 	agents           []*Session
 	agentIndex       map[string]*Session
 	work             []work.Handle
 	workLimits       WorkLimits
 	runningTools     int
-	runningTasks     int
 	runningSubagents int
 	initializing     int
 	transcriptDir    string
@@ -87,11 +179,9 @@ type sessionRuntime struct {
 	root             *Session
 	limits           QueueLimits
 	delivery         DeliveryConfig
-	inbox            messaging.Agent
 	broker           messaging.Broker
 	wake             chan struct{}
 	workers          sync.WaitGroup
-	shutdownOnce     sync.Once
 	done             chan struct{}
 	shutdownErr      error
 }
@@ -121,7 +211,7 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 	if cfg.Hibernation.IdleTimeout < 0 || (cfg.Hibernation.IdleTimeout > 0 && (cfg.Hibernation.ReadContext == nil || cfg.Checkpoint == nil)) {
 		return nil, &ConfigError{fmt.Errorf("hibernation requires a nonnegative timeout and durable context storage")}
 	}
-	if err := cfg.Policy.validate(); err != nil {
+	if err := cfg.Policy.Validate(); err != nil {
 		return nil, &ConfigError{err}
 	}
 	limits, err := cfg.QueueLimits.resolve()
@@ -149,7 +239,7 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 		}
 	}
 	ctx, cancel := context.WithCancel(backendCtx)
-	s := &sessionRuntime{tracing: cfg.Tracing, logger: cfg.Logger, done: make(chan struct{}), policy: cfg.Policy.clone(), files: files, docsRoot: cfg.DocsRoot, id: newInternalID(), ctx: ctx, cancel: cancel, limits: limits, delivery: delivery, wake: make(chan struct{}, 1), changed: make(chan struct{}), workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
+	s := &sessionRuntime{tracing: cfg.Tracing, logger: cfg.Logger, done: make(chan struct{}), policy: cfg.Policy.Clone(), files: files, docsRoot: cfg.DocsRoot, id: newInternalID(), ctx: ctx, cancel: cancel, limits: limits, delivery: delivery, wake: make(chan struct{}, 1), changed: make(chan struct{}), workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
 	s.managedPaths = make(map[managedPath]struct{})
 	for _, rule := range cfg.ManagedPaths {
 		s.managedPaths[managedPath{Path: rule.Path, Tree: rule.Tree, Container: rule.Container, HostOnly: !rule.Container}] = struct{}{}
@@ -167,12 +257,8 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 			return
 		}
 		cancel()
-		cleanup := context.WithoutCancel(ctx)
 		for _, agent := range s.agents {
-			if agent.inbox != nil {
-				_ = s.broker.Unregister(cleanup, agent.id)
-			}
-			_ = agent.closeTranscript()
+			agent.discard()
 		}
 		_ = files.Close()
 	}()
@@ -216,7 +302,6 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 			return nil, err
 		}
 	}
-	s.inbox = a.inbox
 	s.ctx, s.trace = cfg.Tracing.StartTrace(s.ctx, a.id)
 	for _, agent := range s.agents {
 		agent.ctx = tracing.WithContext(agent.ctx, tracing.Context(s.ctx))
@@ -238,226 +323,4 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 		}()
 	}
 	return a, nil
-}
-
-// WorkingDir returns the session directory resolved at construction.
-func (s *sessionRuntime) WorkingDir() string { return s.files.WorkingDir() }
-
-// Files borrows the session's retained filesystem root. Callers must not close it.
-// runtime.Close closes the filesystem after owned work finishes; later operations
-// on the borrowed filesystem fail with os.ErrClosed.
-func (s *sessionRuntime) Files() *workspace.FS { return s.files }
-
-func (s *sessionRuntime) ID() string { return s.id }
-
-func (s *sessionRuntime) Root() *Session { return s.root }
-
-// Agents returns snapshots of retained agents, including idle agents.
-func (s *sessionRuntime) Agents() []AgentSnapshot {
-	s.mu.Lock()
-	agents := append([]*Session(nil), s.agents...)
-	s.mu.Unlock()
-	out := make([]AgentSnapshot, 0, len(agents))
-	for _, a := range agents {
-		out = append(out, a.Snapshot())
-	}
-	return out
-}
-
-// Agent looks up a retained runtime instance.
-func (s *sessionRuntime) Agent(id string) (*Session, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	a, ok := s.agentIndex[id]
-	return a, ok
-}
-
-// Start admits exactly one user message and starts the root asynchronously.
-// Busy, closed, and failed agents reject admission without modifying history.
-
-// Cancel requests cancellation of all work and permanently closes admission.
-// Retained agents and tasks remain inspectable. It does not wait for cleanup.
-func (s *sessionRuntime) Cancel() {
-	s.mu.Lock()
-	s.cancelLocked()
-	s.mu.Unlock()
-	s.signal()
-}
-
-// cancelLocked fences admission before starting shared cleanup. runtime.mu is held.
-func (s *sessionRuntime) cancelLocked() {
-	if !s.closed {
-		s.closed = true
-		s.cancel()
-		for _, a := range s.agents {
-			a.mu.Lock()
-			a.rejectPending(ErrSessionClosed)
-			a.mu.Unlock()
-		}
-	}
-	s.shutdownOnce.Do(func() { go s.finishShutdown() })
-}
-
-// Closed reports whether admission has ended, independently of agent activity.
-func (s *sessionRuntime) Closed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closed || s.ctx.Err() != nil
-}
-
-// Done closes after session shutdown and all owned cleanup have completed.
-// Idle retained agents keep it open. Use Wait to retrieve the cleanup error.
-func (s *sessionRuntime) Done() <-chan struct{} { return s.done }
-
-// Wait observes session shutdown without requesting it. Root deletion, Cancel,
-// Close, or backend cancellation ends the session. Its context limits this waiter
-// only. Repeated waits return the same cleanup error; task results stay on Task.Wait.
-func (s *sessionRuntime) Wait(ctx context.Context) error {
-	if ctx == nil {
-		return errNilContext
-	}
-	select {
-	case <-s.done:
-	default:
-		select {
-		case <-s.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return s.shutdownErr
-}
-
-// Close requests shutdown and joins the same cleanup as Wait. The context limits
-// waiting only; shutdown continues after it expires. Do not call synchronously
-// from a session-owned callback or tool; request Cancel and wait from the host.
-func (s *sessionRuntime) Close(ctx context.Context) error {
-	if ctx == nil {
-		return errNilContext
-	}
-	s.Cancel()
-	return s.Wait(ctx)
-}
-
-func (s *sessionRuntime) finishShutdown() {
-	s.mu.Lock()
-	agents := append([]*Session(nil), s.agents...)
-	s.mu.Unlock()
-	for _, a := range agents {
-		a.mu.Lock()
-		editing := a.editing
-		a.mu.Unlock()
-		if editing != nil {
-			<-editing
-		}
-	}
-	s.workers.Wait()
-	s.mu.Lock()
-	agents = append([]*Session(nil), s.agents...)
-	deletionErr := s.deletionErr
-	s.mu.Unlock()
-	cleanupCtx := context.WithoutCancel(s.ctx)
-	var closeErr error
-	for _, a := range agents {
-		a.mu.Lock()
-		nodeErr := a.closeErr
-		a.mu.Unlock()
-		if a.inbox != nil {
-			err := s.broker.Unregister(cleanupCtx, a.id)
-			if !errors.Is(err, messaging.ErrUnregistered) && !errors.Is(err, messaging.ErrClosed) {
-				nodeErr = errors.Join(nodeErr, err)
-			}
-		}
-		a.mu.Lock()
-		valid := a.history.validate() == nil
-		a.mu.Unlock()
-		if valid {
-			_, err := a.drainCompletions(cleanupCtx)
-			nodeErr = errors.Join(nodeErr, err)
-		}
-		a.mu.Lock()
-		a.closeErr = errors.Join(nodeErr, a.closeTranscript())
-		closeErr = errors.Join(closeErr, a.closeErr)
-		nodeErr = a.closeErr
-		a.mu.Unlock()
-		s.mu.Lock()
-		a.recordCleanupLocked(nodeErr)
-		s.mu.Unlock()
-	}
-	s.shutdownErr = errors.Join(closeErr, deletionErr, s.files.Close(), s.checkpointFailure())
-	for _, agent := range agents {
-		agent.span.End(tracing.Result{Outcome: "success"})
-	}
-	s.trace.End()
-	s.closeObservers()
-	for _, a := range agents {
-		a.mu.Lock()
-		a.closed = true
-		if a.closeDone == nil {
-			a.closeDone = make(chan struct{})
-		}
-		a.doneOnce.Do(func() { close(a.closeDone) })
-		a.mu.Unlock()
-	}
-	close(s.done)
-	s.signalIdleChange()
-}
-
-type AgentStatus string
-
-const (
-	AgentDeleting AgentStatus = "deleting"
-	AgentDeleted  AgentStatus = "deleted"
-	AgentIdle     AgentStatus = "idle"
-	AgentRunning  AgentStatus = "running"
-	AgentFailed   AgentStatus = "failed"
-	AgentStopped  AgentStatus = "stopped"
-)
-
-type AgentSnapshot struct {
-	ID             string
-	SessionID      string
-	ParentID       string // Empty for the root.
-	Name           string
-	Description    string
-	Parameters     agentctx.AgentParameters
-	Subagents      []agentctx.SubagentInfo
-	Status         AgentStatus
-	ActiveTaskID   string
-	TaskCount      int
-	Hibernated     bool
-	ResidencyError string
-}
-
-func (a *Session) Snapshot() AgentSnapshot {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.snapshotLocked()
-}
-
-func (a *Session) snapshotLocked() AgentSnapshot {
-	snapshot := AgentSnapshot{ParentID: a.parentID, ID: a.id, SessionID: a.session.id, Name: a.name, Description: a.description, Parameters: a.parameters, Subagents: subagentInfos(a.preparedDefinition), Status: AgentIdle, TaskCount: len(a.tasks)}
-	snapshot.Hibernated = a.sleeping
-	if a.residencyErr != nil {
-		snapshot.ResidencyError = a.residencyErr.Error()
-	}
-	if a.suppressResume {
-		snapshot.Status = AgentStopped
-	}
-	if a.failed {
-		snapshot.Status = AgentFailed
-	}
-	if a.active != nil {
-		snapshot.Status = AgentRunning
-		snapshot.ActiveTaskID = a.active.id
-	}
-	if a.deleting {
-		snapshot.Status = AgentDeleting
-		select {
-		case <-a.deleted:
-			snapshot.Status = AgentDeleted
-		default:
-		}
-	}
-	return snapshot
 }

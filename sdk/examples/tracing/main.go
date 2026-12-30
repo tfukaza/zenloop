@@ -7,9 +7,9 @@ import (
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/telemetry/jsontrace"
-	"github.com/tfukaza/zenloop/sdk/telemetry/oteladapter"
 	"github.com/tfukaza/zenloop/sdk/tracing"
+	"github.com/tfukaza/zenloop/sdk/tracing/jsontrace"
+	"github.com/tfukaza/zenloop/sdk/tracing/oteladapter"
 	"os"
 	"time"
 )

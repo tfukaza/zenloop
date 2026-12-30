@@ -24,6 +24,7 @@ func TestTurnEndFollowsForegroundBatchAndPrecedesReview(t *testing.T) {
 	var calls atomic.Int32
 	var events []string
 	var turns []int
+	var taskTotals map[string]float64
 	ended := 0
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -61,6 +62,9 @@ func TestTurnEndFollowsForegroundBatchAndPrecedesReview(t *testing.T) {
 			t.Error("missing event identity")
 		}
 		events = append(events, c.Event.Kind)
+		if c.Event.Kind == "task_end" {
+			taskTotals = c.Event.Measurements
+		}
 		if c.Event.Kind == "tool_end" {
 			ended++
 		}
@@ -83,7 +87,7 @@ func TestTurnEndFollowsForegroundBatchAndPrecedesReview(t *testing.T) {
 			}
 		}
 	}}))
-	task, err := sdk.StartTaskForTest(s, "use tools")
+	task, err := startTask(s, "use tools")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +100,16 @@ func TestTurnEndFollowsForegroundBatchAndPrecedesReview(t *testing.T) {
 	default:
 	}
 	releaseOnce.Do(func() { close(release) })
-	if _, err = task.Wait(waitCtx); err != nil {
+	result, err := task.Wait(waitCtx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if taskTotals["model_calls"] != 2 || taskTotals["tool_calls"] != 2 ||
+		int(taskTotals["model_calls"]) != result.ModelCalls || int(taskTotals["tool_calls"]) != result.ToolCalls {
+		t.Fatalf("task trace totals=%v, result model calls=%d tool calls=%d", taskTotals, result.ModelCalls, result.ToolCalls)
+	}
+	if _, ok := taskTotals["model_call"]; ok {
+		t.Fatalf("task trace includes a model call ordinal: %v", taskTotals)
 	}
 	if !reflect.DeepEqual(turns, []int{1, 2}) {
 		t.Fatalf("turn numbers=%v", turns)
@@ -119,9 +131,13 @@ func TestTurnEndForStartedModelFailures(t *testing.T) {
 	for _, stage := range []string{"provider", "invalid response", "output limit", "before model", "prepare context", "cancellation"} {
 		t.Run(stage, func(t *testing.T) {
 			starts, ends := 0, 0
+			var taskTotals map[string]float64
 			failure := errors.New("failed")
 			callbacks := sdk.AgentCallbacks{}
 			provider := traceEvents(t, []func(traceObservation){func(c traceObservation) {
+				if c.Event.Kind == "task_end" {
+					taskTotals = c.Event.Measurements
+				}
 				if c.Event.Kind == "model_start" {
 					starts++
 				}
@@ -157,7 +173,7 @@ func TestTurnEndForStartedModelFailures(t *testing.T) {
 					return model.Response{}, failure
 				}
 			})}, Callbacks: callbacks}, provider)
-			task, err := sdk.StartTaskForTest(s, "work")
+			task, err := startTask(s, "work")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,7 +190,8 @@ func TestTurnEndForStartedModelFailures(t *testing.T) {
 			case "cancellation":
 				wantErr = context.Canceled
 			}
-			if _, err = task.Wait(waitCtx); !errors.Is(err, wantErr) {
+			result, err := task.Wait(waitCtx)
+			if !errors.Is(err, wantErr) {
 				t.Fatalf("task error=%v want %v", err, wantErr)
 			}
 			want := 1
@@ -183,6 +200,12 @@ func TestTurnEndForStartedModelFailures(t *testing.T) {
 			}
 			if starts != want || ends != want {
 				t.Fatalf("model starts=%d turn ends=%d want=%d", starts, ends, want)
+			}
+			modelCalls, hasModelCalls := taskTotals["model_calls"]
+			toolCalls, hasToolCalls := taskTotals["tool_calls"]
+			if !hasModelCalls || !hasToolCalls || modelCalls != float64(want) || toolCalls != 0 ||
+				int(modelCalls) != result.ModelCalls || int(toolCalls) != result.ToolCalls {
+				t.Fatalf("task trace totals=%v, result model calls=%d tool calls=%d", taskTotals, result.ModelCalls, result.ToolCalls)
 			}
 		})
 	}
@@ -220,7 +243,7 @@ func TestTurnEndDoesNotWaitForBackgroundExecution(t *testing.T) {
 			close(workEnded)
 		}
 	}}))
-	task, err := sdk.StartTaskForTest(s, "launch background work")
+	task, err := startTask(s, "launch background work")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +274,7 @@ func TestStructuredTurnEndPrecedesCompletionReview(t *testing.T) {
 		}
 		return sdk.TaskEndDecision{}, nil
 	}}}, traceEvents(t, []func(traceObservation){func(c traceObservation) { events = append(events, c.Event.Kind) }}))
-	task, err := sdk.StartTaskForTest(s, "return a summary")
+	task, err := startTask(s, "return a summary")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,8 +303,10 @@ func TestTurnEndPreservesUsageAndIdentityForRootAndChild(t *testing.T) {
 			type observed struct {
 				call          int
 				agent, parent string
+				usage         model.Usage
 			}
-			var observations []observed
+			var mu sync.Mutex
+			observations := make(map[string][]observed)
 			var calls atomic.Int32
 			worker := &sdk.Agent{Name: "worker", Description: "worker", Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("ok"), nil }}}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
 				response := completion("answer")
@@ -295,12 +320,16 @@ func TestTurnEndPreservesUsageAndIdentityForRootAndChild(t *testing.T) {
 				if c.Event.Kind != "turn_end" {
 					return
 				}
-				n := int(c.Event.Measurements["model_call"])
-				observations = append(observations, observed{call: n, agent: c.Event.Attributes["agent_id"], parent: c.Event.Attributes["parent_id"]})
-				u := eventUsage(c.Event)
-				if u.ReasoningTokens == nil || *u.ReasoningTokens != 1 || u.InputTokens != 3 || u.OutputTokens != 2 {
-					t.Errorf("per-turn usage missing: %+v", u)
+				event := observed{
+					call:   int(c.Event.Measurements["model_call"]),
+					agent:  c.Event.Attributes["agent_id"],
+					parent: c.Event.Attributes["parent_id"],
+					usage:  eventUsage(c.Event),
 				}
+				taskID := c.Event.Attributes["task_id"]
+				mu.Lock()
+				observations[taskID] = append(observations[taskID], event)
+				mu.Unlock()
 				c.Event.Measurements["model.reasoning_tokens"] = 999
 			}})
 			root := worker
@@ -311,21 +340,25 @@ func TestTurnEndPreservesUsageAndIdentityForRootAndChild(t *testing.T) {
 			var task *sdk.Task
 			var err error
 			if childCase {
-				_, task, err = sdk.SpawnForTest(s, "worker", "work", sdk.SpawnOptions{})
-			} else {
-				task, err = sdk.StartTaskForTest(s, "work")
-			}
-			if err != nil {
+				_, task = assignChild(t, s, "worker", "work")
+			} else if task, err = startTask(s, "work"); err != nil {
 				t.Fatal(err)
 			}
 			result, err := task.Wait(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(observations) != 2 {
-				t.Fatalf("turns=%+v", observations)
+			mu.Lock()
+			turns := append([]observed(nil), observations[task.ID()]...)
+			mu.Unlock()
+			if len(turns) != 2 {
+				t.Fatalf("turns=%+v", turns)
 			}
-			for i, event := range observations {
+			for i, event := range turns {
+				u := event.usage
+				if u.ReasoningTokens == nil || *u.ReasoningTokens != 1 || u.InputTokens != 3 || u.OutputTokens != 2 {
+					t.Errorf("per-turn usage missing: %+v", u)
+				}
 				if event.call != i+1 || event.agent != task.AgentID() {
 					t.Fatalf("wrong observer/identity: %+v", event)
 				}

@@ -244,3 +244,19 @@ func TestMountedReferenceDoesNotExposeProtectedHardLink(t *testing.T) {
 		t.Fatalf("alias read = %q, %v", got, err)
 	}
 }
+
+func TestFailedMountLeavesMembershipUnchanged(t *testing.T) {
+	catalog := resource.New()
+	if err := catalog.Mount(t.Context(), "docs://", fstest.MapFS{"z.txt": {Data: []byte("original")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := catalog.Mount(t.Context(), "docs://", fstest.MapFS{
+		"a.txt": {Data: []byte("new")},
+		"z.txt": {Data: []byte("conflict")},
+	}); err == nil {
+		t.Fatal("mount accepted a conflicting entry")
+	}
+	if _, err := catalog.Stat("docs://a.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("failed mount published a partial entry: %v", err)
+	}
+}

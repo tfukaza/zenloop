@@ -99,7 +99,7 @@ func NewServer(c ServerConfig) (*Server, error) {
 		if t == nil {
 			return nil, fmt.Errorf("nil tool")
 		}
-		bases[i] = executionBase(t)
+		bases[i] = tool.BusinessTool(t)
 	}
 	registry, err := tool.NewRegistry(bases)
 	if err != nil {
@@ -194,7 +194,7 @@ func (rpc *rpcServer) OpenSession(ctx context.Context, r *wire.OpenSessionReques
 	}
 	requested := maxPayloadBytes
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		if v := md.Get("zenloop-max-payload"); len(v) > 0 {
+		if v := md.Get(maxPayloadHeader); len(v) > 0 {
 			var e error
 			requested, e = strconv.Atoi(v[0])
 			if e != nil {
@@ -207,7 +207,7 @@ func (rpc *rpcServer) OpenSession(ctx context.Context, r *wire.OpenSessionReques
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	limit := min(requested, s.limits.MaxPayloadBytes)
-	if err := grpc.SetHeader(ctx, metadata.Pairs("zenloop-max-payload", strconv.Itoa(limit))); err != nil {
+	if err := grpc.SetHeader(ctx, metadata.Pairs(maxPayloadHeader, strconv.Itoa(limit))); err != nil {
 		return nil, err
 	}
 	grants := make(map[string]bool, len(r.Tools))
@@ -301,11 +301,11 @@ func (rpc *rpcServer) Execute(ctx context.Context, r *wire.ExecuteRequest) (*wir
 		s.mu.Unlock()
 		return nil, status.FromContextError(err).Err()
 	}
-	session.executions[r.ExecutionId] = "running"
+	session.executions[r.ExecutionId] = ExecutionRunning
 	session.active++
 	session.wg.Add(1)
 	s.mu.Unlock()
-	state := "failed"
+	state := ExecutionFailed
 	defer func() {
 		s.mu.Lock()
 		session.executions[r.ExecutionId] = state
@@ -320,7 +320,7 @@ func (rpc *rpcServer) Execute(ctx context.Context, r *wire.ExecuteRequest) (*wir
 	callID, idErr := session.ids.Next(executionCtx, r.Tool)
 	if idErr != nil {
 		if executionCtx.Err() != nil {
-			state = "canceled"
+			state = ExecutionCanceled
 			return nil, status.FromContextError(executionCtx.Err()).Err()
 		}
 		return nil, status.Error(codes.Internal, "worker invocation ID allocation failed")
@@ -328,21 +328,21 @@ func (rpc *rpcServer) Execute(ctx context.Context, r *wire.ExecuteRequest) (*wir
 	if values := metadata.ValueFromIncomingContext(executionCtx, "traceparent"); len(values) == 1 {
 		executionCtx = tracing.ExtractTraceparent(executionCtx, values[0])
 	}
-	executionCtx, span := s.config.Tracing.StartSpan(executionCtx, tracing.Operation{Name: r.Tool, Kind: "worker_execution", Attributes: map[string]string{"execution_id": r.ExecutionId, "tool": r.Tool}})
+	executionCtx, span := s.config.Tracing.StartSpan(executionCtx, tracing.Operation{Name: r.Tool, Kind: tracing.KindWorkerExecution, Attributes: map[string]string{"execution_id": r.ExecutionId, "tool": r.Tool}})
 	defer func() {
-		outcome := "error"
-		if state == "succeeded" {
-			outcome = "success"
+		outcome := tracing.OutcomeError
+		if state == ExecutionSucceeded {
+			outcome = tracing.OutcomeSuccess
 		} else if errors.Is(executionCtx.Err(), context.DeadlineExceeded) {
-			outcome = "timeout"
-		} else if state == "canceled" {
-			outcome = "canceled"
+			outcome = tracing.OutcomeTimeout
+		} else if state == ExecutionCanceled {
+			outcome = tracing.OutcomeCanceled
 		}
 		span.End(tracing.Result{Outcome: outcome})
 	}()
 	invocation := tool.Context{Context: executionCtx, CallID: callID, Files: session.files, IDs: session.ids}
 	if s.config.NestedTools != nil {
-		grants := metadata.ValueFromIncomingContext(executionCtx, "zenloop-nested-tool")
+		grants := metadata.ValueFromIncomingContext(executionCtx, nestedToolHeader)
 		invocation.AllowTool = func(name string) bool {
 			return session.grants[name] && slices.Contains(s.config.NestedTools, name) && slices.Contains(grants, name)
 		}
@@ -356,7 +356,7 @@ func (rpc *rpcServer) Execute(ctx context.Context, r *wire.ExecuteRequest) (*wir
 	}
 	data, toolErr := s.registry.Invoke(invocation, call)
 	if executionCtx.Err() != nil {
-		state = "canceled"
+		state = ExecutionCanceled
 		return nil, status.FromContextError(executionCtx.Err()).Err()
 	}
 	encoded, encodeErr := json.Marshal(data)
@@ -377,7 +377,7 @@ func (rpc *rpcServer) Execute(ctx context.Context, r *wire.ExecuteRequest) (*wir
 		bounded := strings.ToValidUTF8(message[:min(len(message), 4096)], "?")
 		response.ToolError = &bounded
 	} else {
-		state = "succeeded"
+		state = ExecutionSucceeded
 	}
 	return response, nil
 }

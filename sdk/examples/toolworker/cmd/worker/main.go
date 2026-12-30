@@ -11,7 +11,8 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/examples/toolworker/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 	"github.com/tfukaza/zenloop/sdk/toolworker"
 )
 
@@ -22,7 +23,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server, err := toolworker.NewServer(toolworker.ServerConfig{TLS: tlsConfig, AllowedClients: []string{"spiffe://zenloop.local/app"}, Workspace: "/workspace", Tools: []tool.Tool{builtin.ReadFile{}, builtin.WriteFile{}, builtin.Shell{}}})
+	server, err := toolworker.NewServer(toolworker.ServerConfig{TLS: tlsConfig, AllowedClients: []string{"spiffe://zenloop.local/app"}, Workspace: "/workspace", Tools: []tool.Tool{filetools.ReadFile{}, filetools.WriteFile{}, shell.Shell{}}})
 	if err != nil {
 		return err
 	}

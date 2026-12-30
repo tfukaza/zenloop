@@ -10,7 +10,7 @@ import (
 var _ tool.Tool = (*LoadSkill)(nil)
 
 func (t LoadSkill) Definition() tool.Definition {
-	d := tool.Definition{Name: "load_skill", Description: "Load skill instructions, resource paths, and compiled script schemas by name. Read references lazily through skills://. Disk skills include their OS directory for CLI scripts. Compiled scripts require the explicitly enabled run_skill_script tool. Loading does not execute scripts or grant permissions.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"name": map[string]any{"type": "string"}}, "required": []any{"name"}, "type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+	d := tool.Definition{Name: "load_skill", Description: "List selected skills when name is omitted, or load instructions, resource paths, and compiled script schemas by name. Read references lazily through skills://. Disk skills include their OS directory for CLI scripts. Compiled scripts require the explicitly enabled run_skill_script tool. Loading does not execute scripts or grant permissions.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"name": map[string]any{"type": "string"}}, "required": []any{}, "type": "object"}, OutputSchema: map[string]any{"type": "object"}}
 	t.ConfigureDefinition(&d)
 	return d
 }

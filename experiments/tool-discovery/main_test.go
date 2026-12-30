@@ -641,7 +641,7 @@ func TestProductionLoadExperiment(t *testing.T) {
 	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: measured, MaxModelCalls: 12}}
 	for _, candidate := range s.tools() {
 		if candidate.Definition().Name != "search_tools" && candidate.Definition().Name != "describe_tool" {
-			recipe.DeferredTools = append(recipe.DeferredTools, candidate)
+			recipe.DeferredTools = append(recipe.DeferredTools, sdk.DeferredTool{Tool: candidate})
 		}
 	}
 	session, err := sdk.NewSession(t.Context(), recipe, sdk.SessionConfig{WorkingDir: t.TempDir()})
@@ -720,7 +720,7 @@ func TestProductionLoadNativeHTTP(t *testing.T) {
 	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: measured}}
 	for _, candidate := range s.tools() {
 		if candidate.Definition().Name != "search_tools" && candidate.Definition().Name != "describe_tool" {
-			recipe.DeferredTools = append(recipe.DeferredTools, candidate)
+			recipe.DeferredTools = append(recipe.DeferredTools, sdk.DeferredTool{Tool: candidate})
 		}
 	}
 	session, err := sdk.NewSession(t.Context(), recipe, sdk.SessionConfig{WorkingDir: t.TempDir()})

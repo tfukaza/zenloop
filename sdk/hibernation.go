@@ -39,9 +39,8 @@ func (a *Session) hibernateLocked(now time.Time) bool {
 	if a.sleeping {
 		return false
 	}
-	if a.closed || a.deleting || a.failed || a.suppressResume || a.active != nil || a.editing != nil ||
-		a.scheduling || a.continuation || len(a.pending) != 0 || len(a.completions) != 0 ||
-		a.inboxCanWakeLocked() || len(a.history.nodes) == 0 {
+	if a.lifecycleErrorLocked(agentFirst) != nil || a.failed || a.suppressResume || a.reservedLocked() ||
+		a.queuedLocked() || len(a.history.nodes) == 0 {
 		a.idleSince = time.Time{}
 		return false
 	}
@@ -107,10 +106,10 @@ func (a *Session) wake(ctx context.Context) error {
 		s.mu.Unlock()
 		return nil
 	}
-	if s.closed || a.closed || a.deleting || a.ctx.Err() != nil {
+	if err := a.lifecycleErrorLocked(agentFirst); err != nil {
 		a.mu.Unlock()
 		s.mu.Unlock()
-		return ErrSessionClosed
+		return err
 	}
 	attempt := a.waking
 	if attempt == nil {
@@ -136,13 +135,15 @@ func (a *Session) restoreHibernated(attempt *wakeAttempt) {
 	history, err := a.readHibernated(a.ctx)
 
 	a.mu.Lock()
-	if err == nil && (a.closed || a.deleting || a.ctx.Err() != nil) {
-		err = ErrSessionClosed
-	}
-	a.residencyErr = err
-	if err == nil {
-		a.history = history
-		a.sleeping = false
+	// An ended agent stays cold and reports its ending, whatever the read returned.
+	if ended := a.lifecycleErrorLocked(agentFirst); ended != nil {
+		err = ended
+	} else {
+		a.residencyErr = err
+		if err == nil {
+			a.history = history
+			a.sleeping = false
+		}
 	}
 	a.waking = nil
 	attempt.err = err

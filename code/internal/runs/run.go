@@ -143,7 +143,7 @@ func (r *Execution) InterruptAdmission() (api.Run, error) {
 func (r *Execution) Run(ctx context.Context) (api.Run, error) {
 	e := r.inner
 	runner := workflow.NewRunner(e.session, func(step workflow.Progress) error {
-		return e.recordStep(api.RunStep{Path: step.Path, Status: api.RunStatus(step.Status), AgentIDs: step.AgentIDs, TaskIDs: step.TaskIDs, Result: step.Result, Error: step.Error})
+		return e.recordStep(api.RunStep{Path: step.Path, Status: runStatus(step.Status), AgentIDs: step.AgentIDs, TaskIDs: step.TaskIDs, Result: step.Result, Error: step.Error})
 	})
 	var output workflow.Values
 	var err error
@@ -154,7 +154,7 @@ func (r *Execution) Run(ctx context.Context) (api.Run, error) {
 		}
 	} else {
 		step := api.RunStep{Path: "/assignment", Status: api.RunRunning}
-		progress := workflow.Progress{Path: step.Path, Status: string(step.Status)}
+		progress := workflow.Progress{Path: step.Path, Status: workflow.Running}
 		if err = e.recordStep(step); err == nil {
 			var prompt string
 			prompt, err = workflow.AssignmentText(e.state.Request.Assignment, e.state.Request.Inputs)
@@ -218,16 +218,28 @@ func (e *execution) commit(record sessionstate.RunRecord) error {
 	return nil
 }
 
+// outcome reports finished work in the worker protocol.
 func outcome(ctx context.Context, err error) (api.RunStatus, string) {
-	switch {
-	case ctx.Err() != nil:
-		return api.RunCanceled, ctx.Err().Error()
-	case err == nil:
-		return api.RunSucceeded, ""
-	case errors.Is(err, workflow.ErrExhausted):
-		return api.RunUnsuccessful, err.Error()
+	status, message := workflow.Outcome(ctx, err)
+	return runStatus(status), message
+}
+
+// runStatus converts a workflow status to the worker protocol. A status without
+// a wire name is reported as failed rather than passed to clients.
+func runStatus(status workflow.Status) api.RunStatus {
+	switch status {
+	case workflow.Running:
+		return api.RunRunning
+	case workflow.Succeeded:
+		return api.RunSucceeded
+	case workflow.Unsuccessful:
+		return api.RunUnsuccessful
+	case workflow.Canceled:
+		return api.RunCanceled
+	case workflow.Failed:
+		return api.RunFailed
 	default:
-		return api.RunFailed, err.Error()
+		return api.RunFailed
 	}
 }
 

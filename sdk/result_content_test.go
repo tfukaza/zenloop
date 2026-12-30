@@ -76,6 +76,10 @@ func TestToolContentThroughNativeHooksAndBackground(t *testing.T) {
 			})
 			hooks := make(chan tool.Result, 1)
 			a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{target}, Callbacks: AgentCallbacks{AfterTool: []AfterToolCallback{func(c ToolResultContext) {
+				// A call that never ran, or failed, has no content to hand on.
+				if !c.Invoked || c.Err != nil {
+					return
+				}
 				hooks <- c.Result.Clone()
 				c.Result.Data[0] = '['
 				c.Result.Content[0].Text = "mutated"
@@ -127,7 +131,7 @@ func TestBridgeUsesRegisteredExecutionPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}, DeferredTools: []tool.Tool{scheduled}}, SessionConfig{})
+	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}, DeferredTools: []DeferredTool{{Tool: scheduled}}}, SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +213,7 @@ func TestBackgroundCompletionRetainsPartialContentInHistoryAndTranscript(t *test
 		t.Fatal(err)
 	}
 	defer a.Close(context.Background())
-	assignment, err := a.startTask("run background")
+	assignment, err := a.StartInputTask(UserMessage{Text: "run background"})
 	if err != nil {
 		t.Fatal(err)
 	}

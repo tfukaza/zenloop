@@ -1,26 +1,37 @@
+// Package broker implements the optional Unix-socket or authenticated TLS messaging service.
+// Inspired by Kaleado's https://github.com/Kaleado/nqueue and
+// https://github.com/Kaleado/nchat; independently implemented in Go.
 package broker
 
 import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
-	wire "github.com/tfukaza/zenloop/internal/brokerwire"
+	wire "github.com/tfukaza/zenloop/code/internal/brokerwire"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 )
 
 // Server owns the service listener and private Valkey instance. Restart with the
 // same configuration and DataDir to resume live clients; this does not restore
-// a crashed Zenloop process or transact with external conversation storage.
+// a crashed ZenLoop process or transact with external conversation storage.
 type Server struct {
 	cfg      Config
 	process  *valkeyProcess
@@ -101,7 +112,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Addr returns the bound service address.
+// Addr reports the Unix socket or the actual TCP address when the OS selects the port.
 func (s *Server) Addr() net.Addr { return s.listener.Addr() }
 
 // Done closes after service shutdown and owned-process cleanup finish.
@@ -444,4 +455,195 @@ func (s *Server) lifecycleLocked(client string) {
 		close(c.Runtime.lifecycle)
 		c.Runtime.lifecycle = make(chan struct{})
 	}
+}
+
+// Config is snapshotted at Start. Callback captures remain application-owned.
+// The service owns one namespace and private Valkey instance. Queue policy runs
+// here; remote consumption handlers run in the calling ZenLoop process.
+type Config struct {
+	// SocketPath selects the private same-user Unix transport.
+	SocketPath string
+	// ListenAddress selects the authenticated TLS transport instead of SocketPath.
+	ListenAddress string
+	// TLSConfig supplies static Certificates and ClientCAs. Keys must remain immutable.
+	TLSConfig *tls.Config
+	// AllowedClientIdentities lists exact URI SAN identities admitted over TLS.
+	AllowedClientIdentities []string
+	Namespace               string
+	DataDir                 string
+	ValkeyBinary            string
+	Messaging               messaging.Config
+	MaxClients              int
+	// MaxPendingChannelOperations bounds durable unsubscribe/delete wait state.
+	MaxPendingChannelOperations int
+	// HeartbeatInterval defaults to five seconds and LeaseDuration to sixty.
+	// Expiry fences the client and discards its registrations and pending inboxes.
+	HeartbeatInterval time.Duration
+	LeaseDuration     time.Duration
+	// MaxReadMessages and MaxReadBytes bound server batches. Smaller caller budgets
+	// still apply. Zero defaults to 64 and max(256 KiB, MaxMessageBytes).
+	MaxReadMessages int
+	MaxReadBytes    int
+}
+
+func (c *Config) resolve() error {
+	if err := c.Messaging.Validate(); err != nil {
+		return err
+	}
+	if err := c.resolveTransport(); err != nil {
+		return err
+	}
+	if c.DataDir == "" || c.ValkeyBinary == "" || c.MaxClients <= 0 || c.MaxPendingChannelOperations <= 0 || !filepath.IsAbs(c.DataDir) || !filepath.IsAbs(c.ValkeyBinary) {
+		return fmt.Errorf("%w: absolute data directory, Valkey executable and positive MaxClients/MaxPendingChannelOperations required", messaging.ErrInvalidArgument)
+	}
+	if c.Namespace == "" || len(c.Namespace) > 128 || !utf8.ValidString(c.Namespace) || strings.ContainsAny(c.Namespace, "{}\r\n") {
+		return fmt.Errorf("%w: namespace", messaging.ErrInvalidArgument)
+	}
+	if c.HeartbeatInterval == 0 {
+		c.HeartbeatInterval = 5 * time.Second
+	}
+	if c.LeaseDuration == 0 {
+		c.LeaseDuration = 60 * time.Second
+	}
+	if c.HeartbeatInterval <= 0 || c.LeaseDuration <= c.HeartbeatInterval || c.LeaseDuration > time.Duration(math.MaxInt64/2) {
+		return fmt.Errorf("%w: heartbeat must be positive and shorter than lease", messaging.ErrInvalidArgument)
+	}
+	if c.MaxReadMessages == 0 {
+		c.MaxReadMessages = 64
+	}
+	if c.MaxReadBytes == 0 {
+		c.MaxReadBytes = max(256<<10, c.Messaging.Limits.MaxMessageBytes)
+	}
+	if c.MaxReadMessages < 1 || c.MaxReadBytes < c.Messaging.Limits.MaxMessageBytes || c.MaxReadBytes > 16<<20 || c.MaxReadMessages > 16384 || c.Messaging.Limits.MaxMessageBytes > 16<<20 {
+		return fmt.Errorf("%w: bounded read limits (up to 16 MiB and 16384 messages) required", messaging.ErrInvalidArgument)
+	}
+	if c.Messaging.DefaultChannelUrgency == messaging.Unspecified {
+		c.Messaging.DefaultChannelUrgency = messaging.Normal
+	}
+	if c.Messaging.Limits.MaxChannels > ((64<<20)-(64<<10))/2048 || c.frameBytes() > 64<<20 {
+		return fmt.Errorf("%w: channel discovery response exceeds frame limit", messaging.ErrInvalidArgument)
+	}
+	if c.Messaging.DefaultUrgency == messaging.Unspecified {
+		c.Messaging.DefaultUrgency = messaging.Urgent
+	}
+	return nil
+}
+
+func (c Config) frameBytes() int64 {
+	return max(int64(2*max(c.MaxReadBytes, c.Messaging.Limits.MaxMessageBytes)+1024*c.MaxReadMessages+64<<10), int64(c.Messaging.Limits.MaxChannels)*2048+64<<10)
+}
+
+type peerIdentityKey struct{}
+
+func requestIdentity(ctx context.Context) string {
+	identity, _ := ctx.Value(peerIdentityKey{}).(string)
+	return identity
+}
+
+func (c *Config) resolveTransport() error {
+	invalid := func() error {
+		return fmt.Errorf("%w: select an absolute Unix socket or TLS listener with certificates, client CA and URI identity allowlist", messaging.ErrInvalidArgument)
+	}
+	if c.ListenAddress == "" {
+		if !filepath.IsAbs(c.SocketPath) || c.TLSConfig != nil || len(c.AllowedClientIdentities) != 0 {
+			return invalid()
+		}
+		return nil
+	}
+	if c.SocketPath != "" || c.TLSConfig == nil || len(c.TLSConfig.Certificates) == 0 || c.TLSConfig.ClientCAs == nil || len(c.AllowedClientIdentities) == 0 {
+		return invalid()
+	}
+	if _, _, err := net.SplitHostPort(c.ListenAddress); err != nil {
+		return invalid()
+	}
+	for _, id := range c.AllowedClientIdentities {
+		uri, err := url.Parse(id)
+		if err != nil || uri.Scheme == "" || uri.String() != id || uri.Fragment != "" {
+			return invalid()
+		}
+	}
+	// Only static certificate material is accepted; callbacks cannot replace verification.
+	input := c.TLSConfig
+	if input.GetConfigForClient != nil || input.GetCertificate != nil || input.VerifyConnection != nil || input.VerifyPeerCertificate != nil || input.InsecureSkipVerify {
+		return invalid()
+	}
+	certificates := make([]tls.Certificate, len(input.Certificates))
+	for i, certificate := range input.Certificates {
+		if len(certificate.Certificate) == 0 || certificate.PrivateKey == nil {
+			return invalid()
+		}
+		if _, err := x509.ParseCertificate(certificate.Certificate[0]); err != nil {
+			return invalid()
+		}
+		certificates[i] = certificate
+		certificates[i].SupportedSignatureAlgorithms = slices.Clone(certificate.SupportedSignatureAlgorithms)
+		certificates[i].Certificate = make([][]byte, len(certificate.Certificate))
+		for j, der := range certificate.Certificate {
+			certificates[i].Certificate[j] = slices.Clone(der)
+		}
+		certificates[i].Leaf = nil
+		certificates[i].OCSPStaple = slices.Clone(certificate.OCSPStaple)
+		certificates[i].SignedCertificateTimestamps = make([][]byte, len(certificate.SignedCertificateTimestamps))
+		for j, timestamp := range certificate.SignedCertificateTimestamps {
+			certificates[i].SignedCertificateTimestamps[j] = slices.Clone(timestamp)
+		}
+	}
+	c.AllowedClientIdentities = slices.Clone(c.AllowedClientIdentities)
+	c.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: certificates, ClientCAs: input.ClientCAs.Clone(), ClientAuth: tls.RequireAndVerifyClientCert, NextProtos: []string{"http/1.1"}}
+	c.TLSConfig.VerifyConnection = func(state tls.ConnectionState) error {
+		_, err := verifiedIdentity(state, c.AllowedClientIdentities)
+		return err
+	}
+	return nil
+}
+
+func (c Config) listen() (net.Listener, error) {
+	if c.ListenAddress != "" {
+		return tls.Listen("tcp", c.ListenAddress, c.TLSConfig)
+	}
+	if err := prepareSocket(c.SocketPath); err != nil {
+		return nil, err
+	}
+	listener, err := net.Listen("unix", c.SocketPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(c.SocketPath, 0600); err != nil {
+		listener.Close()
+		return nil, err
+	}
+	return listener, nil
+}
+
+func verifiedIdentity(state tls.ConnectionState, allowed []string) (string, error) {
+	if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
+		return "", errors.New("verified client certificate required")
+	}
+	uris := state.PeerCertificates[0].URIs
+	if len(uris) != 1 || !slices.Contains(allowed, uris[0].String()) {
+		return "", errors.New("client identity is not allowed")
+	}
+	return uris[0].String(), nil
+}
+
+func (s *Server) peerIdentity(r *http.Request) (string, error) {
+	if s.cfg.ListenAddress == "" {
+		return "", nil
+	}
+	if r.TLS == nil {
+		return "", messaging.ErrDenied
+	}
+	return verifiedIdentity(*r.TLS, s.cfg.AllowedClientIdentities)
+}
+
+// hostOperation runs under the store lock, including lifecycle continuations.
+func (s *Server) hostOperation(r wire.Request) bool {
+	if r.Kind == "host_queues" || r.Kind == "begin_host_delete" {
+		return true
+	}
+	if r.Kind == "finish_channel" || r.Kind == "cancel_channel" {
+		p := s.store.pending[r.Token]
+		return p != nil && p.Kind == "begin_host_delete"
+	}
+	return false
 }

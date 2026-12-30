@@ -11,7 +11,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
@@ -44,7 +44,7 @@ func run() error {
 	if _, err := files.WriteText(ctx, "example.txt", "one\ntwo\n"); err != nil {
 		return err
 	}
-	registry, err := tool.NewRegistry([]tool.Tool{builtin.EditFile{}, builtin.ReadFile{MaxBytes: 7}, builtin.Search{}, builtin.Glob{}})
+	registry, err := tool.NewRegistry([]tool.Tool{filetools.EditFile{}, filetools.ReadFile{MaxBytes: 7}, filetools.Search{}, filetools.Glob{}})
 	if err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		var page builtin.ReadFileOutput
+		var page filetools.ReadFileOutput
 		if err := json.Unmarshal(data.Data, &page); err != nil {
 			return err
 		}

@@ -34,7 +34,7 @@ single-arm latency observations from different runs.
 
 The pilot used one refresh cadence and a fixed system breakpoint.
 It supports this four-minute refresh for a six-minute wait. It leaves
-the optimal margin and Zenloop live conversation replay unmeasured.
+the optimal margin and ZenLoop live conversation replay unmeasured.
 
 ## Spend and records
 
@@ -85,5 +85,5 @@ establish an optimal margin. Before another run, record scheduled versus
 actual dispatch and flag missed timing windows before sending billable
 refreshes. The pilot used repeated slices of `SPEC.md` to reach its target
 sizes and a fixed system breakpoint. Its result applies to the measured
-API request shape. A benchmark of live Zenloop transcript replay would
+API request shape. A benchmark of live ZenLoop transcript replay would
 need to exercise the actual conversation breakpoint.

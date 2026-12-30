@@ -1,6 +1,6 @@
 ---
 name: design-agentic-tests
-description: Design controlled agent experiments for consequential Zenloop choices affecting task success, tool use, context, inference cost, or latency. Use when evaluating a key agent-facing design choice; routine refactors need ordinary tests.
+description: Design controlled agent experiments for consequential ZenLoop choices affecting task success, tool use, context, inference cost, or latency. Use when evaluating a key agent-facing design choice; routine refactors need ordinary tests.
 ---
 
 # Design agentic tests

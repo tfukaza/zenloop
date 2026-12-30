@@ -13,8 +13,11 @@ import (
 
 	"github.com/tfukaza/zenloop/code/broker"
 	"github.com/tfukaza/zenloop/code/brokerclient"
-	"github.com/tfukaza/zenloop/internal/brokerwire"
+	wire "github.com/tfukaza/zenloop/code/internal/brokerwire"
+	"github.com/tfukaza/zenloop/sdk"
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/model"
 )
 
 func TestLostMutationReplies(t *testing.T) {
@@ -31,7 +34,7 @@ func TestLostMutationReplies(t *testing.T) {
 	c := remoteClient(t, proxy.socket, g.cfg.Namespace)
 	a := registered(t, c, "a")
 	fault := proxy.arm(t, "publish", false)
-	receipt := published(t, a, a.Inbox(), "once", messaging.Normal)
+	receipt := sent(t, a, a.ID(), "once", messaging.Normal)
 	await(t, fault.reached)
 	if afterCalls.Load() != 1 {
 		t.Fatalf("publication observer replayed: %d", afterCalls.Load())
@@ -70,7 +73,7 @@ func TestCanceledConsumerReplyReleasesReservation(t *testing.T) {
 				first = proxy.arm(t, "begin_consume", true)
 				first.pass = true
 			} else {
-				published(t, a, a.Inbox(), "retained", messaging.Normal)
+				sent(t, a, a.ID(), "retained", messaging.Normal)
 				fault = proxy.arm(t, kind, true)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
@@ -85,7 +88,7 @@ func TestCanceledConsumerReplyReleasesReservation(t *testing.T) {
 			if first != nil {
 				await(t, first.reached)
 				sender := registered(t, g.client(t), "sender")
-				published(t, sender, a.Inbox(), "retained", messaging.Normal)
+				sent(t, sender, a.ID(), "retained", messaging.Normal)
 				fault = proxy.arm(t, kind, true)
 				first.once.Do(func() { close(first.release) })
 			}
@@ -121,55 +124,64 @@ func TestRawOperationReplayAndOwnership(t *testing.T) {
 	opened := rawOpen(t, g)
 	req := credentials(g, opened, 1, "register")
 	req.AgentID = []byte("a")
-	first := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req)
+	first := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req)
 	if first.Code != "" || first.Inbox == "" {
 		t.Fatalf("register: %+v", first)
 	}
-	duplicate := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req)
+	duplicate := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req)
 	if !reflect.DeepEqual(first, duplicate) {
 		t.Fatalf("replayed outcome: %+v / %+v", first, duplicate)
 	}
 	changed := req
 	changed.AgentID = []byte("altered")
-	if result := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, changed); result.Code == "" {
+	if result := rawCall(t, g.cfg.SocketPath, wire.OperationPath, changed); result.Code == "" {
 		t.Fatal("changed replay accepted")
 	}
 	other := rawOpen(t, g)
 	foreign := credentials(g, other, 1, "publish")
 	foreign.AgentID = []byte("a")
 	foreign.Inbox = first.Inbox
-	foreign.Queue = first.Inbox
-	foreign.Outgoing = brokerwire.Outgoing{Body: []byte("forged")}
-	if r := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, foreign); r.Code == "" {
+	foreign.RecipientID = []byte("a")
+	foreign.Outgoing = wire.Outgoing{Body: []byte("forged")}
+	if r := rawCall(t, g.cfg.SocketPath, wire.OperationPath, foreign); r.Code == "" {
 		t.Fatal("foreign session impersonated registration")
 	}
+	alternate := registered(t, g.client(t), "alternate")
 	req = credentials(g, opened, 2, "publish")
 	req.AgentID = []byte("a")
 	req.Inbox = first.Inbox
-	req.Queue = first.Inbox
-	req.Outgoing = brokerwire.Outgoing{Body: []byte("only once")}
-	publication := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req)
+	req.RecipientID = []byte("a")
+	req.Outgoing = wire.Outgoing{Body: []byte("only once")}
+	publication := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req)
 	if publication.Code != "" || publication.Receipt.MessageID == "" {
 		t.Fatalf("publication: %+v", publication)
 	}
-	if again := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req); !reflect.DeepEqual(again, publication) {
+	if again := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req); !reflect.DeepEqual(again, publication) {
 		t.Fatalf("publication replay: %+v", again)
+	}
+	changed = req
+	changed.RecipientID = []byte(alternate.ID())
+	if result := rawCall(t, g.cfg.SocketPath, wire.OperationPath, changed); result.Code != wire.Stale {
+		t.Fatalf("replay with changed recipient: %+v", result)
+	}
+	if ms := pending(t, alternate); len(ms) != 0 {
+		t.Fatalf("replay reached an alternate recipient: %+v", ms)
 	}
 	old := credentials(g, opened, 1, "register")
 	old.AgentID = []byte("a")
-	if r := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, old); r.Code == "" {
+	if r := rawCall(t, g.cfg.SocketPath, wire.OperationPath, old); r.Code == "" {
 		t.Fatal("retired sequence executed again")
 	}
 	req = credentials(g, opened, 3, "peek")
 	req.AgentID = []byte("a")
 	req.Inbox = first.Inbox
 	req.Read = readOptions()
-	if r := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req); r.Code != "" || len(r.Messages) != 1 || r.Messages[0].ID != publication.Receipt.MessageID {
+	if r := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req); r.Code != "" || len(r.Messages) != 1 || r.Messages[0].ID != publication.Receipt.MessageID {
 		t.Fatalf("replay duplicated queue: %+v", r)
 	}
-	req = credentials(g, opened, brokerwire.MaxSequence+1, "register")
+	req = credentials(g, opened, wire.MaxSequence+1, "register")
 	req.AgentID = []byte("overflow")
-	if r := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req); r.Code == "" {
+	if r := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req); r.Code == "" {
 		t.Fatal("imprecise overflowing sequence accepted")
 	}
 }
@@ -179,29 +191,29 @@ func TestRawResolveOnlyDoesNotPublish(t *testing.T) {
 	opened := rawOpen(t, g)
 	req := credentials(g, opened, 1, "register")
 	req.AgentID = []byte("a")
-	registered := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req)
+	registered := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req)
 	if registered.Code != "" {
 		t.Fatal(registered.Code)
 	}
 	req = credentials(g, opened, 2, "publish")
 	req.AgentID = []byte("a")
 	req.Inbox = registered.Inbox
-	req.Queue = registered.Inbox
+	req.RecipientID = []byte("a")
 	req.Outgoing.Body = []byte("must never arrive")
 	req.ResolveOnly = true
-	canceled := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req)
+	canceled := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req)
 	if !errors.Is(canceled.Error(), context.Canceled) {
 		t.Fatalf("unapplied cancellation: %+v", canceled)
 	}
 	req.ResolveOnly = false
-	if again := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req); !reflect.DeepEqual(again, canceled) {
+	if again := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req); !reflect.DeepEqual(again, canceled) {
 		t.Fatalf("canceled operation executed: %+v", again)
 	}
 	req = credentials(g, opened, 3, "peek")
 	req.AgentID = []byte("a")
 	req.Inbox = registered.Inbox
 	req.Read = readOptions()
-	if r := rawCall(t, g.cfg.SocketPath, brokerwire.OperationPath, req); r.Code != "" || len(r.Messages) != 0 {
+	if r := rawCall(t, g.cfg.SocketPath, wire.OperationPath, req); r.Code != "" || len(r.Messages) != 0 {
 		t.Fatalf("canceled publish retained: %+v", r)
 	}
 }
@@ -211,7 +223,7 @@ func TestServiceProcessCrashResumesActiveSave(t *testing.T) {
 	process := crashableService(t, g)
 	c := g.client(t)
 	a := registered(t, c, "a")
-	r := published(t, a, a.Inbox(), "durable", messaging.Normal)
+	r := sent(t, a, a.ID(), "durable", messaging.Normal)
 	entered := make(chan struct{})
 	release, open := unblock(t)
 	done := make(chan error, 1)
@@ -249,14 +261,14 @@ func TestServiceProcessCrashResumesActiveSave(t *testing.T) {
 	if ms := pending(t, a); len(ms) != 0 {
 		t.Fatalf("saved message replayed after restart: %+v", ms)
 	}
-	published(t, a, a.Inbox(), "still registered", messaging.Normal)
+	sent(t, a, a.ID(), "still registered", messaging.Normal)
 }
 
 func TestValkeyCrashRestoresAcknowledgedPublication(t *testing.T) {
 	g := startBroker(t, nil)
 	c := g.client(t)
 	a := registered(t, c, "a")
-	r := published(t, a, a.Inbox(), "persist before reply", messaging.Normal)
+	r := sent(t, a, a.ID(), "persist before reply", messaging.Normal)
 	pid := valkeyPID(t, g)
 	p, err := os.FindProcess(pid)
 	if err != nil {
@@ -279,21 +291,21 @@ func TestCloseOneClientPreservesAnother(t *testing.T) {
 	workerClient := g.client(t)
 	lead := registered(t, leadClient, "lead")
 	worker := registered(t, workerClient, "worker")
-	r := published(t, lead, worker.Inbox(), "survives publisher", messaging.Unspecified)
+	r := sent(t, lead, worker.ID(), "survives publisher", messaging.Unspecified)
 	if err := leadClient.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if ms := pending(t, worker); len(ms) != 1 || ms[0].ID != r.MessageID {
 		t.Fatalf("client close affected recipient: %+v", ms)
 	}
-	if _, err := lead.Publish(t.Context(), worker.Inbox(), messaging.Outgoing{}); !errors.Is(err, messaging.ErrClosed) {
+	if _, err := lead.Send(t.Context(), worker.ID(), messaging.Outgoing{}); !errors.Is(err, messaging.ErrClosed) {
 		t.Fatalf("closed client: %v", err)
 	}
-	id := channelSubscribe(t, worker, "team", messaging.ChannelOptions{})
-	if qs, err := worker.Queues(t.Context()); err != nil || len(qs) != 1 || qs[0].ID != id {
+	id := channelCreate(t, worker, "team", messaging.ChannelOptions{})
+	if qs, err := worker.Channels(t.Context()); err != nil || len(qs) != 1 || qs[0].ID != id {
 		t.Fatalf("channel discovery after other client closed: %+v %v", qs, err)
 	}
-	if err := worker.DeleteQueue(t.Context(), id, messaging.DeleteOptions{}); err != nil {
+	if err := worker.DeleteChannel(t.Context(), id, messaging.DeleteChannelOptions{}); err != nil {
 		t.Fatalf("channel deletion after other client closed: %v", err)
 	}
 }
@@ -383,7 +395,7 @@ func TestServiceRestartReconcilesLostPublish(t *testing.T) {
 	}
 	result := make(chan outcome, 1)
 	go func() {
-		r, err := a.Publish(t.Context(), a.Inbox(), messaging.Outgoing{Body: "durable outcome"})
+		r, err := a.Send(t.Context(), a.ID(), messaging.Outgoing{Body: "durable outcome"})
 		result <- outcome{r, err}
 	}()
 	await(t, publication.reached)
@@ -431,7 +443,7 @@ func TestCanceledPublicationHookKeepsSequenceUsable(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.Publish(ctx, a.Inbox(), messaging.Outgoing{Body: "cancel before commit"})
+		_, err := a.Send(ctx, a.ID(), messaging.Outgoing{Body: "cancel before commit"})
 		done <- err
 	}()
 	await(t, entered)
@@ -439,7 +451,7 @@ func TestCanceledPublicationHookKeepsSequenceUsable(t *testing.T) {
 	if err := doneError(t, done); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled hook: %v", err)
 	}
-	r := published(t, a, a.Inbox(), "next operation", messaging.Normal)
+	r := sent(t, a, a.ID(), "next operation", messaging.Normal)
 	select {
 	case got := <-outcomes:
 		if !errors.Is(got.Err, context.Canceled) || !strings.Contains(got.Err.Error(), "prepare publish callback") || got.Receipt != (messaging.Receipt{}) {
@@ -469,7 +481,7 @@ func TestLargeHandlerErrorRetainsDelivery(t *testing.T) {
 	g := startBroker(t, nil)
 	c := g.client(t)
 	a := registered(t, c, "a")
-	receipt := published(t, a, a.Inbox(), "retain after large error", messaging.Normal)
+	receipt := sent(t, a, a.ID(), "retain after large error", messaging.Normal)
 	failure := errors.New(strings.Repeat("failure", 100000))
 	n, err := a.Consume(t.Context(), readOptions(), func(context.Context, []messaging.Message) error { return failure })
 	if n != 0 || !errors.Is(err, failure) {
@@ -500,7 +512,7 @@ func TestUnresolvedPublishReportsUnknownOutcome(t *testing.T) {
 	fault := proxy.arm(t, "publish", true)
 	done := make(chan error, 1)
 	go func() {
-		_, err := sender.Publish(t.Context(), receiver.Inbox(), messaging.Outgoing{Body: "uncertain but retained"})
+		_, err := sender.Send(t.Context(), receiver.ID(), messaging.Outgoing{Body: "uncertain but retained"})
 		done <- err
 	}()
 	await(t, fault.reached)
@@ -531,5 +543,473 @@ func assertConsumeAwaitingCleanup(t *testing.T, done <-chan error) {
 	case <-timer.C:
 	case <-t.Context().Done():
 		t.Fatal("test canceled while awaiting joined cleanup")
+	}
+}
+
+func payloadCount(t *testing.T, g *brokerFixture) int64 {
+	t.Helper()
+	c := privateValkey(t, g)
+	defer c.Close()
+	n, err := c.Do(t.Context(), c.B().Hlen().Key("zlc-broker:{"+g.cfg.Namespace+"}:bodies").Build()).AsInt64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestChannelLostRepliesPreserveIdentityAndFanout(t *testing.T) {
+	g := startBroker(t, nil)
+	proxy := newFaultProxy(t, g)
+	c := remoteClient(t, proxy.socket, g.cfg.Namespace)
+	owner := registered(t, c, "owner")
+	otherClient := g.client(t)
+	other := registered(t, otherClient, "other")
+	late := registered(t, otherClient, "late")
+	createFault := proxy.arm(t, "create_channel", false)
+	id := channelCreate(t, owner, "team", messaging.ChannelOptions{})
+	await(t, createFault.reached)
+	if id != createFault.result.Queue || queueInfo(t, c, id).Subscribers != 1 {
+		t.Fatal("create replay changed the channel ID or membership")
+	}
+	channelSubscribe(t, other, "team", messaging.ChannelOptions{})
+	publishFault := proxy.arm(t, "publish", true)
+	type publishResult struct {
+		receipt messaging.Receipt
+		err     error
+	}
+	done := make(chan publishResult, 1)
+	go func() {
+		r, err := owner.Publish(t.Context(), id, messaging.Outgoing{Body: "one"})
+		done <- publishResult{r, err}
+	}()
+	await(t, publishFault.reached)
+	channelSubscribe(t, late, "team", messaging.ChannelOptions{})
+	publishFault.once.Do(func() { close(publishFault.release) })
+	select {
+	case result := <-done:
+		if result.err != nil || result.receipt.MessageID != publishFault.result.Receipt.MessageID || result.receipt.Recipients != 1 {
+			t.Fatalf("changed publication receipt %+v %v", result.receipt, result.err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("publication replay blocked")
+	}
+	channelBodies(t, owner)
+	channelBodies(t, other, "one")
+	channelBodies(t, late)
+	if n := payloadCount(t, g); n != 1 {
+		t.Fatalf("shared publication payload count %d", n)
+	}
+}
+
+func TestReadReplayPinsOutliveChannelDeletion(t *testing.T) {
+	g := startBroker(t, nil)
+	ownerClient := g.client(t)
+	owner := registered(t, ownerClient, "owner")
+	proxy := newFaultProxy(t, g)
+	readerClient := remoteClient(t, proxy.socket, g.cfg.Namespace)
+	reader := registered(t, readerClient, "reader")
+	id := channelCreate(t, owner, "team", messaging.ChannelOptions{})
+	channelSubscribe(t, reader, "team", messaging.ChannelOptions{})
+	sent := broadcast(t, owner, id, string([]byte{0xff, 0, 'p'}), 1)
+	fault := proxy.arm(t, "peek", true)
+	type result struct {
+		messages []messaging.Message
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() { ms, err := reader.Peek(t.Context(), readOptions()); done <- result{ms, err} }()
+	await(t, fault.reached)
+	if fault.result.Code != "" || len(fault.result.Messages) != 1 {
+		t.Fatalf("read not persisted %+v", fault.result)
+	}
+	if err := ownerClient.DeleteChannel(t.Context(), id, messaging.DeleteChannelOptions{Discard: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 1 {
+		t.Fatalf("unacknowledged read lost payload: %d", n)
+	}
+	newID := channelCreate(t, owner, "team", messaging.ChannelOptions{})
+	if newID == id {
+		t.Fatal("queue ID reused")
+	}
+	fault.once.Do(func() { close(fault.release) })
+	select {
+	case r := <-done:
+		if r.err != nil || len(r.messages) != 1 || r.messages[0].ID != sent.MessageID || r.messages[0].Queue != id || r.messages[0].Body != string([]byte{0xff, 0, 'p'}) {
+			t.Fatalf("replayed read %+v %v", r.messages, r.err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("read replay blocked")
+	}
+	if _, err := readerClient.Channels(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 0 {
+		t.Fatalf("acknowledged read retained payload: %d", n)
+	}
+	if q := queueInfo(t, ownerClient, newID); q.Closing || q.Subscribers != 1 {
+		t.Fatal("late replay affected recreated channel")
+	}
+}
+
+func TestReplacingReadPinsAndMixedBatches(t *testing.T) {
+	g := startBroker(t, nil)
+	c := g.client(t)
+	lead := registered(t, c, "lead")
+	owner := registered(t, c, "owner")
+	other := registered(t, g.client(t), "other")
+	id := channelCreate(t, owner, "team", messaging.ChannelOptions{})
+	channelSubscribe(t, other, "team", messaging.ChannelOptions{})
+	sent(t, lead, owner.ID(), "direct", messaging.Normal)
+	sent := broadcast(t, lead, id, "shared", 2)
+	for range 4 {
+		ms := channelBodies(t, owner, "direct", "shared")
+		if ms[1].ID != sent.MessageID || ms[1].Queue != id {
+			t.Fatal("read replacement changed identity")
+		}
+		if n := payloadCount(t, g); n != 2 {
+			t.Fatalf("repeated read grew/misreleased payloads %d", n)
+		}
+	}
+	if _, err := owner.Consume(t.Context(), readOptions(), func(_ context.Context, ms []messaging.Message) error {
+		if len(ms) != 2 || ms[0].Queue != owner.Inbox() || ms[1].Queue != id {
+			return errors.New("lost mixed destination")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 1 {
+		t.Fatalf("direct payload not released %d", n)
+	}
+	channelBodies(t, other, "shared")
+	if err := c.DeleteChannel(t.Context(), id, messaging.DeleteChannelOptions{Discard: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 1 {
+		t.Fatalf("other client's peek pin not retained %d", n)
+	}
+	if err := otherClientAck(t, other); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 0 {
+		t.Fatalf("last read pin not released %d", n)
+	}
+}
+
+// A new empty Peek acknowledges the prior result while preserving the same handle.
+func otherClientAck(t *testing.T, a messaging.Agent) error {
+	t.Helper()
+	ms, err := a.Peek(t.Context(), readOptions())
+	if err == nil && len(ms) != 0 {
+		return fmt.Errorf("expected empty inbox %+v", ms)
+	}
+	return err
+}
+
+type rawAgent struct {
+	g        *brokerFixture
+	opened   wire.Response
+	sequence uint64
+	id       string
+	inbox    messaging.QueueID
+}
+
+func newRawAgent(t *testing.T, g *brokerFixture, id string) *rawAgent {
+	t.Helper()
+	a := &rawAgent{g: g, opened: rawOpen(t, g), id: id}
+	r := a.call(t, "register", nil)
+	if r.Code != "" {
+		t.Fatal(r.Code)
+	}
+	a.inbox = r.Inbox
+	return a
+}
+func (a *rawAgent) call(t *testing.T, kind string, edit func(*wire.Request)) wire.Response {
+	t.Helper()
+	a.sequence++
+	r := credentials(a.g, a.opened, a.sequence, kind)
+	r.AgentID = []byte(a.id)
+	r.Inbox = a.inbox
+	if edit != nil {
+		edit(&r)
+	}
+	return rawCall(t, a.g.cfg.SocketPath, wire.OperationPath, r)
+}
+
+func TestCreateReplayAndDuplicate(t *testing.T) {
+	g := startBroker(t, nil)
+	owner := newRawAgent(t, g, "owner")
+	request := credentials(g, owner.opened, owner.sequence+1, "create_channel")
+	request.AgentID, request.Inbox, request.Name = []byte(owner.id), owner.inbox, "review"
+	first := rawCall(t, g.cfg.SocketPath, wire.OperationPath, request)
+	if first.Code != "" || first.Queue == "" {
+		t.Fatalf("create: %+v", first)
+	}
+	g.stop(t)
+	g.start(t)
+	replay := rawCall(t, g.cfg.SocketPath, wire.OperationPath, request)
+	if replay.Code != "" || replay.Queue != first.Queue {
+		t.Fatalf("create replay: %+v, want channel %q", replay, first.Queue)
+	}
+	request.Sequence++
+	if duplicate := rawCall(t, g.cfg.SocketPath, wire.OperationPath, request); duplicate.Queue != "" || !errors.Is(duplicate.Error(), messaging.ErrConflict) {
+		t.Fatalf("fresh duplicate: %+v", duplicate)
+	}
+	if q := queueInfo(t, g.client(t), first.Queue); q.OwnerID != owner.id || q.Subscribers != 1 {
+		t.Fatalf("channel after replay: %+v", q)
+	}
+}
+
+func TestLifecycleTokensAndTransientFence(t *testing.T) {
+	for _, outcome := range []string{"reopened", "deleted"} {
+		t.Run(outcome, func(t *testing.T) {
+			g := startBroker(t, nil)
+			a := newRawAgent(t, g, "a")
+			foreign := newRawAgent(t, g, "foreign")
+			r := a.call(t, "create_channel", func(q *wire.Request) { q.Name = "team"; yes := true; q.Options = &messaging.ChannelOptions{Echo: &yes} })
+			if r.Code != "" {
+				t.Fatal(r.Code)
+			}
+			id := r.Queue
+			if r = a.call(t, "publish", func(q *wire.Request) { q.Queue = id; q.Outgoing.Body = []byte("held") }); r.Code != "" {
+				t.Fatal(r.Code)
+			}
+			if r = a.call(t, "begin_consume", func(q *wire.Request) { q.Token = "save"; q.Read = readOptions() }); r.Code != "" || len(r.Messages) != 1 {
+				t.Fatalf("save %+v", r)
+			}
+			if r = a.call(t, "begin_unsubscribe", func(q *wire.Request) { q.Queue = id; q.Token = "leave" }); r.Code != "" || !r.Pending {
+				t.Fatalf("leave %+v", r)
+			}
+			if r = a.call(t, "begin_unsubscribe", func(q *wire.Request) { q.Queue = id; q.Token = "leave" }); !errors.Is(r.Error(), messaging.ErrConflict) {
+				t.Fatalf("duplicate leave token %+v", r)
+			}
+			if r = a.call(t, "finish_channel", func(q *wire.Request) { q.Queue = id; q.Token = "leave" }); r.Code != "" || !r.Pending {
+				t.Fatalf("duplicate begin canceled original intent %+v", r)
+			}
+			if r = foreign.call(t, "cancel_channel", func(q *wire.Request) { q.Token = "leave"; q.Queue = id }); r.Code == "" {
+				t.Fatal("foreign client canceled lifecycle token")
+			}
+			if r = a.call(t, "begin_delete", func(q *wire.Request) {
+				q.Queue = id
+				q.Token = "delete"
+				q.Delete = &wire.DeleteOptions{Discard: true}
+			}); r.Code != "" || !r.Pending {
+				t.Fatalf("delete %+v", r)
+			}
+			if outcome == "reopened" {
+				if r = a.call(t, "cancel_channel", func(q *wire.Request) { q.Token = "delete"; q.Queue = id }); r.Code != "" {
+					t.Fatal(r.Code)
+				}
+			} else {
+				if r = a.call(t, "abort_consume", func(q *wire.Request) { q.Token = "save" }); r.Code != "" {
+					t.Fatal(r.Code)
+				}
+				if r = a.call(t, "finish_channel", func(q *wire.Request) { q.Token = "delete"; q.Queue = id }); r.Code != "" || r.Pending {
+					t.Fatalf("finish delete %+v", r)
+				}
+			}
+			if r = a.call(t, "finish_channel", func(q *wire.Request) { q.Token = "leave"; q.Queue = id }); !errors.Is(r.Error(), messaging.ErrChannelClosing) {
+				t.Fatalf("forgot transient fence %+v", r)
+			}
+			if outcome == "reopened" {
+				if r = a.call(t, "abort_consume", func(q *wire.Request) { q.Token = "save" }); r.Code != "" {
+					t.Fatal(r.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestChannelReadResultPinsReleasedByExpiry(t *testing.T) {
+	g := startBroker(t, func(c *broker.Config) {
+		c.HeartbeatInterval = 100 * time.Millisecond
+		c.LeaseDuration = 600 * time.Millisecond
+	})
+	admin := g.client(t)
+	owner := registered(t, admin, "owner")
+	id := channelCreate(t, owner, "team", messaging.ChannelOptions{})
+	abandoned := newRawAgent(t, g, "abandoned")
+	if r := abandoned.call(t, "subscribe", func(q *wire.Request) { q.Name = "team" }); r.Code != "" {
+		t.Fatal(r.Code)
+	}
+	broadcast(t, owner, id, "orphan read", 1)
+	if r := abandoned.call(t, "peek", func(q *wire.Request) { q.Read = readOptions() }); r.Code != "" || len(r.Messages) != 1 {
+		t.Fatalf("peek %+v", r)
+	}
+	if err := admin.DeleteChannel(t.Context(), id, messaging.DeleteChannelOptions{Discard: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 1 {
+		t.Fatal("missing replay pin", n)
+	}
+	timer := time.NewTimer(2 * g.cfg.LeaseDuration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+	if n := payloadCount(t, g); n != 0 {
+		t.Fatal("expired replay pin leaked", n)
+	}
+	if _, err := admin.Channels(t.Context()); err != nil {
+		t.Fatal("live admin expired", err)
+	}
+}
+
+type capturingBroker struct {
+	messaging.Broker
+	registered chan messaging.Agent
+}
+
+func (b capturingBroker) Register(ctx context.Context, id string) (messaging.Agent, error) {
+	a, err := b.Broker.Register(ctx, id)
+	if err == nil {
+		b.registered <- a
+	}
+	return a, err
+}
+
+func TestBroadcastReceivesOneCopyPerSDKSession(t *testing.T) {
+	g := startBroker(t, nil)
+	host := g.client(t)
+	broker := capturingBroker{Broker: host, registered: make(chan messaging.Agent, 2)}
+	lead := registered(t, host, "lead")
+	var sessions []*sdk.Session
+	var requests []chan model.Request
+	var counts []*atomic.Int32
+	var id messaging.QueueID
+	for range 2 {
+		calls := &atomic.Int32{}
+		received := make(chan model.Request, 1)
+		s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: deliveryModel{received: received, calls: calls}}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close(context.Background()) })
+		a := <-broker.registered
+		if id == "" {
+			id = channelCreate(t, a, "team", messaging.ChannelOptions{})
+		} else {
+			channelSubscribe(t, a, "team", messaging.ChannelOptions{})
+		}
+		sessions = append(sessions, s)
+		requests = append(requests, received)
+		counts = append(counts, calls)
+	}
+	sent := broadcast(t, lead, id, "exact team payload", 2)
+	for _, received := range requests {
+		select {
+		case request := <-received:
+			if request.Messages().Len() != 1 || request.Messages().At(0).Role() != model.User || strings.Count(request.Messages().At(0).Text(), "exact team payload") != 1 || !strings.Contains(request.Messages().At(0).Text(), string(sent.MessageID)) || !strings.Contains(request.Messages().At(0).Text(), string(id)) {
+				t.Fatalf("wrong delivered team conversation: %+v", request.Messages())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("broadcast did not schedule each agent")
+		}
+	}
+	if err := host.DeleteChannel(t.Context(), id, messaging.DeleteChannelOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range sessions {
+		if err := s.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if counts[i].Load() != 1 || len(s.Tasks()) != 1 || s.History().Len() != 2 || !strings.Contains(s.History().At(0).Text(), "exact team payload") {
+			t.Fatal("channel deletion changed delivered history or repeated inference")
+		}
+	}
+}
+
+func TestReplayPinsDoNotChargePendingQuota(t *testing.T) {
+	g := startBroker(t, func(c *broker.Config) {
+		c.Messaging.Limits.MaxPendingMessages = 1
+		c.Messaging.Limits.MaxPendingBytes = 3
+	})
+	host := g.client(t)
+	owner := registered(t, host, "owner")
+	reader := newRawAgent(t, g, "reader")
+	id := channelCreate(t, owner, "team", messaging.ChannelOptions{})
+	if r := reader.call(t, "subscribe", func(q *wire.Request) { q.Name = "team" }); r.Code != "" {
+		t.Fatal(r.Code)
+	}
+	broadcast(t, owner, id, "old", 1)
+	if r := reader.call(t, "peek", func(q *wire.Request) { q.Read = readOptions() }); r.Code != "" || len(r.Messages) != 1 {
+		t.Fatalf("pinned read %+v", r)
+	}
+	if err := host.DeleteChannel(t.Context(), id, messaging.DeleteChannelOptions{Discard: true}); err != nil {
+		t.Fatal(err)
+	}
+	sent(t, owner, owner.ID(), "new", messaging.Normal)
+	if n := payloadCount(t, g); n != 2 {
+		t.Fatalf("expected retained replay and new pending payload, got %d", n)
+	}
+	if r := reader.call(t, "queues", nil); r.Code != "" {
+		t.Fatal(r.Code)
+	}
+	if n := payloadCount(t, g); n != 1 {
+		t.Fatalf("read acknowledgment did not free replay pin: %d", n)
+	}
+	if _, err := owner.Consume(t.Context(), readOptions(), func(context.Context, []messaging.Message) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 0 {
+		t.Fatalf("last payload leaked: %d", n)
+	}
+}
+
+func TestExpiredOwnerReopensFenceAndPreservesChannel(t *testing.T) {
+	g := startBroker(t, func(c *broker.Config) {
+		c.HeartbeatInterval = 100 * time.Millisecond
+		c.LeaseDuration = 800 * time.Millisecond
+	})
+	owner := newRawAgent(t, g, "gone")
+	created := owner.call(t, "create_channel", func(q *wire.Request) { q.Name = "team" })
+	if created.Code != "" {
+		t.Fatal(created.Code)
+	}
+	id := created.Queue
+	live := g.client(t)
+	reader := registered(t, live, "reader")
+	lead := registered(t, live, "lead")
+	channelSubscribe(t, reader, "team", messaging.ChannelOptions{})
+	sent := broadcast(t, lead, id, "survives owner expiry", 2)
+	if r := owner.call(t, "begin_consume", func(q *wire.Request) { q.Token = "save"; q.Read = readOptions() }); r.Code != "" || len(r.Messages) != 1 {
+		t.Fatalf("owner save %+v", r)
+	}
+	if r := owner.call(t, "begin_delete", func(q *wire.Request) {
+		q.Queue = id
+		q.Token = "delete"
+		q.Delete = &wire.DeleteOptions{Discard: true}
+	}); r.Code != "" || !r.Pending {
+		t.Fatalf("owner deletion %+v", r)
+	}
+	timer := time.NewTimer(2 * g.cfg.LeaseDuration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+	q := queueInfo(t, live, id)
+	if q.Closing || q.OwnerID != "gone" || q.Subscribers != 1 {
+		t.Fatalf("expired owner changed channel %+v", q)
+	}
+	ms := channelBodies(t, reader, "survives owner expiry")
+	if ms[0].ID != sent.MessageID {
+		t.Fatal("other delivery identity changed")
+	}
+	if r := owner.call(t, "finish_channel", func(q *wire.Request) { q.Queue = id; q.Token = "delete" }); r.Code != wire.Expired {
+		t.Fatalf("expired lifecycle revived %+v", r)
+	}
+	if _, err := reader.Consume(t.Context(), readOptions(), func(context.Context, []messaging.Message) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if n := payloadCount(t, g); n != 0 {
+		t.Fatalf("expired owner retained payload references %d", n)
+	}
+	if err := live.DeleteChannel(t.Context(), id, messaging.DeleteChannelOptions{}); err != nil {
+		t.Fatal("host could not delete orphan", err)
 	}
 }

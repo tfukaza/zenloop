@@ -1,5 +1,41 @@
 {
-  "delete_queue": {
+  "create_channel": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "channel_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel_id"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "echo": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "urgency": {
+          "enum": [
+            "urgent",
+            "normal"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "delete_channel": {
     "output_schema": {
       "additionalProperties": false,
       "properties": {
@@ -18,21 +54,21 @@
         "discard": {
           "type": "boolean"
         },
-        "queue": {
+        "channel_id": {
           "type": "string"
         }
       },
       "required": [
-        "queue"
+        "channel_id"
       ],
       "type": "object"
     }
   },
-  "list_queues": {
+  "list_channels": {
     "output_schema": {
       "additionalProperties": false,
       "properties": {
-        "queues": {
+        "channels": {
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -78,7 +114,7 @@
         }
       },
       "required": [
-        "queues"
+        "channels"
       ],
       "type": "object"
     },
@@ -162,9 +198,6 @@
         "message_id": {
           "type": "string"
         },
-        "queue": {
-          "type": "string"
-        },
         "recipients": {
           "minimum": 0,
           "type": "integer"
@@ -172,7 +205,6 @@
       },
       "required": [
         "message_id",
-        "queue",
         "recipients"
       ],
       "type": "object"
@@ -183,7 +215,9 @@
         "body": {
           "type": "string"
         },
-        "queue": {
+        "channel_id": {
+          "description": "Channel ID for a broadcast.",
+          "minLength": 1,
           "type": "string"
         },
         "urgency": {
@@ -195,7 +229,51 @@
         }
       },
       "required": [
-        "queue",
+        "channel_id",
+        "body"
+      ],
+      "type": "object"
+    }
+  },
+  "send_dm": {
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "recipients": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message_id",
+        "recipients"
+      ],
+      "type": "object"
+    },
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "description": "Recipient agent ID for a direct message.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "urgency": {
+          "enum": [
+            "urgent",
+            "normal"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
         "body"
       ],
       "type": "object"
@@ -205,12 +283,12 @@
     "output_schema": {
       "additionalProperties": false,
       "properties": {
-        "queue": {
+        "channel_id": {
           "type": "string"
         }
       },
       "required": [
-        "queue"
+        "channel_id"
       ],
       "type": "object"
     },
@@ -253,12 +331,12 @@
     "parameters": {
       "additionalProperties": false,
       "properties": {
-        "queue": {
+        "channel_id": {
           "type": "string"
         }
       },
       "required": [
-        "queue"
+        "channel_id"
       ],
       "type": "object"
     }

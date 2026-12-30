@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/tfukaza/zenloop/sdk/work"
 	"image"
 	"image/png"
 	"strings"
@@ -113,7 +114,7 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 			}
 			firstAgent.Messages = append(firstAgent.Messages, record.Context.Messages...)
 		}
-		if record.Task != nil && record.Task.Status == sdk.TaskCompleted {
+		if record.Task != nil && record.Task.Info.Status == work.Completed {
 			saved.Tasks = append(saved.Tasks, *record.Task)
 		}
 		if receipt := record.Operation; receipt != nil && receipt.Status == "applied" {
@@ -128,7 +129,7 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 		t.Fatalf("incomplete restore state: applied=%t tasks=%d messages=%d", applied, len(saved.Tasks), len(firstAgent.Messages))
 	}
 	saved.Agents = []sdk.AgentCheckpoint{firstAgent}
-	phase1File(t, cfg.WorkingDir, ".agents/skills/unassigned/SKILL.md", "---\nname: unassigned\ndescription: Unassigned\n---\nSkill instructions")
+	writeResourceFile(t, cfg.WorkingDir, ".agents/skills/unassigned/SKILL.md", "---\nname: unassigned\ndescription: Unassigned\n---\nSkill instructions")
 	restored, err := sdk.RestoreSession(t.Context(), recipe, cfg, saved)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +169,7 @@ func TestCheckpointFailureRejectsInputBeforeExecution(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
 	prompt := "this should not be admitted"
-	op, err := session.Submit(t.Context(), sdk.Operation{Message: &prompt, Checkpoint: true})
+	op, err := session.Submit(t.Context(), sdk.Operation{Input: &sdk.UserMessage{Text: prompt}, Checkpoint: true})
 	if op != nil || !errors.Is(err, sdk.ErrCheckpoint) || !errors.Is(err, diskErr) {
 		t.Fatalf("admission returned handle=%v err=%v", op, err)
 	}
@@ -207,5 +208,75 @@ func TestCheckpointBindsEffectiveConfiguration(t *testing.T) {
 	if restored, err := sdk.RestoreSession(t.Context(), &changed, cfg, saved); err == nil {
 		_ = restored.Close(t.Context())
 		t.Fatal("restored an agent under a different effective system prompt")
+	}
+}
+
+// toolSessionModel is a model whose tool protocol binds its session.
+type toolSessionModel struct {
+	modelFunc
+	binding model.ToolSessionBinding
+}
+
+func (m toolSessionModel) ToolHooks() model.ToolHooks {
+	return model.ToolHooks{ValidateToolSession: func() (model.ToolSessionBinding, error) { return m.binding, nil }}
+}
+
+// A child's first checkpoint records its model's tool-session binding before
+// the child's first turn, whether the host prepared it or a model spawned it.
+func TestChildCreationCheckpointCarriesToolSessionBinding(t *testing.T) {
+	binding := model.ToolSessionBinding{Key: "schema protocol", Value: "v1"}
+	for _, tc := range []struct {
+		name    string
+		spawned bool
+	}{{"prepared", false}, {"spawned", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: toolSessionModel{binding: binding, modelFunc: func(context.Context, model.Request) (model.Response, error) {
+				return completion("done"), nil
+			}}}}
+			var rootCalls atomic.Int32
+			root := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+				if rootCalls.Add(1) == 1 {
+					return callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "work"})(c, r)
+				}
+				return completion("ack"), nil
+			})
+			var mu sync.Mutex
+			var first *sdk.AgentCheckpoint
+			record := func(agent sdk.AgentCheckpoint) {
+				if agent.Name == "child" && first == nil {
+					first = &agent
+				}
+			}
+			s := openSession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: root}, Subagents: []*sdk.Agent{child}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Checkpoint: func(c sdk.Checkpoint) error {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, created := range c.CreatedAgents {
+					record(created)
+				}
+				if c.Agent != nil {
+					record(*c.Agent)
+				}
+				return nil
+			}})
+			if tc.spawned {
+				task, err := startTask(s, "delegate")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = task.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := s.PrepareChildren(sdk.SpawnRequest{Name: "child", Instruction: "work"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.WaitIdle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if first == nil || first.ToolSessionBindings[binding.Key] != binding.Value {
+				t.Fatalf("first child checkpoint lacks the tool-session binding: %+v", first)
+			}
+		})
 	}
 }

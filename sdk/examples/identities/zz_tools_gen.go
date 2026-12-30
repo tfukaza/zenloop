@@ -8,13 +8,13 @@ import (
 	tool "github.com/tfukaza/zenloop/sdk/tool"
 )
 
-var _ tool.Tool = (*exampleTool1)(nil)
+var _ tool.Tool = (*inspectIdentity)(nil)
 
-func (t exampleTool1) Definition() tool.Definition {
+func (t inspectIdentity) Definition() tool.Definition {
 	d := tool.Definition{Name: "inspect", Description: "Report this invocation's identity.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{}, "required": []any{}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "type": "object"}}
 	return d
 }
-func (t exampleTool1) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+func (t inspectIdentity) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	var input struct{}
 	if err := tool.DecodeArguments(raw, &input); err != nil {
 		return tool.Result{}, err

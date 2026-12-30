@@ -21,8 +21,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
 	"github.com/tfukaza/zenloop/sdk/tool/sandbox/internal/wire"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 )
 
 //go:embed zenloop_tools.py
@@ -35,7 +35,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 	if err != nil {
 		return err
 	}
-	if start.Protocol != 3 || start.MaxPayloadBytes < 1 || start.MaxPayloadBytes > (1<<31)-1-(64<<10) || start.Type != "start" || (start.Mode != "python" && start.Mode != "shell") || len(start.Source) > wire.MaxPayload {
+	if start.Protocol != wire.ProtocolVersion || start.MaxPayloadBytes < 1 || start.MaxPayloadBytes > (1<<31)-1-(64<<10) || start.Type != wire.FrameStart || (start.Mode != wire.ModePython && start.Mode != wire.ModeShell) || len(start.Source) > wire.MaxPayload {
 		return fmt.Errorf("invalid execution request")
 	}
 	if start.Catalog == nil {
@@ -78,7 +78,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 			if err != nil {
 				return
 			}
-			if f.Type != "result" {
+			if f.Type != wire.FrameResult {
 				return
 			}
 			mu.Lock()
@@ -124,7 +124,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 					_ = json.NewEncoder(conn).Encode(map[string]any{"error": map[string]string{"message": "invalid tool request content"}})
 					return
 				}
-				if request.Type == "emit_image" {
+				if request.Type == wire.FrameEmitImage {
 					var failure string
 					if len(request.Content) != 1 || request.Content[0].Image.Empty() {
 						failure = "emit_image requires one image part"
@@ -146,11 +146,11 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 					}
 					return
 				}
-				if request.Type == "list" {
+				if request.Type == wire.FrameList {
 					_ = json.NewEncoder(conn).Encode(map[string]any{"data": start.Catalog, "error": nil})
 					return
 				}
-				if request.Type == "describe" {
+				if request.Type == wire.FrameDescribe {
 					var found any
 					for _, d := range start.Catalog {
 						if d.Name() == request.Name {
@@ -165,7 +165,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 					}
 					return
 				}
-				if request.Type != "call" || len(request.Arguments) > start.MaxPayloadBytes {
+				if request.Type != wire.FrameCall || len(request.Arguments) > start.MaxPayloadBytes {
 					return
 				}
 				ch := make(chan wire.Frame, 1)
@@ -191,7 +191,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 		}
 	}()
 	var command *exec.Cmd
-	if start.Mode == "python" {
+	if start.Mode == wire.ModePython {
 		command = exec.CommandContext(ctx, "python3", "-c", start.Source)
 	} else {
 		command = exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-c", start.Source)
@@ -202,14 +202,14 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 	command.Stderr = stderr
 	command.WaitDelay = 250 * time.Millisecond
 	runErr := command.Run()
-	out := builtin.ShellOutput{Stdout: stdout.text(), Stderr: stderr.text(), ExitCode: -1, StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
+	out := shell.ShellOutput{Stdout: stdout.text(), Stderr: stderr.text(), ExitCode: -1, StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated}
 	if command.ProcessState != nil {
 		out.ExitCode = command.ProcessState.ExitCode()
 	}
 	var publicError *model.ToolError
 	if runErr != nil && !errors.Is(runErr, exec.ErrWaitDelay) {
 		publicError = &model.ToolError{Message: fmt.Sprintf("command exited with code %d", out.ExitCode)}
-		if start.Mode == "shell" && errors.Is(runErr, exec.ErrNotFound) {
+		if start.Mode == wire.ModeShell && errors.Is(runErr, exec.ErrNotFound) {
 			publicError = &model.ToolError{Message: "bash is unavailable in the execution environment"}
 		}
 	}
@@ -217,7 +217,7 @@ func Run(ctx context.Context, input io.ReadCloser, output io.Writer, loopback bo
 	_ = listener.Close()
 	<-acceptDone
 	workers.Wait()
-	err = writer.Write(wire.Frame{Type: "exit", Output: &out, Error: publicError, Content: emitted})
+	err = writer.Write(wire.Frame{Type: wire.FrameExit, Output: &out, Error: publicError, Content: emitted})
 	_ = input.Close()
 	<-transportDone
 	return err

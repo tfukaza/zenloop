@@ -9,6 +9,9 @@ const (
 	TaskLifetime
 )
 
+// Valid reports whether l is a declared lifetime. The zero value is SessionLifetime.
+func (l Lifetime) Valid() bool { return l >= SessionLifetime && l <= TaskLifetime }
+
 // Kind identifies a tool invocation or a subagent task.
 type Kind string
 

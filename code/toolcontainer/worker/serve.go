@@ -1,4 +1,4 @@
-// Package worker serves tools from inside a managed Zenloop Code container.
+// Package worker serves tools from inside a managed ZenLoop Code container.
 package worker
 
 import (
@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"github.com/tfukaza/zenloop/code/internal/projectpaths"
 	"io"
+	"maps"
 	"os/exec"
 	"path/filepath"
+	"slices"
 
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/code/toolcontainer/internal/protocol"
@@ -19,8 +21,9 @@ import (
 	"github.com/tfukaza/zenloop/sdk/resource"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 	"github.com/tfukaza/zenloop/sdk/tool/sandbox"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 	"github.com/tfukaza/zenloop/sdk/toolworker"
 )
 
@@ -38,10 +41,10 @@ func prepareFileScope(extensions Extensions) func(tool.Context, toolworker.FileS
 			if err != nil {
 				return ctx, err
 			}
-			resources.MountMembers("skills://"+name, source, scope.Members)
+			resources.MountMembers(resource.SkillsNamespace+name, source, scope.Members)
 		}
 		for _, def := range extensions.Skills {
-			prefix := "skills://" + def.Name
+			prefix := resource.SkillsNamespace + def.Name
 			for _, member := range scope.Members {
 				if member.URI == prefix {
 					if err := skill.Mount(ctx, resources, def); err != nil {
@@ -55,7 +58,7 @@ func prepareFileScope(extensions Extensions) func(tool.Context, toolworker.FileS
 		if err != nil {
 			return ctx, err
 		}
-		resources.MountMembers("docs://", docs, scope.Members)
+		resources.MountMembers(resource.DocsNamespace, docs, scope.Members)
 		resources.RestrictMembers(scope.Members, scope.ResourceVersion)
 		resources.Seal()
 		ctx.Resources = resources
@@ -63,7 +66,7 @@ func prepareFileScope(extensions Extensions) func(tool.Context, toolworker.FileS
 	}
 }
 
-type imageReader struct{ builtin.ViewImage }
+type imageReader struct{ filetools.ViewImage }
 
 func (t imageReader) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	ctx.Agent = &agentctx.Agent{Parameters: agentctx.AgentParameters{Images: true}}
@@ -91,7 +94,7 @@ func Serve(ctx context.Context, input io.Reader, output io.WriteCloser, extensio
 		return err
 	}
 	phase = "tool and skill catalog"
-	manifest := protocol.Catalog{ScopedFiles: true, Sources: map[string]string{}}
+	manifest := protocol.Catalog{ScopedFiles: true}
 	var tools []tool.Tool
 	var bridge []tool.Tool
 	for _, name := range protocol.ScriptTools {
@@ -106,7 +109,7 @@ func Serve(ctx context.Context, input io.Reader, output io.WriteCloser, extensio
 	if err != nil {
 		return err
 	}
-	tools = append(tools, builtin.Shell{}, executor.CodeTool(), imageReader{})
+	tools = append(tools, shell.Shell{}, executor.CodeTool(), imageReader{})
 	for _, t := range extensions.Tools {
 		if t == nil || protocol.Reserved(t.Definition().Name) {
 			return fmt.Errorf("reserved extension tool name")
@@ -124,17 +127,14 @@ func Serve(ctx context.Context, input io.Reader, output io.WriteCloser, extensio
 			}
 			name := fmt.Sprintf("zlc_skill_%d_%d", i, j)
 			entry.Scripts = append(entry.Scripts, protocol.Script{Name: t.Definition().Name, Remote: name, Execution: tool.Execution(t)})
-			implementation := t
-			if base, ok := t.(interface{ ExecutionBase() tool.Tool }); ok {
-				implementation = base.ExecutionBase()
-			}
+			implementation := tool.BusinessTool(t)
 			tools = append(tools, protocol.NamedTool{Tool: implementation, Name: name})
 		}
 		manifest.Skills = append(manifest.Skills, entry)
 	}
 	servers := map[string]mcp.ServerConfig{}
 	for name, s := range start.MCP.Servers {
-		if s.URL != "" || s.Command == "" || (s.Cwd != "" && !filepath.IsLocal(s.Cwd)) {
+		if s.Connection == code.MCPConnectionProvider || s.URL != "" || s.Command == "" || s.Credential != nil || (s.Cwd != "" && !filepath.IsLocal(s.Cwd)) {
 			return fmt.Errorf("invalid offline MCP server %q", name)
 		}
 		servers[name] = mcp.ServerConfig{InheritEnvironment: true, Command: s.Command, Args: s.Args, Cwd: filepath.Join(protocol.Workspace, s.Cwd), Env: s.Env, Description: s.Description}
@@ -146,14 +146,25 @@ func Serve(ctx context.Context, input io.Reader, output io.WriteCloser, extensio
 			return err
 		}
 		defer func() { err = errors.Join(err, client.Close()) }()
-		manifest.MCP = client.Descriptions()
-		for _, t := range client.Tools() {
-			name := t.Definition().Name
-			manifest.MCPTools = append(manifest.MCPTools, name)
-			if source, ok := tool.Implementation(t).(interface{ Source() string }); ok {
-				manifest.Sources[name] = source.Source()
+		manifest.MCP = make(map[string]protocol.MCPServer, len(servers))
+		added := make(map[string]bool)
+		for _, name := range slices.Sorted(maps.Keys(servers)) {
+			server, _ := client.Server(name)
+			entry := protocol.MCPServer{Description: server.Description}
+			for _, member := range server.Tools {
+				remote := member.Tool.Definition().Name
+				entry.Tools = append(entry.Tools, protocol.MCPTool{Name: member.Name, Remote: remote})
+				tools = append(tools, member.Tool)
 			}
-			tools = append(tools, t)
+			for _, helper := range server.Helpers {
+				remote := helper.Definition().Name
+				entry.Helpers = append(entry.Helpers, remote)
+				if !added[remote] {
+					added[remote] = true
+					tools = append(tools, helper)
+				}
+			}
+			manifest.MCP[name] = entry
 		}
 	}
 	phase = "tool contracts"

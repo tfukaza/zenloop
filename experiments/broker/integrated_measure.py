@@ -383,8 +383,11 @@ def trial(args, case, repeat, index):
                     models_by_queue[queue] = [model]
             channels = []
             if case["scenario"] == "fanout" and case["mode"] != "disabled":
+                created = workers[0].call(kind="create_channel", name="benchmark")["channel"]
                 for worker, item in zip(workers, ready):
                     channel = worker.call(kind="subscribe", name="benchmark")["channel"]
+                    if channel != created:
+                        raise RuntimeError("subscriber joined an unexpected channel")
                     channels.append(channel)
                     models_by_queue.setdefault(channel, []).extend(item["models"])
             row["initial_process_stats"] = {str(pid): stats(pid) for pid in monitor.roles}
@@ -409,7 +412,7 @@ def trial(args, case, repeat, index):
                         for i, worker in enumerate(workers):
                             peer = ready[(i + 1) % len(workers)] if case["mode"] == "remote" else ready[i]
                             for urgency in [1, 2]:
-                                reply = worker.call(kind="publish", queues=peer["inboxes"][:case["active"]],
+                                reply = worker.call(kind="publish", agent_ids=peer["ids"][:case["active"]],
                                                     count=16, bytes=size, urgency=urgency,
                                                     batch=f"burst-{size}-{i}-{urgency}")
                                 publications.extend(reply["publications"])
@@ -434,7 +437,7 @@ def trial(args, case, repeat, index):
                     if case["mode"] != "disabled":
                         worker = workers[n % len(workers)]
                         peer_index = (n + 1) % len(workers) if case["mode"] == "remote" else n % len(workers)
-                        reply = worker.call(kind="publish", queues=ready[peer_index]["inboxes"][:1], count=1,
+                        reply = worker.call(kind="publish", agent_ids=ready[peer_index]["ids"][:1], count=1,
                                             bytes=16384, urgency=1, batch=f"sparse-{n}")
                         publications.extend(reply["publications"])
                         wait_deliveries(url, publications)

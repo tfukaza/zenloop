@@ -1,4 +1,4 @@
-"""Invocation-scoped tools supplied by Zenloop's host."""
+"""Invocation-scoped tools supplied by ZenLoop's host."""
 import json
 import os
 import socket

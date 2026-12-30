@@ -1,4 +1,4 @@
-export const apiPrefix = "/api/v2";
+export const apiPrefix = "/api/v1";
 
 export type Project = { id: string; path: string; status: string };
 export type Agent = {
@@ -16,9 +16,21 @@ export type Session = {
   agents: Agent[];
   background: unknown[];
 };
+export type ContextMessage = {
+  id: string;
+  kind?: string;
+  message: unknown;
+  runtime?: {
+    key?: string;
+    revision?: number;
+    removed?: boolean;
+    task_id?: string;
+    model_call?: number;
+  };
+};
 export type Detail = {
   agent: Agent;
-  messages: unknown[];
+  messages: ContextMessage[];
   interrupted_messages?: { id: string; text: string; urgency: string }[];
   queued_messages: { id: string; text: string; urgency: string }[];
 };

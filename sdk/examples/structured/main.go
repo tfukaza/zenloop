@@ -1,4 +1,5 @@
-// Command structured demonstrates Zenloop with a real OpenAI model.
+// Command structured sets Agent.OutputSchema and prints the validated JSON result
+// from TaskResult.Output. It sends a real OpenAI request.
 package main
 
 import (

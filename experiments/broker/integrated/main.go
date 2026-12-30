@@ -29,7 +29,7 @@ func run() error {
 	provider := flag.String("provider", "openai", "fake, openai, anthropic, google, inception")
 	mode := flag.String("mode", "disabled", "disabled, embedded, remote")
 	agents := flag.Int("agents", 1, "session-bound agent count")
-	socket := flag.String("socket", "", "Zenloop Code Message Broker Unix socket")
+	socket := flag.String("socket", "", "ZenLoop Code Message Broker Unix socket")
 	fixtureURL := flag.String("fixture", "", "local scripted HTTP fixture URL")
 	transcripts := flag.String("transcript-dir", "", "optional disk transcripts")
 	profiles := flag.String("profile-dir", "", "diagnostics only; timings are instrumented")

@@ -25,10 +25,10 @@ func NewBroker(ctx context.Context) (messaging.Broker, error) {
 
 // Tools returns the messaging tools and directory for a Code agent.
 func Tools(list func() []api.ProjectAgent) []tool.Tool {
-	return []tool.Tool{Tool{List: list}, messagingtools.Publish{}, messagingtools.Subscribe{}, messagingtools.Unsubscribe{}, messagingtools.ListQueues{}, messagingtools.PeekMessages{}, messagingtools.DeleteQueue{}}
+	return []tool.Tool{Tool{List: list}, messagingtools.SendDM{}, messagingtools.Publish{}, messagingtools.Subscribe{}, messagingtools.CreateChannel{}, messagingtools.Unsubscribe{}, messagingtools.ListChannels{}, messagingtools.PeekMessages{}, messagingtools.DeleteChannel{}}
 }
 
-// Snapshot lists addressable agents and their inboxes.
+// Snapshot lists addressable agents.
 func Snapshot(sessions []*sdk.Session) []api.ProjectAgent {
 	out := make([]api.ProjectAgent, 0)
 	for _, session := range sessions {
@@ -37,8 +37,7 @@ func Snapshot(sessions []*sdk.Session) []api.ProjectAgent {
 			if !ok || agent.Closed() {
 				continue
 			}
-			inbox := agent.Inbox()
-			if inbox == "" {
+			if agent.Inbox() == "" {
 				continue
 			}
 			residency := "loaded"
@@ -48,7 +47,7 @@ func Snapshot(sessions []*sdk.Session) []api.ProjectAgent {
 			out = append(out, api.ProjectAgent{
 				ID: info.ID, SessionID: info.SessionID, ParentID: info.ParentID,
 				Name: info.Name, Description: info.Description, Status: string(info.Status),
-				Residency: residency, ResidencyError: info.ResidencyError, Inbox: string(inbox),
+				Residency: residency, ResidencyError: info.ResidencyError,
 			})
 		}
 	}
@@ -69,10 +68,30 @@ func (t Tool) BindAgent(agent *sdk.Session) tool.Tool {
 
 func (t Tool) Definition() tool.Definition {
 	return tool.Definition{
-		Name: "list_agents", Description: "List project agents and their inbox addresses.",
+		Name: "list_agents", Description: "List project agents and their IDs. Use an agent ID with send_dm.",
 		Parameters:   map[string]any{"type": "object", "additionalProperties": false},
 		OutputSchema: map[string]any{"type": "object"},
 	}
+}
+
+// RuntimeContextAgents returns the same live, addressable agents as list_agents.
+func (t Tool) RuntimeContextAgents(agent *sdk.Session) []sdk.RuntimeContextAgent {
+	agents := t.agents(agent)
+	result := make([]sdk.RuntimeContextAgent, 0, len(agents))
+	for _, agent := range agents {
+		result = append(result, sdk.RuntimeContextAgent{ID: agent.ID, Name: agent.Name})
+	}
+	return result
+}
+
+func (t Tool) agents(agent *sdk.Session) []api.ProjectAgent {
+	if t.List != nil {
+		return t.List()
+	}
+	if agent != nil {
+		return Snapshot([]*sdk.Session{agent.Root()})
+	}
+	return nil
 }
 
 func (t Tool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
@@ -82,14 +101,8 @@ func (t Tool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error
 	if err := tool.DecodeArguments(raw, &struct{}{}); err != nil {
 		return tool.Result{}, err
 	}
-	var agents []api.ProjectAgent
-	if t.List != nil {
-		agents = t.List()
-	} else if t.agent != nil {
-		agents = Snapshot([]*sdk.Session{t.agent.Root()})
-	}
 	data, err := json.Marshal(struct {
 		Agents []api.ProjectAgent `json:"agents"`
-	}{Agents: agents})
+	}{Agents: t.agents(t.agent)})
 	return tool.Result{Data: data}, err
 }

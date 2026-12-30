@@ -1,4 +1,7 @@
-// Command background demonstrates Zenloop with a real OpenAI model.
+// Command background runs the same file tool two ways. The host starts ReadFile
+// as background work with Session.StartTool and waits on its work handle; the
+// agent then calls it during a task. Paths resolve against the session's
+// WorkingDir. It sends a real OpenAI request.
 package main
 
 import (
@@ -14,7 +17,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 )
 
 func run() error {
@@ -35,10 +38,10 @@ func run() error {
 			Model: m,
 		},
 		Tools: []tool.Tool{
-			builtin.ReadFile{},
+			filetools.ReadFile{},
 		},
 	}
-	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{})
+	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{WorkingDir: "."})
 	if err != nil {
 		return err
 	}
@@ -58,7 +61,7 @@ func run() error {
 		return err
 	}
 	fmt.Println(string(output.Data))
-	err = session.Start("Suggest three steps for reviewing a small Go project.")
+	err = session.Start("Read README.md and summarize its purpose.")
 	if err != nil {
 		return err
 	}

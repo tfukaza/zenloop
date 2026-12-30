@@ -496,7 +496,7 @@ func run() error {
 		recipe.Tools = nil
 		for _, t := range s.tools() {
 			if t.Definition().Name != "search_tools" && t.Definition().Name != "describe_tool" {
-				recipe.DeferredTools = append(recipe.DeferredTools, t)
+				recipe.DeferredTools = append(recipe.DeferredTools, sdk.DeferredTool{Tool: t})
 			}
 		}
 	}

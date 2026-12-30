@@ -1,3 +1,5 @@
+//go:build zenloop_mcp || zenloop_all
+
 package toolcontainer
 
 import (
@@ -247,7 +249,12 @@ func TestDockerGatewayConnector(t *testing.T) {
 			t.Fatal(err)
 		}
 		var called bool
-		for _, connectorTool := range bindings.MCP.Tools() {
+		server, ok := bindings.MCP.Server("fixture")
+		if !ok {
+			t.Fatal("fixture server is missing")
+		}
+		for _, member := range server.Tools {
+			connectorTool := member.Tool
 			if !strings.HasPrefix(connectorTool.Definition().Name, "mcp__fixture__probe_") {
 				continue
 			}
@@ -318,15 +325,19 @@ func TestDockerGatewayConnector(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		registry, err := tool.NewRegistry(bindings.MCP.Tools())
-		if err != nil {
-			t.Fatal(err)
-		}
-		listResources, ok := registry.Lookup("list_mcp_resources")
-		if !ok {
-			t.Fatal("MCP resource helper is missing")
-		}
 		for name, want := range map[string]string{"managed": "gateway-resource", "second": "gateway-resource", "local": "local-resource"} {
+			server, ok := bindings.MCP.Server(name)
+			if !ok {
+				t.Fatalf("missing MCP server %q", name)
+			}
+			registry, err := tool.NewRegistry(server.Helpers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listResources, ok := registry.Lookup("list_mcp_resources")
+			if !ok {
+				t.Fatalf("MCP resource helper is missing for %q", name)
+			}
 			result, err := listResources.Execute(tool.Context{Context: ctx}, fmt.Appendf(nil, `{"server":%q}`, name))
 			if err != nil || !strings.Contains(string(result.Data), want) {
 				t.Fatalf("MCP resource list for %s: %s, %v", name, result.Data, err)

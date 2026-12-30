@@ -140,11 +140,17 @@ type Catalog struct {
 	ScopedFiles  bool
 	StartupError string `json:"error,omitempty"`
 	Tools        []Tool
-	MCP          map[string]string
-	Sources      map[string]string
+	MCP          map[string]MCPServer
 	Skills       []Skill
-	MCPTools     []string
 }
+
+type MCPServer struct {
+	Description string
+	Tools       []MCPTool
+	Helpers     []string
+}
+
+type MCPTool struct{ Name, Remote string }
 
 type Skill struct {
 	Name, Description, Instructions string
@@ -167,13 +173,12 @@ var ScriptTools = []string{"read", "write", "edit", "search", "glob"}
 
 func Reserved(name string) bool {
 	return slices.Contains(code.ToolNames(), name) || strings.HasPrefix(name, "zlc_skill_") ||
-		slices.Contains([]string{"search_tools", "load_tools", "reload", "reload_docs", "reload_skills", "reload_config", "run_definition", "run_status", "run_skill_script", "load_skill", "list_project_agents", "send_message", "spawn_agent"}, name)
+		slices.Contains([]string{"search_tools", "load_tools", "reload", "reload_docs", "reload_skills", "reload_config", "run_definition", "run_status", "run_skill_script", "load_skill", "spawn_agent"}, name)
 }
 
 type NamedTool struct {
 	tool.Tool
-	Name       string
-	ToolSource string
+	Name string
 }
 
 func (t NamedTool) Definition() tool.Definition {
@@ -181,7 +186,6 @@ func (t NamedTool) Definition() tool.Definition {
 	def.Name = t.Name
 	return def
 }
-func (t NamedTool) Source() string           { return t.ToolSource }
 func (t NamedTool) RequiresForeground() bool { return RequiresForeground(t.Tool) }
 func RequiresForeground(t tool.Tool) bool {
 	v, ok := t.(interface{ RequiresForeground() bool })

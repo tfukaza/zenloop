@@ -2,18 +2,129 @@ package sdk
 
 import (
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tracing"
 	"slices"
 	"strings"
 
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/work"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
+
+// DeliveryConfig is copied at session construction and applies to all its agents.
+// DisableIdleWakeup suppresses only broker-triggered idle tasks; active task
+// boundaries, explicit starts, local submissions and completions remain enabled.
+// Application-state changes alone do not trigger callbacks or scheduling.
+type DeliveryConfig struct {
+	Limits            DeliveryLimits
+	DisableIdleWakeup bool
+}
+
+// DeliveryLimits bounds one broker batch. Zero fields select 32 messages, 4 MiB
+// of bodies, and 4 MiB of rendered text. These are independent of QueueLimits.
+type DeliveryLimits struct {
+	MaxMessages      int
+	MaxBytes         int
+	MaxRenderedBytes int
+}
+
+func (l DeliveryLimits) resolve() (DeliveryLimits, error) {
+	if l.MaxMessages < 0 || l.MaxBytes < 0 || l.MaxRenderedBytes < 0 {
+		return l, fmt.Errorf("delivery limits must not be negative")
+	}
+	if l.MaxMessages == 0 {
+		l.MaxMessages = 32
+	}
+	if l.MaxBytes == 0 {
+		l.MaxBytes = 4 << 20
+	}
+	if l.MaxRenderedBytes == 0 {
+		l.MaxRenderedBytes = 4 << 20
+	}
+	return l, nil
+}
+
+// DeliveryReason identifies the safe boundary that requested broker delivery.
+type DeliveryReason string
+
+const (
+	ExplicitDelivery       DeliveryReason = "explicit"
+	TaskStartDelivery      DeliveryReason = "task_start"
+	UrgentBoundaryDelivery DeliveryReason = "urgent_boundary"
+	CompletionDelivery     DeliveryReason = "completion"
+	IdleWakeupDelivery     DeliveryReason = "idle_wakeup"
+)
+
+// DeliveryDisposition describes how a reserved batch finished.
+type DeliveryDisposition string
+
+const (
+	DeliveryDelivered           DeliveryDisposition = "delivered"
+	DeliveryDeferredDisposition DeliveryDisposition = "deferred"
+	DeliveryWakeSuppressed      DeliveryDisposition = "wake_suppressed"
+	DeliveryFailed              DeliveryDisposition = "failed"
+)
+
+// DefaultShouldDeliver permits the complete eligible batch unless canceled.
+func DefaultShouldDeliver(ctx DeliveryContext) (bool, error) {
+	if ctx.Context == nil {
+		return false, messaging.ErrInvalidArgument
+	}
+	return true, ctx.Err()
+}
+
+// DefaultShouldWake permits eligible inbox work to wake an idle agent.
+func DefaultShouldWake(ctx DeliveryContext) (bool, error) {
+	return DefaultShouldDeliver(ctx)
+}
+
+// DefaultFormatDelivery preserves message identity, sender, destination and body
+// in user-role text. It checks the complete byte budget before allocating output.
+func DefaultFormatDelivery(ctx DeliveryContext) (string, error) {
+	if ctx.Context == nil || ctx.Limits.MaxRenderedBytes <= 0 {
+		return "", messaging.ErrInvalidArgument
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return formatDelivery(ctx.Messages, ctx.Limits.MaxRenderedBytes)
+}
+
+// DeliverPending commits one bounded broker batch to history without running a
+// model. It requires an idle, valid, nonstopped agent and honors delivery callbacks,
+// but bypasses idle wake policy. Zero means empty or deferred. Count reports
+// saved messages even if broker finalization then fails; that error fences the
+// agent against retry. Independent new arrivals may still trigger enabled wakeups.
+func (a *Session) DeliverPending(ctx context.Context) (int, error) {
+	_, ctx, finish, err := a.beginMessaging(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer finish()
+	if err := a.wake(ctx); err != nil {
+		return 0, a.admissionError(err, agentFirst)
+	}
+	a.mu.Lock()
+	err = a.idleAdmissionErrorLocked(idleAdmission{order: agentFirst, conversation: true, resumed: true})
+	if err == nil {
+		err = a.history.validate()
+	}
+	if err == nil {
+		a.scheduling = true
+	}
+	a.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		a.mu.Lock()
+		a.scheduling = false
+		a.mu.Unlock()
+		a.session.signal()
+	}()
+	return a.deliverBatch(ctx, "", ExplicitDelivery, false)
+}
 
 func (a *Session) inboxCanWakeLocked() bool {
 	return !a.session.delivery.DisableIdleWakeup && !a.awaitAssignment && a.inbox != nil && a.inboxVersion != a.inboxChecked
@@ -52,14 +163,6 @@ func (s *sessionRuntime) watchInbox(a *Session) {
 			}
 		}
 	}()
-}
-
-func (s *sessionRuntime) brokerUnregister(ctx context.Context) error {
-	err := s.broker.Unregister(ctx, s.root.id)
-	if errors.Is(err, messaging.ErrUnregistered) || errors.Is(err, messaging.ErrClosed) {
-		return nil
-	}
-	return err
 }
 
 var (
@@ -179,9 +282,7 @@ func (a *Session) deliverBatch(ctx context.Context, taskID string, reason Delive
 		}
 	}
 	if count > 0 && (saved > 0 || err == nil) {
-		if a.session.tracing != nil {
-			a.emitWorkEvent(ctx, taskID, diagnosticEvent{Kind: kind, Delivery: &deliveryEvent{Reason: reason, Count: count, Bytes: bytes}, Err: err})
-		}
+		a.emitDeliveryEvent(ctx, taskID, kind, deliveryEvent{Reason: reason, Count: count, Bytes: bytes}, err)
 	}
 	return saved, err
 }
@@ -189,12 +290,6 @@ func (a *Session) deliverBatch(ctx context.Context, taskID string, reason Delive
 func (a *Session) deliveryContext(ctx context.Context, definition *preparedDefinition, taskID string, reason DeliveryReason, messages []messaging.Message) DeliveryContext {
 	return DeliveryContext{Context: ctx, Agent: a.agentContext(definition), TaskID: taskID,
 		Messages: slices.Clone(messages), Limits: a.session.delivery.Limits, Reason: reason}
-}
-
-func (a *Session) emitDeliveryEvent(ctx context.Context, taskID string, kind string, delivery deliveryEvent, err error) {
-	if a.session.tracing != nil {
-		a.emitWorkEvent(ctx, taskID, diagnosticEvent{Kind: kind, Delivery: &delivery, Err: err})
-	}
 }
 
 func formatDelivery(messages []messaging.Message, maxBytes int) (string, error) {
@@ -221,106 +316,4 @@ func formatDelivery(messages []messaging.Message, maxBytes int) (string, error) 
 		text.WriteByte('\n')
 	}
 	return text.String(), nil
-}
-
-type completion struct {
-	id     string
-	kind   work.Kind
-	name   string
-	status work.Status
-	text   string
-	data   tool.Result
-	err    error
-}
-
-func (c completion) message() string {
-	var b strings.Builder
-	b.WriteString("<background-result id=\"")
-	_ = xml.EscapeText(&b, []byte(c.id))
-	b.WriteString("\" kind=\"")
-	_ = xml.EscapeText(&b, []byte(c.kind))
-	b.WriteString("\" name=\"")
-	_ = xml.EscapeText(&b, []byte(c.name))
-	b.WriteString("\"><status>")
-	b.WriteString(string(c.status))
-	b.WriteString("</status><output>")
-	if c.kind == work.ToolKind {
-		result := model.ToolResultInput{CallID: c.id, Name: c.name, Data: c.data.Data, Content: c.data.Content}
-		if c.err != nil {
-			result.Error = &model.ToolError{Message: c.err.Error()}
-		}
-		_ = xml.EscapeText(&b, []byte(model.NewToolResult(result).Envelope()))
-	} else {
-		_ = xml.EscapeText(&b, []byte(c.text))
-	}
-	b.WriteString("</output>")
-	if c.err != nil {
-		b.WriteString("<error>")
-		_ = xml.EscapeText(&b, []byte(c.err.Error()))
-		b.WriteString("</error>")
-	}
-	b.WriteString("</background-result>")
-	return b.String()
-}
-
-func (a *Session) drainCompletions(ctx context.Context) (bool, error) {
-	applied := false
-	for {
-		a.mu.Lock()
-		if len(a.completions) == 0 {
-			a.mu.Unlock()
-			return applied, nil
-		}
-		c := a.completions[0]
-		a.mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return applied, err
-		}
-		input := model.MessageInput{Role: model.User, Text: c.message()}
-		if c.kind == work.ToolKind {
-			result := model.ToolResultInput{CallID: c.id, Name: c.name, Data: c.data.Data, Content: c.data.Content}
-			if c.err != nil {
-				result.Error = &model.ToolError{Message: c.err.Error()}
-			}
-			input.BackgroundResults = []model.ToolResult{model.NewToolResult(result)}
-			for _, part := range result.Content {
-				if !part.Image.Empty() {
-					if input.Content == nil {
-						input.Content = []model.ContentPart{{Text: input.Text}}
-					}
-					input.Content = append(input.Content, part)
-				}
-			}
-		}
-		if err := a.appendMessage(model.NewMessage(input)); err != nil {
-			return applied, err
-		}
-		a.mu.Lock()
-		a.completions[0] = completion{}
-		a.completions = a.completions[1:]
-		if len(a.completions) == 0 {
-			a.completions = nil
-		}
-		a.mu.Unlock()
-		applied = true
-	}
-}
-
-func (a *Session) backgroundNotice() string {
-	var b strings.Builder
-	for _, i := range a.runningBackground() {
-		if b.Len() == 0 {
-			b.WriteString("<background-work>\n")
-		}
-		fmt.Fprintf(&b, "<%s id=\"", i.Kind)
-		_ = xml.EscapeText(&b, []byte(i.ID))
-		b.WriteString("\" name=\"")
-		_ = xml.EscapeText(&b, []byte(i.Name))
-		b.WriteString("\" status=\"running\" />\n")
-	}
-	if b.Len() == 0 {
-		return ""
-	}
-	b.WriteString("</background-work>")
-	return b.String()
 }

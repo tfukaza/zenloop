@@ -215,7 +215,7 @@ func secretStore(ctx context.Context, bus secretBus, collection dbus.ObjectPath,
 	}
 	defer bus.call(ctx, session, "org.freedesktop.Secret.Session.Close")
 	props := map[string]dbus.Variant{
-		"org.freedesktop.Secret.Item.Label":      dbus.MakeVariant("Zenloop " + provider),
+		"org.freedesktop.Secret.Item.Label":      dbus.MakeVariant("ZenLoop " + provider),
 		"org.freedesktop.Secret.Item.Attributes": dbus.MakeVariant(attrs),
 	}
 	secret := secretValue{Session: session, Parameters: []byte{}, Value: []byte(key), ContentType: "text/plain"}

@@ -1,12 +1,11 @@
-// Command first-agent demonstrates Zenloop with a real OpenAI model.
+// Command first-agent is the smallest complete agent: it selects an OpenAI model,
+// opens a session, starts one task, and prints the reply.
 package main
 
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/signal"
-	"time"
+	"log"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
@@ -14,38 +13,36 @@ import (
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 )
 
+func main() {
+	// Report errors after run has finished its cleanup.
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
 func run() error {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
+	ctx := context.Background() // Use one context for the session and its wait.
+	// Read the API key from OPENAI_API_KEY when sending a request.
 	client, err := openai.NewClient(openai.ClientConfig{Connection: provider.EnvironmentConnection()})
 	if err != nil {
 		return err
 	}
-	m, err := client.SelectModel(openai.ModelConfig{Model: "gpt-6.1-sol", ReasoningEffort: "high"})
+	model, err := client.SelectModel(openai.ModelConfig{Model: "gpt-5-mini"})
 	if err != nil {
 		return err
 	}
 
-	root := &sdk.Agent{
-		Name: "assistant",
-		Parameters: agentctx.AgentParameters{
-			Model:        m,
-			SystemPrompt: "Help the user with clear, practical answers.",
-		},
+	agent := &sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: model},
 	}
-	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{})
+	// Open a session to run the agent and hold its conversation.
+	session, err := sdk.NewSession(ctx, agent, sdk.SessionConfig{})
 	if err != nil {
 		return err
 	}
-	defer func() {
-		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
-		defer done()
-		if err := session.Close(cleanup); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-		}
-	}()
-	err = session.Start("Suggest three steps for reviewing a small Go project.")
-	if err != nil {
+	defer session.Close(ctx)
+
+	if err := session.Start("Why did the chicken cross the Zen garden?"); err != nil {
 		return err
 	}
 	result, err := session.Wait(ctx)
@@ -53,12 +50,5 @@ func run() error {
 		return err
 	}
 	fmt.Println(result.Text)
-
 	return nil
-}
-func main() {
-	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 }

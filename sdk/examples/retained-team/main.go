@@ -1,4 +1,6 @@
-// Command retained-team demonstrates Zenloop with a real OpenAI model.
+// Command retained-team has the host orchestrate a team: Session.Spawn prepares two
+// specialist subagents, the root task runs after both finish, and the host reads a
+// child's retained result. It sends real OpenAI requests.
 package main
 
 import (
@@ -76,7 +78,6 @@ func run() error {
 	if err := session.Start("Summarize both reviews and recommend next steps."); err != nil {
 		return err
 	}
-	// Wait for the lead's consolidated answer, then print it.
 	result, err := session.Wait(ctx)
 	if err != nil {
 		return err

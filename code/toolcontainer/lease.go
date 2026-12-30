@@ -123,7 +123,7 @@ func (m *Manager) removeExisting(ctx context.Context, config, name string) error
 			Config struct{ Labels map[string]string }
 		}
 		if json.Unmarshal(out, &container) != nil || container.ID == "" || container.Config.Labels["io.zenloop.managed"] != "tools" {
-			return fmt.Errorf("container %s is missing its Zenloop ownership label", name)
+			return fmt.Errorf("container %s is missing its ZenLoop ownership label", name)
 		}
 		out, err = m.command(ctx, config, "rm", "-f", container.ID).CombinedOutput()
 		switch {

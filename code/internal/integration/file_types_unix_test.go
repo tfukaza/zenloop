@@ -15,7 +15,7 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
@@ -101,13 +101,13 @@ func runNamedPipeOperation(t *testing.T, mode, root string, symlink bool) {
 	switch mode {
 	case "search":
 		args, _ = json.Marshal(map[string]string{"path": mustRelativePath(t, root, path), "pattern": "text"})
-		_, err = (builtin.Search{}).Execute(ctx, args)
+		_, err = (filetools.Search{}).Execute(ctx, args)
 	case "glob-discovery":
-		data, err := (builtin.Glob{}).Execute(ctx, json.RawMessage(`{"pattern":"**/*"}`))
+		data, err := (filetools.Glob{}).Execute(ctx, json.RawMessage(`{"pattern":"**/*"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out builtin.GlobOutput
+		var out filetools.GlobOutput
 		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
@@ -116,11 +116,11 @@ func runNamedPipeOperation(t *testing.T, mode, root string, symlink bool) {
 		}
 		return
 	case "search-discovery":
-		data, err := (builtin.Search{}).Execute(ctx, json.RawMessage(`{"pattern":"text"}`))
+		data, err := (filetools.Search{}).Execute(ctx, json.RawMessage(`{"pattern":"text"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out builtin.SearchOutput
+		var out filetools.SearchOutput
 		if err := json.Unmarshal(data.Data, &out); err != nil {
 			t.Fatal(err)
 		}
@@ -129,13 +129,13 @@ func runNamedPipeOperation(t *testing.T, mode, root string, symlink bool) {
 		}
 		return
 	case "read":
-		_, err = (builtin.ReadFile{}).Execute(ctx, args)
+		_, err = (filetools.ReadFile{}).Execute(ctx, args)
 	case "write":
 		args, err = json.Marshal(map[string]string{"path": mustRelativePath(t, root, path), "content": "text"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = (builtin.WriteFile{}).Execute(ctx, args)
+		_, err = (filetools.WriteFile{}).Execute(ctx, args)
 	case "discover":
 		_, err = skill.Discover(ctx, files, ".")
 	case "load_skill":
@@ -163,11 +163,11 @@ func TestFileToolsFollowRegularSymlinks(t *testing.T) {
 	if err := os.Symlink("target", link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (builtin.WriteFile{}).Execute(ctx, json.RawMessage(`{"path":"link","content":"short"}`)); err != nil {
+	if _, err := (filetools.WriteFile{}).Execute(ctx, json.RawMessage(`{"path":"link","content":"short"}`)); err != nil {
 		t.Fatal(err)
 	}
-	got, err := (builtin.ReadFile{}).Execute(ctx, json.RawMessage(`{"path":"link"}`))
-	var read builtin.ReadFileOutput
+	got, err := (filetools.ReadFile{}).Execute(ctx, json.RawMessage(`{"path":"link"}`))
+	var read filetools.ReadFileOutput
 	if decodeErr := json.Unmarshal(got.Data, &read); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}

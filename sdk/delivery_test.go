@@ -66,7 +66,7 @@ func TestOversizedFormattedDeliveryRetainsQueueAndHistory(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
 	body := strings.Repeat("s", 1024)
-	receipt, err := sender.Publish(ctx, session.Inbox(), messaging.Outgoing{Body: body})
+	receipt, err := sender.Send(ctx, session.ID(), messaging.Outgoing{Body: body})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,5 +80,39 @@ func TestOversizedFormattedDeliveryRetainsQueueAndHistory(t *testing.T) {
 	pending, err := session.PeekMessages(ctx, messaging.ReadOptions{MaxMessages: 2, MaxBytes: 4096})
 	if err != nil || len(pending) != 1 || pending[0].ID != receipt.MessageID || pending[0].Body != body {
 		t.Errorf("failed delivery lost queue contents: %+v, err=%v", pending, err)
+	}
+}
+
+func BenchmarkFormatDelivery(b *testing.B) {
+	messages := make([]messaging.Message, 32)
+	for i := range messages {
+		messages[i] = messaging.Message{ID: "message-identifier", From: "sender-identifier", Queue: "queue-identifier", Body: strings.Repeat("x", 16<<10)}
+	}
+	b.SetBytes(32 * 16 << 10)
+	b.ReportAllocs()
+	for b.Loop() {
+		text, err := formatDelivery(messages, 1<<20)
+		if err != nil || len(text) < 32*16<<10 {
+			b.Fatalf("delivery formatting failed: bytes=%d err=%v", len(text), err)
+		}
+	}
+}
+
+func TestClaimRemovesQueuedMessageBeforeApplication(t *testing.T) {
+	text := "pending"
+	handle := &OperationHandle{id: "operation", done: make(chan struct{})}
+	s := &sessionRuntime{limits: QueueLimits{BatchSize: 1}}
+	a := &Session{session: s, pendingBytes: len(text), pending: []pendingOperation{{operation: Operation{Input: &UserMessage{Text: text}, Urgency: messaging.Normal}, handle: handle, bytes: len(text)}}}
+	if len(a.QueuedMessages()) != 1 {
+		t.Fatal("pending message absent")
+	}
+	claimed := a.takeOperations(true)
+	if len(claimed) != 1 || len(a.QueuedMessages()) != 0 {
+		t.Fatal("claim did not remove queued snapshot")
+	}
+	select {
+	case <-handle.Done():
+		t.Fatal("claim incorrectly resolved application handle")
+	default:
 	}
 }

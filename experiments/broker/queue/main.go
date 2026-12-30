@@ -54,6 +54,7 @@ type workload struct {
 	sender          messaging.Agent
 	readers         []messaging.Agent
 	queue           messaging.QueueID
+	recipientID     string
 	ids             []messaging.MessageID
 	size, count     int
 	filled, drained bool
@@ -99,7 +100,14 @@ func (w *workload) fill(ctx context.Context) (int, error) {
 	}
 	seen := make(map[messaging.MessageID]bool, w.count)
 	for sequence := range w.count {
-		receipt, err := w.sender.Publish(ctx, w.queue, messaging.Outgoing{Body: body(sequence, w.size), Urgency: messaging.Normal})
+		out := messaging.Outgoing{Body: body(sequence, w.size), Urgency: messaging.Normal}
+		var receipt messaging.Receipt
+		var err error
+		if w.recipientID != "" {
+			receipt, err = w.sender.Send(ctx, w.recipientID, out)
+		} else {
+			receipt, err = w.sender.Publish(ctx, w.queue, out)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -201,12 +209,17 @@ func setup(ctx context.Context, mode, socket, scenario string, size, count int) 
 		}
 		w.readers = append(w.readers, reader)
 		if scenario == "fanout" {
-			w.queue, err = reader.Subscribe(ctx, "benchmark", messaging.ChannelOptions{})
+			if i == 0 {
+				w.queue, err = reader.CreateChannel(ctx, "benchmark", messaging.ChannelOptions{})
+			} else {
+				_, err = reader.Subscribe(ctx, "benchmark", messaging.ChannelOptions{})
+			}
 			if err != nil {
 				return nil, err
 			}
 		} else {
 			w.queue = reader.Inbox()
+			w.recipientID = reader.ID()
 		}
 	}
 	ready = true

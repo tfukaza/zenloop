@@ -1,6 +1,6 @@
 # Search resource probe
 
-This command runs the real `builtin.Search` through one or four concurrent SDK
+This command runs the real `filetools.Search` through one or four concurrent SDK
 sessions. Deterministic models request one search and verify the exact returned
 paths, line numbers or matching-line counts before completing. Unexpected calls
 or incorrect results fail the process. There are no inference API calls.
@@ -24,7 +24,7 @@ startup and fixture creation are distinct costs. Memory is report-only.
 The Go/ripgrep backend comparison is an optional benchmark:
 
 ```sh
-go test ./sdk/tool/builtin -run '^$' -bench '^BenchmarkSearchBackends$' -benchmem -benchtime=1x -count=3
+go test ./sdk/tool/files -run '^$' -bench '^BenchmarkSearchBackends$' -benchmem -benchtime=1x -count=3
 ```
 
 Its rg candidate supplies only validated bounded file snapshots on stdin and

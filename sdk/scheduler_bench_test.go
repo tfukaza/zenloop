@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func BenchmarkScheduler(b *testing.B) {
 						_ = s.Close(context.Background())
 					}
 				})
-				rootTask, err := sdk.StartTaskForTest(s, "hold")
+				rootTask, err := startTask(s, "hold")
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -86,16 +87,18 @@ func BenchmarkScheduler(b *testing.B) {
 				if _, err := rootTask.Wait(ctx); !errors.Is(err, context.Canceled) {
 					b.Fatalf("stopped coordinator: %v", err)
 				}
-				agents := make([]*sdk.Session, 0, count)
-				for range count {
-					a, task, err := sdk.SpawnForTest(s, "worker", "ready", sdk.SpawnOptions{})
+				agents, err := s.PrepareChildren(slices.Repeat([]sdk.SpawnRequest{{Name: "worker"}}, count)...)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for _, a := range agents {
+					task, err := a.StartAssignment("ready")
 					if err != nil {
 						b.Fatal(err)
 					}
 					if _, err = task.Wait(ctx); err != nil {
 						b.Fatal(err)
 					}
-					agents = append(agents, a)
 				}
 				if err := s.WaitIdle(ctx); err != nil {
 					b.Fatal(err)
@@ -118,7 +121,7 @@ func BenchmarkScheduler(b *testing.B) {
 				for b.Loop() {
 					if burst {
 						for _, a := range agents {
-							if _, err := sender.Publish(ctx, a.Inbox(), messaging.Outgoing{Body: "benchmark message"}); err != nil {
+							if _, err := sender.Send(ctx, a.ID(), messaging.Outgoing{Body: "benchmark message"}); err != nil {
 								b.Fatal(err)
 							}
 						}
@@ -148,8 +151,14 @@ func BenchmarkScheduler(b *testing.B) {
 				if burst {
 					expected = count * b.N
 				}
-				if modelCalls != int64(expected) || tasks != expected || len(s.Tasks()) != 1 {
-					b.Fatalf("workload changed: calls=%d tasks=%d coordinator tasks=%d expected=%d", modelCalls, tasks, len(s.Tasks()), expected)
+				coordinatorTasks := 0
+				for _, task := range s.Tasks() {
+					if task.AgentID() == s.ID() {
+						coordinatorTasks++
+					}
+				}
+				if modelCalls != int64(expected) || tasks != expected || coordinatorTasks != 1 {
+					b.Fatalf("workload changed: calls=%d tasks=%d coordinator tasks=%d expected=%d", modelCalls, tasks, coordinatorTasks, expected)
 				}
 				b.ReportMetric(float64(modelCalls)/float64(b.N), "model-calls/op")
 				b.ReportMetric(float64(tasks)/float64(b.N), "task-admissions/op")

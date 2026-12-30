@@ -1,26 +1,31 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
-
-	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
+	"time"
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/credential"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/anthropic"
 	"github.com/tfukaza/zenloop/sdk/provider/google"
+	"github.com/tfukaza/zenloop/sdk/provider/inception"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 type adapter struct {
@@ -328,24 +333,672 @@ func TestProviderFailuresAndNoHiddenRequests(t *testing.T) {
 
 func assertNativeSystemPrompt(t *testing.T, prompt, guidance string) {
 	t.Helper()
-	var sections struct {
-		Guidance string    `xml:"system-prompt"`
-		Metadata *struct{} `xml:"system-metadata"`
-		Tools    *struct {
-			Entries []struct {
-				Name string `xml:"name"`
-			} `xml:"tool"`
-		} `xml:"tools"`
-		Skills *struct{} `xml:"skills"`
+	if want := "<system-prompt>\n" + guidance + "\n</system-prompt>"; prompt != want {
+		t.Errorf("native system prompt = %q, want %q", prompt, want)
 	}
-	if err := xml.Unmarshal([]byte("<root>"+prompt+"</root>"), &sections); err != nil {
-		t.Errorf("native system prompt XML: %v", err)
-		return
+}
+
+func testConnection(t testing.TB, key string) provider.ConnectionConfig {
+	t.Helper()
+	const name = "ZENLOOP_INTEGRATION_KEY"
+	t.Setenv(name, key)
+	return provider.ConnectionConfig{Credential: credential.Config{Source: credential.Environment, Variable: name}}
+}
+
+func bindGoogleModel(connection google.ClientConfig, config google.ModelConfig) (*google.Model, error) {
+	client, err := google.NewClient(connection)
+	if err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(sections.Guidance) != guidance || sections.Metadata == nil || sections.Tools == nil || sections.Skills == nil {
-		t.Errorf("incomplete native system prompt: %q", prompt)
+	m, err := client.SelectModel(config)
+	if err != nil {
+		return nil, err
 	}
-	if sections.Tools == nil || len(sections.Tools.Entries) != 1 || sections.Tools.Entries[0].Name != "echo" {
-		t.Errorf("tool catalog absent from native system field: %q", prompt)
+	return m.(*google.Model), nil
+}
+func bindInceptionModel(connection inception.ClientConfig, config inception.ModelConfig) (*inception.Model, error) {
+	client, err := inception.NewClient(connection)
+	if err != nil {
+		return nil, err
+	}
+	m, err := client.SelectModel(config)
+	if err != nil {
+		return nil, err
+	}
+	return m.(*inception.Model), nil
+}
+func bindOpenAIModel(connection openai.ClientConfig, config openai.ModelConfig) (*openai.Model, error) {
+	client, err := openai.NewClient(connection)
+	if err != nil {
+		return nil, err
+	}
+	m, err := client.SelectModel(config)
+	if err != nil {
+		return nil, err
+	}
+	return m.(*openai.Model), nil
+}
+func bindAnthropicModel(connection anthropic.ClientConfig, config anthropic.ModelConfig) (*anthropic.Model, error) {
+	client, err := anthropic.NewClient(connection)
+	if err != nil {
+		return nil, err
+	}
+	m, err := client.SelectModel(config)
+	if err != nil {
+		return nil, err
+	}
+	return m.(*anthropic.Model), nil
+}
+
+func sourceModel(name string, client *http.Client, connection provider.ConnectionConfig) (model.Model, error) {
+	switch name {
+	case "openai":
+		return bindOpenAIModel(openai.ClientConfig{Connection: connection, HTTPClient: client, BaseURL: "https://credential.invalid/v1"}, openai.ModelConfig{Model: "fake"})
+	case "anthropic":
+		return bindAnthropicModel(anthropic.ClientConfig{Connection: connection, HTTPClient: client, BaseURL: "https://credential.invalid"}, anthropic.ModelConfig{Model: "fake"})
+	case "google":
+		return bindGoogleModel(google.ClientConfig{Connection: connection, HTTPClient: client, BaseURL: "https://credential.invalid"}, google.ModelConfig{Model: "fake"})
+	default:
+		return bindInceptionModel(inception.ClientConfig{Connection: connection, HTTPClient: client, BaseURL: "https://credential.invalid/v1"}, inception.ModelConfig{Model: "fake"})
+	}
+}
+
+func TestDynamicCredentialsAtHTTPBoundary(t *testing.T) {
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			for _, name := range credential.EnvironmentVariables(a.name) {
+				t.Setenv(name, "ambient-key")
+			}
+			calls := 0
+			current := "key-A"
+			expectedPath := a.path
+			connection := testConnection(t, current)
+			client := &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Path != expectedPath {
+					t.Errorf("path=%q want %q", r.URL.Path, expectedPath)
+				}
+				defer r.Body.Close()
+				expected := current
+				if a.name != "google" {
+					expected = "Bearer " + expected
+				}
+				if got := r.Header.Get(a.authHeader); got != expected {
+					t.Errorf("credential header=%q want %q", got, expected)
+				}
+				body := a.complete("done")
+				if strings.HasSuffix(r.URL.Path, "input_tokens") || strings.HasSuffix(r.URL.Path, "count_tokens") {
+					body = `{"input_tokens":7}`
+				}
+				return boundaryResponse(r, http.StatusOK, io.NopCloser(strings.NewReader(body))), nil
+			})}
+			m, err := sourceModel(a.name, client, connection)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if calls != 0 {
+				t.Fatal("constructor resolved source")
+			}
+			for i, key := range []string{"key-A", "key-B"} {
+				current = key
+				t.Setenv("ZENLOOP_INTEGRATION_KEY", key)
+				if _, err := m.Generate(t.Context(), boundaryRequest()); err != nil {
+					t.Fatal(err)
+				}
+				if calls != i+1 {
+					t.Fatalf("requests=%d", calls)
+				}
+			}
+			counter := m.(model.InputTokenCounter)
+			if a.name == "openai" {
+				expectedPath = "/v1/responses/input_tokens"
+			}
+			if a.name == "anthropic" {
+				expectedPath = "/v1/messages/count_tokens"
+			}
+			count, countErr := counter.CountInputTokens(t.Context(), boundaryRequest())
+			if a.name == "openai" || a.name == "anthropic" {
+				if countErr != nil || count.Tokens != 7 || calls != 3 {
+					t.Fatalf("count: %v", countErr)
+				}
+			} else if !errors.Is(countErr, model.ErrTokenCountingUnsupported) || calls != 2 {
+				t.Fatalf("unsupported count: %v", countErr)
+			}
+			beforeCalls := calls
+			for _, invalid := range []string{"", "a\nb", strings.Repeat("x", 65537)} {
+				current = invalid
+				t.Setenv("ZENLOOP_INTEGRATION_KEY", invalid)
+				if _, err = m.Generate(t.Context(), boundaryRequest()); err == nil || calls != beforeCalls {
+					t.Fatal("invalid key reached transport")
+				}
+			}
+			before := calls
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err = m.Generate(ctx, boundaryRequest()); !errors.Is(err, context.Canceled) || calls != before {
+				t.Fatal("canceled request resolved credentials")
+			}
+		})
+	}
+}
+
+func TestProviderDefaultEnvironment(t *testing.T) {
+	names := map[string]string{"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "google": "GOOGLE_API_KEY", "inception": "INCEPTION_API_KEY"}
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			name := names[a.name]
+			t.Setenv(name, "first-key")
+			current := "first-key"
+			calls := 0
+			client := &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				defer r.Body.Close()
+				expected := current
+				if a.name != "google" {
+					expected = "Bearer " + expected
+				}
+				if r.Header.Get(a.authHeader) != expected {
+					t.Error("wrong credential header")
+				}
+				body := a.complete("done")
+				if strings.HasSuffix(r.URL.Path, "input_tokens") || strings.HasSuffix(r.URL.Path, "count_tokens") {
+					body = `{"input_tokens":7}`
+				}
+				return boundaryResponse(r, http.StatusOK, io.NopCloser(strings.NewReader(body))), nil
+			})}
+			m, err := sourceModel(a.name, client, provider.EnvironmentConnection())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"first-key", "second-key"} {
+				current = key
+				t.Setenv(name, key)
+				if _, err := m.Generate(t.Context(), boundaryRequest()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if calls != 2 {
+				t.Fatalf("requests=%d", calls)
+			}
+			if a.name == "openai" || a.name == "anthropic" {
+				count, err := m.(model.InputTokenCounter).CountInputTokens(t.Context(), boundaryRequest())
+				if err != nil || count.Tokens != 7 || calls != 3 {
+					t.Fatalf("count=%v err=%v requests=%d", count, err, calls)
+				}
+			}
+			before := calls
+			t.Setenv(name, "private\ninvalid")
+			if _, err := m.Generate(t.Context(), boundaryRequest()); err == nil || calls != before || strings.Contains(err.Error(), "private") {
+				t.Fatal("invalid credential sent or disclosed")
+			}
+		})
+	}
+}
+
+func httpAdapters(t testing.TB) []adapter {
+	all := adapters(t)
+	return append(all, adapter{
+		name: "inception", path: "/v1/chat/completions", authHeader: "Authorization", authValue: "Bearer test-key",
+		new: func(base string, client *http.Client) (model.Model, error) {
+			return bindInceptionModel(inception.ClientConfig{Connection: testConnection(t, "test-key"), BaseURL: base + "/v1", HTTPClient: client}, inception.ModelConfig{Model: "fake"})
+		},
+		complete: func(text string) string {
+			return fmt.Sprintf(`{"id":"complete","model":"fake","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`, text)
+		},
+	})
+}
+
+type boundaryTransport func(*http.Request) (*http.Response, error)
+
+func (f boundaryTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func boundaryResponse(r *http.Request, status int, body io.ReadCloser) *http.Response {
+	return &http.Response{StatusCode: status, Header: make(http.Header), Body: body, Request: r}
+}
+
+func boundaryRequest() model.Request {
+	return model.NewRequest(model.RequestInput{Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: "inspect"})}})
+}
+
+func TestProviderHTTPRequestsAndErrors(t *testing.T) {
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+				t.Run(fmt.Sprint(status), func(t *testing.T) {
+					var calls atomic.Int32
+					client := &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+						calls.Add(1)
+						defer r.Body.Close()
+						if r.Method != http.MethodPost || r.URL.String() != "https://boundary.invalid/prefix"+a.path {
+							return nil, fmt.Errorf("unexpected method or prefixed endpoint: %s %s", r.Method, r.URL)
+						}
+						if r.Header.Get(a.authHeader) != a.authValue || r.Header.Get("Content-Type") != "application/json" {
+							return nil, errors.New("missing authentication or JSON content type")
+						}
+						if a.name == "anthropic" && r.Header.Get("Anthropic-Version") != "2026-10-21" {
+							return nil, errors.New("Claude API version missing or changed")
+						}
+						if _, err := io.ReadAll(r.Body); err != nil {
+							return nil, err
+						}
+						body := a.complete("done")
+						if status != http.StatusOK {
+							body = `{"error":{"message":"scripted failure","type":"rate_limit_error","code":"slow_down"}}`
+						}
+						resp := boundaryResponse(r, status, io.NopCloser(strings.NewReader(body)))
+						resp.Header.Set("X-Request-Id", "scripted-request")
+						resp.Header.Set("Retry-After", "0")
+						return resp, nil
+					})}
+					m, err := a.new("https://boundary.invalid/prefix", client)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out, err := m.Generate(context.Background(), boundaryRequest())
+					if status == http.StatusOK {
+						if err != nil || out.Message.Text() != "done" {
+							t.Fatalf("successful response: %+v, %v", out, err)
+						}
+					} else {
+						var apiErr *provider.APIError
+						if !errors.As(err, &apiErr) || apiErr.Provider != a.name || apiErr.StatusCode != status || apiErr.RequestID != "scripted-request" || apiErr.Type != "rate_limit_error" || apiErr.Code != "slow_down" || apiErr.Message != "scripted failure" {
+							t.Fatalf("HTTP error is not inspectable: %#v, %v", apiErr, err)
+						}
+					}
+					if calls.Load() != 1 {
+						t.Fatalf("hidden retries: %d requests", calls.Load())
+					}
+				})
+			}
+		})
+	}
+}
+
+type boundaryBody struct {
+	io.Reader
+	closed atomic.Int32
+}
+
+func (b *boundaryBody) Close() error { b.closed.Add(1); return nil }
+
+type boundaryReader func([]byte) (int, error)
+
+func (f boundaryReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestProviderResponseBodyOwnership(t *testing.T) {
+	readErr := errors.New("scripted final read failure")
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			for _, scenario := range []string{"success", "HTTP error", "malformed JSON", "read failure during JSON", "read failure after valid JSON"} {
+				t.Run(scenario, func(t *testing.T) {
+					status, text := http.StatusOK, a.complete("done")
+					if scenario == "HTTP error" {
+						status, text = http.StatusBadRequest, `{"error":{"message":"invalid"}}`
+					}
+					if scenario == "malformed JSON" {
+						text = `{"incomplete":`
+					}
+					if scenario == "read failure during JSON" {
+						text = `{"partial":`
+					}
+					readFailure := strings.HasPrefix(scenario, "read failure")
+					var reader io.Reader = strings.NewReader(text)
+					if readFailure {
+						reader = io.MultiReader(reader, boundaryReader(func([]byte) (int, error) { return 0, readErr }))
+					}
+					body := &boundaryBody{Reader: reader}
+					m, err := a.new("https://boundary.invalid", &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+						r.Body.Close()
+						return boundaryResponse(r, status, body), nil
+					})})
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = m.Generate(context.Background(), boundaryRequest())
+					if (err == nil) != (scenario == "success") {
+						t.Fatalf("unexpected response outcome: %v", err)
+					}
+					if readFailure && !errors.Is(err, readErr) {
+						t.Fatalf("read failure lost: %v", err)
+					}
+					if body.closed.Load() == 0 {
+						t.Fatal("response body remains open")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProviderCancellation(t *testing.T) {
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			for _, duringRead := range []bool{false, true} {
+				t.Run(fmt.Sprintf("duringRead=%t", duringRead), func(t *testing.T) {
+					started := make(chan struct{})
+					body := &boundaryBody{}
+					m, err := a.new("https://boundary.invalid", &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+						r.Body.Close()
+						if !duringRead {
+							close(started)
+							<-r.Context().Done()
+							return nil, r.Context().Err()
+						}
+						body.Reader = boundaryReader(func([]byte) (int, error) {
+							close(started)
+							<-r.Context().Done()
+							return 0, r.Context().Err()
+						})
+						return boundaryResponse(r, http.StatusOK, body), nil
+					})})
+					if err != nil {
+						t.Fatal(err)
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					done := make(chan error, 1)
+					go func() { _, err := m.Generate(ctx, boundaryRequest()); done <- err }()
+					select {
+					case <-started:
+						cancel()
+					case <-ctx.Done():
+						t.Fatal("request did not reach cancellation boundary")
+					}
+					select {
+					case err := <-done:
+						if !errors.Is(err, context.Canceled) {
+							t.Fatalf("cancellation identity lost: %v", err)
+						}
+						if duringRead && body.closed.Load() == 0 {
+							t.Fatal("canceled response remains open")
+						}
+					case <-time.After(3 * time.Second):
+						t.Fatal("canceled request did not return")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProviderConcurrentRequestsAreIsolated(t *testing.T) {
+	const concurrent = 8
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ready := make(chan struct{}, concurrent)
+			release := make(chan struct{})
+			m, err := a.new("https://boundary.invalid", &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				text := ""
+				for i := range concurrent {
+					candidate := fmt.Sprintf("request-%d", i)
+					if bytes.Contains(data, []byte(`"`+candidate+`"`)) {
+						if text != "" {
+							return nil, errors.New("two concurrent prompts in one request")
+						}
+						text = candidate
+					}
+				}
+				if text == "" {
+					return nil, errors.New("request prompt missing")
+				}
+				ready <- struct{}{}
+				select {
+				case <-release:
+					return boundaryResponse(r, http.StatusOK, io.NopCloser(strings.NewReader(a.complete(text)))), nil
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var workers sync.WaitGroup
+			failures := make(chan error, concurrent)
+			for i := range concurrent {
+				workers.Go(func() {
+					want := fmt.Sprintf("request-%d", i)
+					out, err := m.Generate(ctx, model.NewRequest(model.RequestInput{Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: want})}}))
+					if err != nil || out.Message.Text() != want {
+						failures <- fmt.Errorf("request %d: text=%q, error=%v", i, out.Message.Text(), err)
+					}
+				})
+			}
+			for range concurrent {
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					workers.Wait()
+					t.Fatal("concurrent requests did not all reach transport")
+				}
+			}
+			close(release)
+			workers.Wait()
+			close(failures)
+			for err := range failures {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestProvidersRejectNullGenerationResponse(t *testing.T) {
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte("null"))
+			}))
+			defer server.Close()
+			m, err := a.new(server.URL, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			out, err := m.Generate(ctx, model.NewRequest(model.RequestInput{Messages: []model.Message{model.NewMessage(model.MessageInput{Role: model.User, Text: "hello"})}}))
+			if err == nil || !out.Message.Replay().Empty() {
+				t.Fatalf("null response accepted: %+v %v", out, err)
+			}
+			if requests.Load() != 1 {
+				t.Fatalf("null response retried: %d", requests.Load())
+			}
+		})
+	}
+}
+
+func TestOpenAIInvalidOutputRoleStopsBeforeToolExecution(t *testing.T) {
+	var requests, executions atomic.Int32
+	client := &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+		r.Body.Close()
+		requests.Add(1)
+		body := `{"status":"completed","output":[{"type":"function_call","call_id":"call","name":"echo","arguments":"{}","status":"completed"},{"type":"message","role":"system","content":[{"type":"output_text","text":"unexpected guidance"}]}]}`
+		return boundaryResponse(r, http.StatusOK, io.NopCloser(strings.NewReader(body))), nil
+	})}
+	m, err := bindOpenAIModel(openai.ClientConfig{Connection: testConnection(t, "test"), BaseURL: "https://role.invalid/v1", HTTPClient: client}, openai.ModelConfig{Model: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := sdk.NewSession(t.Context(), &sdk.Agent{
+
+		Tools: []tool.Tool{tooltest.Fixture{
+			Spec: tool.Definition{Name: "echo", Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema()},
+			Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+				executions.Add(1)
+				return tool.Text("called"), nil
+			},
+		}}, Parameters: agentctx.AgentParameters{Model: m},
+	}, sdk.SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := session.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	err = session.Start("hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result, err := session.Wait(ctx)
+	var providerErr *sdk.ProviderError
+	if !errors.As(err, &providerErr) || result.ModelCalls != 1 || requests.Load() != 1 || executions.Load() != 0 {
+		t.Fatalf("invalid output escaped protocol boundary: result=%+v err=%v requests=%d executions=%d", result, err, requests.Load(), executions.Load())
+	}
+	history := session.History()
+	if history.Len() != 2 || history.At(1).Replay().Empty() || history.At(1).ToolCalls().Len() != 1 || session.Snapshot().Status != sdk.AgentFailed {
+		t.Fatalf("failed response was not retained: history=%+v status=%s", history, session.Snapshot().Status)
+	}
+	if err = session.Start("continue"); !errors.Is(err, sdk.ErrAgentFailed) {
+		t.Fatalf("failed response remained resumable: %v", err)
+	}
+}
+
+func redirectResponse(r *http.Request, target string) *http.Response {
+	response := boundaryResponse(r, http.StatusTemporaryRedirect, io.NopCloser(strings.NewReader("")))
+	response.Header.Set("Location", target)
+	return response
+}
+
+func TestProviderRedirectsStayOnConfiguredOrigin(t *testing.T) {
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			for _, target := range []string{
+				"https://outside.invalid/collect",
+				"https://origin.invalid:8443/collect",
+				"http://origin.invalid/collect",
+			} {
+				t.Run(target, func(t *testing.T) {
+					var targets, hooks int
+					client := &http.Client{
+						CheckRedirect: func(*http.Request, []*http.Request) error { hooks++; return nil },
+						Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+							defer r.Body.Close()
+							if _, err := io.Copy(io.Discard, r.Body); err != nil {
+								return nil, err
+							}
+							if r.URL.Scheme != "https" || r.URL.Host != "origin.invalid" {
+								targets++
+								return boundaryResponse(r, http.StatusOK, io.NopCloser(strings.NewReader(a.complete("done")))), nil
+							}
+							return redirectResponse(r, target), nil
+						}),
+					}
+					m, err := a.new("https://origin.invalid", client)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := m.Generate(t.Context(), boundaryRequest()); err == nil {
+						t.Fatal("redirect outside the configured origin succeeded")
+					}
+					if targets != 0 || hooks != 0 {
+						t.Fatalf("unsafe redirect reached target or caller hook: targets=%d hooks=%d", targets, hooks)
+					}
+
+					request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://origin.invalid/source", strings.NewReader("caller request"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					response, err := client.Do(request)
+					if err != nil {
+						t.Fatalf("adapter changed caller's redirect policy: %v", err)
+					}
+					response.Body.Close()
+					if targets != 1 || hooks != 1 {
+						t.Fatalf("caller's original client no longer follows redirects: targets=%d hooks=%d", targets, hooks)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProviderSameOriginRedirectsPreserveRequestAndCallerPolicy(t *testing.T) {
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			for _, reject := range []bool{false, true} {
+				t.Run(fmt.Sprintf("callerRejects=%t", reject), func(t *testing.T) {
+					policyErr := errors.New("caller rejected redirect")
+					var original []byte
+					var targets, hooks int
+					client := &http.Client{
+						CheckRedirect: func(*http.Request, []*http.Request) error {
+							hooks++
+							if reject {
+								return policyErr
+							}
+							return nil
+						},
+						Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+							defer r.Body.Close()
+							body, err := io.ReadAll(r.Body)
+							if err != nil {
+								return nil, err
+							}
+							if r.URL.Path != "/redirected" {
+								original = body
+								return redirectResponse(r, "/redirected"), nil
+							}
+							targets++
+							if r.Method != http.MethodPost || !bytes.Equal(body, original) || r.Header.Get(a.authHeader) != a.authValue {
+								return nil, errors.New("same-origin redirect changed method, body, or credentials")
+							}
+							return boundaryResponse(r, http.StatusOK, io.NopCloser(strings.NewReader(a.complete("done")))), nil
+						}),
+					}
+					m, err := a.new("https://origin.invalid", client)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out, err := m.Generate(t.Context(), boundaryRequest())
+					if reject {
+						if !errors.Is(err, policyErr) || targets != 0 {
+							t.Fatalf("caller rejection lost: err=%v targets=%d", err, targets)
+						}
+					} else if err != nil || out.Message.Text() != "done" || targets != 1 {
+						t.Fatalf("same-origin redirect failed: err=%v targets=%d text=%q", err, targets, out.Message.Text())
+					}
+					if hooks != 1 {
+						t.Fatalf("caller redirect hook invoked %d times", hooks)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProviderDefaultRedirectLimit(t *testing.T) {
+	for _, a := range httpAdapters(t) {
+		t.Run(a.name, func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: boundaryTransport(func(r *http.Request) (*http.Response, error) {
+				r.Body.Close()
+				calls++
+				if calls > 10 {
+					return nil, errors.New("default redirect limit was not enforced")
+				}
+				return redirectResponse(r, "/loop"), nil
+			})}
+			m, err := a.new("https://origin.invalid", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Generate(t.Context(), boundaryRequest()); err == nil || calls != 10 {
+				t.Fatalf("redirect loop: err=%v calls=%d", err, calls)
+			}
+		})
 	}
 }

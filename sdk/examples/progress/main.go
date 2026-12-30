@@ -1,4 +1,6 @@
-// Command progress demonstrates Zenloop with a real OpenAI model.
+// Command progress prints model, tool, work, turn, and task events from a tracing
+// processor while an agent reads a file. The root agent is retained, so the
+// session stays idle until Ctrl-C. It sends real OpenAI requests.
 package main
 
 import (
@@ -13,7 +15,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
@@ -40,7 +42,7 @@ func run() error {
 
 	root := &sdk.Agent{
 		Name:  "reviewer",
-		Tools: []tool.Tool{builtin.ReadFile{}},
+		Tools: []tool.Tool{filetools.ReadFile{}},
 
 		Parameters: agentctx.AgentParameters{
 			Model:           m,
@@ -57,7 +59,7 @@ func run() error {
 		defer done()
 		_ = provider.Shutdown(cleanup)
 	}()
-	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{Tracing: provider})
+	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{WorkingDir: ".", Tracing: provider})
 	if err != nil {
 		return err
 	}

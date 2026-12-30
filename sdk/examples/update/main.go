@@ -1,4 +1,6 @@
-// Command update demonstrates Zenloop with a real OpenAI model.
+// Command update replaces a running session's system prompt with Session.Update
+// and waits for the operation before starting a task. It sends a real OpenAI
+// request.
 package main
 
 import (

@@ -14,10 +14,27 @@ import (
 	"github.com/tfukaza/zenloop/sdk"
 )
 
+// Status is the state of workflow work: a step reported through Progress, or
+// any finished work that Outcome classifies, such as a whole run.
+type Status string
+
+const (
+	// Running is a step's status from its start until it finishes.
+	Running Status = "running"
+	// Succeeded means the work finished without an error.
+	Succeeded Status = "succeeded"
+	// Unsuccessful means a repeat reached its limit before its condition held.
+	Unsuccessful Status = "unsuccessful"
+	// Failed means the work returned any other error.
+	Failed Status = "failed"
+	// Canceled means the work's context was done when it finished.
+	Canceled Status = "canceled"
+)
+
 // Progress supplies one step's latest state to the host.
 type Progress struct {
 	Path     string
-	Status   string
+	Status   Status
 	AgentIDs []string
 	TaskIDs  []string
 	Result   json.RawMessage
@@ -79,21 +96,26 @@ func (e *Runner) recordStep(step Progress) error {
 	return e.observe(step)
 }
 
-func stepOutcome(ctx context.Context, err error) (string, string) {
+// Outcome classifies finished work and returns its status with a message for
+// the host. A done context reports Canceled whatever err holds, a nil err
+// reports Succeeded, and an err wrapping ErrExhausted reports Unsuccessful.
+func Outcome(ctx context.Context, err error) (Status, string) {
 	if ctx.Err() != nil {
-		return "canceled", ctx.Err().Error()
+		return Canceled, ctx.Err().Error()
 	}
 	if err == nil {
-		return "succeeded", ""
+		return Succeeded, ""
 	}
 	if errors.Is(err, ErrExhausted) {
-		return "unsuccessful", err.Error()
+		return Unsuccessful, err.Error()
 	}
-	return "failed", err.Error()
+	return Failed, err.Error()
 }
 
+// ErrExhausted reports a repeat that reached its limit before its condition held.
 var ErrExhausted = errors.New("repeat iteration limit exhausted")
 
+// Values holds named workflow inputs, step results, and outputs.
 type Values map[string]any
 
 type bindings struct {
@@ -163,23 +185,17 @@ func (b bindings) matches(c Condition) (bool, error) {
 
 // NormalizeInputs validates supplied values and applies workflow defaults.
 func NormalizeInputs(flow *Workflow, supplied Values) (Values, error) {
+	if err := validateInputNames(flow.Inputs, supplied); err != nil {
+		return nil, err
+	}
 	input := maps.Clone(supplied)
 	if input == nil {
 		input = Values{}
 	}
-	for name := range input {
-		if _, ok := flow.Inputs[name]; !ok {
-			return nil, fmt.Errorf("undeclared input %q", name)
-		}
-	}
 	for name, fallback := range flow.Inputs {
-		if _, ok := input[name]; ok {
-			continue
+		if _, ok := input[name]; !ok {
+			input[name] = fallback
 		}
-		if fallback == nil {
-			return nil, fmt.Errorf("required input %q is missing", name)
-		}
-		input[name] = fallback
 	}
 	if _, err := json.Marshal(input); err != nil {
 		return nil, fmt.Errorf("workflow inputs: %w", err)
@@ -247,7 +263,7 @@ func (e *Runner) step(ctx context.Context, path, scope string, step Step, b bind
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	state := Progress{Path: path, Status: "running"}
+	state := Progress{Path: path, Status: Running}
 	if err := e.recordStep(state); err != nil {
 		return nil, err
 	}
@@ -257,7 +273,7 @@ func (e *Runner) step(ctx context.Context, path, scope string, step Step, b bind
 		state.Result, marshalErr = json.Marshal(output)
 		err = errors.Join(err, marshalErr)
 	}
-	state.Status, state.Error = stepOutcome(ctx, err)
+	state.Status, state.Error = Outcome(ctx, err)
 	if saveErr := e.recordStep(state); saveErr != nil {
 		return output, fmt.Errorf("record step %s: %w", path, saveErr)
 	}

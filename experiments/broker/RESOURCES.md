@@ -1,6 +1,6 @@
 # Permanent resource workloads
 
-See the [first baseline and allocation findings](../../docs/development/resource-baseline.md)
+See the [first baseline and allocation findings](../../docs/benchmarks/resource-usage/resource-baseline.md)
 for measured results and the limits of interpreting them.
 
 Run from the repository root with Go 1.26+, Python 3.12+, and `psutil` installed.
@@ -46,7 +46,7 @@ Messaging is disabled, embedded, or remote as named by each case. Remote cases
 use Broker's private Unix socket and an owned Valkey process with AOF and
 `appendfsync always`. The harness, Broker, Valkey, fixture, and diagnostic proxy
 are distinct processes. The fixture's retained request validation state is not
-charged to the Zenloop client. These measurements do not include real inference,
+charged to the ZenLoop client. These measurements do not include real inference,
 internet latency, TLS, containers, or third-party coding agents.
 
 The full matrix has 57 cases. `growth-fake-compaction` uses a deterministic

@@ -12,7 +12,7 @@ Plan and public-source review, 2026-11-20. See [live pilot results](results.md).
 | Pi core | Pi 0.86 added cost-aware warming during long tool runs. Pi 1.5.1 switched the default from `streaming` to `idle`, which also warms eligible caches for up to 30 minutes between runs. The setting is available under /settings. This is independent of provider TTL selection. [Pi changelog](https://pi.dev/changelog) · [Pi 1.5.1 release](https://pi.dev/changelog/releases/1.5.1) |
 | OpenCode and Pi with cortexkit/anthropic-auth | The third-party extension offers `/claude-cachekeep` for recently used hybrid-mode sessions. It documents preserving explicit anchors and using zero-output pre-warm requests. This is evidence of an extension feature, with core defaults and blocked-tool behavior outside the claim. [Extension README](https://github.com/cortexkit/anthropic-auth) |
 
-The actively scheduled warm-up already has public precedent. Zenloop's
+The actively scheduled warm-up already has public precedent. ZenLoop's
 specific question is whether the exact prefix of an outstanding tool turn
 can be refreshed cheaply and then found on resume. Use the public Messages
 API mechanism. Claude Code subscription telemetry cannot price this experiment.
@@ -49,7 +49,7 @@ Freeze fixture hashes, model settings, and order before starting.
 Use a local HTTP fixture and a fake clock to verify request construction,
 one refresh per treatment, no refresh after cancellation, and one real resume
 before paid inference. The existing
-[immediate-reuse probe](../../code/internal/integration/prompt_caching_live_test.go)
+[immediate-reuse probe](../../code/internal/integration/live_test.go)
 is a reference for usage capture. If the zero-output request is incompatible
 with the normal tool configuration, report that limitation and qualify any
 alternate request shape separately before interpreting a timed miss.

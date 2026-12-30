@@ -20,7 +20,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
 )
 
 type scriptedModel struct {
@@ -45,18 +45,18 @@ func (m *scriptedModel) Generate(_ context.Context, request model.Request) (mode
 	if results.Len() != 1 || results.At(0).HasError() {
 		return model.Response{}, fmt.Errorf("missing successful search result")
 	}
-	var got builtin.SearchOutput
+	var got filetools.SearchOutput
 	if err := results.At(0).Data().Decode(&got); err != nil {
 		return model.Response{}, err
 	}
-	want := builtin.SearchOutput{Mode: m.mode}
+	want := filetools.SearchOutput{Mode: m.mode}
 	switch m.mode {
 	case "content":
-		want.Matches = []builtin.SearchMatch{}
+		want.Matches = []filetools.SearchMatch{}
 	case "files":
 		want.Paths = []string{}
 	case "count":
-		want.Counts = []builtin.SearchCount{}
+		want.Counts = []filetools.SearchCount{}
 	default:
 		return model.Response{}, fmt.Errorf("unknown mode")
 	}
@@ -64,11 +64,11 @@ func (m *scriptedModel) Generate(_ context.Context, request model.Request) (mode
 		name := fmt.Sprintf("%03d.txt", i)
 		switch m.mode {
 		case "content":
-			want.Matches = append(want.Matches, builtin.SearchMatch{Path: name, Line: m.lines + 1, Text: "needle"})
+			want.Matches = append(want.Matches, filetools.SearchMatch{Path: name, Line: m.lines + 1, Text: "needle"})
 		case "files":
 			want.Paths = append(want.Paths, name)
 		case "count":
-			want.Counts = append(want.Counts, builtin.SearchCount{Path: name, Count: 1})
+			want.Counts = append(want.Counts, filetools.SearchCount{Path: name, Count: 1})
 		}
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -105,7 +105,7 @@ func run() error {
 		}
 	}()
 	for range *agents {
-		implementation := builtin.Search{}
+		implementation := filetools.Search{}
 		gated := mainTool1{Spec: implementation.Definition(), Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
 			select {
 			case blocked <- struct{}{}:

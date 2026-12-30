@@ -231,7 +231,7 @@ def broadcast(workers, ready, channel, size, count, valkey_socket=None):
     for p in workers:
         send(p, {"Kind": "drain", "Channel": channel, "From": ready[0]["Sender"], "Bytes": size, "Count": count})
     replies = [receive(p) for p in workers]
-    expected = count * sum(len(r["Inboxes"]) for r in ready)
+    expected = count * sum(len(r["AgentIDs"]) for r in ready)
     if sum(r["Deliveries"] for r in replies) != expected:
         raise RuntimeError("incomplete fanout drain")
     if valkey_socket and payloads(valkey_socket)["publications"] != 0:
@@ -253,7 +253,7 @@ def sparse(workers, ready, channel):
         for p in workers:
             send(p, {"Kind": "drain", "Channel": channel, "From": ready[0]["Sender"], "Bytes": 16384, "Count": 1})
         replies = [receive(p) for p in workers]
-        expected = sum(len(r["Inboxes"]) for r in ready)
+        expected = sum(len(r["AgentIDs"]) for r in ready)
         if sum(r["Deliveries"] for r in replies) != expected:
             raise RuntimeError("incomplete sparse fanout")
         iterations.append({"publication_seconds": publication["Seconds"], "maximum_delivery_us": max(r["MaxMicros"] for r in replies), "deliveries": expected})
@@ -287,11 +287,13 @@ def trial(args, service_bin, worker_bin, mode, processes, agents, workload_kind=
                 ready_workers.append(receive(p))
             channel = None
             if workload_kind != "direct":
+                send(workers[0], {"Kind": "create_channel", "Name": "benchmark"})
+                created = receive(workers[0])["Channel"]
                 for p in workers:
                     send(p, {"Kind": "subscribe", "Name": "benchmark"})
                 channels = [receive(p)["Channel"] for p in workers]
-                if len(set(channels)) != 1:
-                    raise RuntimeError("subscribers disagree on channel identity")
+                if any(channel != created for channel in channels):
+                    raise RuntimeError("subscriber joined an unexpected channel")
                 channel = channels[0]
             startup_peaks = startup.finish()
             startup = None
@@ -320,7 +322,7 @@ def trial(args, service_bin, worker_bin, mode, processes, agents, workload_kind=
                     for i, p in enumerate(workers):
                         peer = ready_workers[(i + 1) % processes] if mode == "remote" else ready_workers[i]
                         origin = ready_workers[(i - 1) % processes] if mode == "remote" else ready_workers[i]
-                        send(p, {"Kind": "traffic", "Queues": peer["Inboxes"], "From": origin["Sender"], "Bytes": size, "Count": 128})
+                        send(p, {"Kind": "traffic", "AgentIDs": peer["AgentIDs"], "From": origin["Sender"], "Bytes": size, "Count": 128})
                     replies = [receive(p) for p in workers]
                     seconds = time.monotonic() - started
                     workload.append({"bytes": size, "publications": 128 * processes, "seconds": seconds,

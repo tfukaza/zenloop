@@ -173,6 +173,24 @@ func TestDecisionConcurrentCalls(t *testing.T) {
 	wg.Wait()
 }
 
+func TestClientBaseURLErrorsNameTheProvider(t *testing.T) {
+	authenticate := func(context.Context, *http.Request) error { return nil }
+	for _, tc := range []struct {
+		name, want string
+		config     typesafe.ClientConfig
+	}{
+		{"gateway override", "typesafe: gateway mode forbids base URL overrides", typesafe.ClientConfig{BaseURL: "https://other.example", Connection: provider.ConnectionConfig{Gateway: &provider.GatewayConfig{URL: "https://gateway.example/route", Authenticate: authenticate}}}},
+		{"invalid base URL", "typesafe: base URL must be an HTTP(S) URL without credentials, query, or fragment", typesafe.ClientConfig{BaseURL: "ftp://provider.example", Connection: provider.ConnectionConfig{Authenticate: authenticate}}},
+		{"invalid connection", "gateway authentication must be explicit", typesafe.ClientConfig{Connection: provider.ConnectionConfig{Gateway: &provider.GatewayConfig{URL: "https://gateway.example/route"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := typesafe.NewClient(tc.config); err == nil || err.Error() != tc.want {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDecisionValidationAndDefaults(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

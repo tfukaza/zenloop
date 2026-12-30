@@ -1,4 +1,4 @@
-// Command benchagent runs the arena's deterministic workload through Zenloop.
+// Command benchagent runs the arena's deterministic workload through ZenLoop.
 package main
 
 import (

@@ -64,7 +64,7 @@ func TestWorkerDeliversAtToolAndTaskBoundaries(t *testing.T) {
 				name    string
 				urgency messaging.Urgency
 			}{{"normal", messaging.Normal}, {"urgent", messaging.Urgent}} {
-				r := execute(t, ctx, worker, resourceprobe.Command{Kind: "publish", Queues: ready.Inboxes, Count: 1, Bytes: 1024, Batch: lane.name, Urgency: lane.urgency})
+				r := execute(t, ctx, worker, resourceprobe.Command{Kind: "publish", AgentIDs: ready.IDs, Count: 1, Bytes: 1024, Batch: lane.name, Urgency: lane.urgency})
 				publications = append(publications, r.Publications...)
 			}
 			execute(t, ctx, worker, resourceprobe.Command{Kind: "release"})
@@ -128,7 +128,11 @@ func TestWorkerChannelFanoutUsesSessionHistories(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = worker.Close(context.Background()) })
+	created := execute(t, ctx, worker, resourceprobe.Command{Kind: "create_channel", Name: "phase4-test"}).Channel
 	channel := execute(t, ctx, worker, resourceprobe.Command{Kind: "subscribe", Name: "phase4-test"}).Channel
+	if created == "" || channel != created {
+		t.Fatalf("unexpected channel: created=%q joined=%q", created, channel)
+	}
 	published := execute(t, ctx, worker, resourceprobe.Command{Kind: "publish", Channel: channel, Count: 2, Bytes: 1024, Batch: "fanout", Urgency: messaging.Normal})
 	if len(published.Publications) != 2 {
 		t.Fatalf("publications=%+v", published.Publications)
@@ -300,7 +304,7 @@ func TestWorkerBudgetAllowsRepeatedMessageContinuations(t *testing.T) {
 			t.Fatalf("completion %d never reached active-task boundary", i)
 		}
 		if i < 9 {
-			execute(t, ctx, worker, resourceprobe.Command{Kind: "publish", Queues: worker.Ready().Inboxes,
+			execute(t, ctx, worker, resourceprobe.Command{Kind: "publish", AgentIDs: worker.Ready().IDs,
 				Count: 1, Bytes: 1024, Batch: "continuations", Offset: i, Urgency: messaging.Normal})
 		}
 		close(release)

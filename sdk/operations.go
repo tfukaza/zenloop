@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -23,11 +24,10 @@ type BackgroundCompletion struct {
 type Operation struct {
 	reload     *reloadRequest
 	Input      *UserMessage
-	Message    *string
 	Update     *AgentUpdate
 	Completion *BackgroundCompletion
 	Urgency    messaging.Urgency
-	// NotifyOnError adds request-only feedback if an admitted update is rejected
+	// NotifyOnError records feedback if an admitted update is rejected
 	// at application. It is valid only with Update; the handle still reports error.
 	NotifyOnError bool
 	// Checkpoint durably records each admission and disposition of a user message
@@ -52,6 +52,7 @@ type OperationHandle struct {
 }
 
 func (h *OperationHandle) Done() <-chan struct{} { return h.done }
+
 func (h *OperationHandle) Wait(ctx context.Context) (*Task, error) {
 	select {
 	case <-h.done:
@@ -64,6 +65,7 @@ func (h *OperationHandle) Wait(ctx context.Context) (*Task, error) {
 	}
 	return h.task, h.err
 }
+
 func (h *OperationHandle) finish(task *Task, err error) {
 	h.task, h.err = task, err
 	if !h.deferred {
@@ -108,7 +110,8 @@ func (l QueueLimits) resolve() (QueueLimits, error) {
 // Stopped agents accept configuration without resuming; other work returns
 // ErrAgentStopped until an explicit Start.
 func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, error) {
-	if err := a.checkDeleted(); err != nil {
+	// A deleted agent says so before its arguments are judged.
+	if err := a.lifecycleError(agentFirst); err == ErrAgentDeleted {
 		return nil, err
 	}
 	if ctx == nil {
@@ -124,9 +127,6 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if op.Input != nil {
 		n++
 	}
-	if op.Message != nil {
-		n++
-	}
 	if op.Update != nil {
 		n++
 	}
@@ -136,7 +136,7 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if n != 1 || op.Urgency > messaging.Normal {
 		return nil, &ConfigError{errors.New("exactly one operation payload and a valid urgency are required")}
 	}
-	if op.Checkpoint && op.Input == nil && op.Message == nil {
+	if op.Checkpoint && op.Input == nil {
 		return nil, &ConfigError{errors.New("only user messages can request an admission checkpoint")}
 	}
 	if op.NotifyOnError && op.Update == nil && op.reload == nil {
@@ -150,11 +150,6 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 		}
 		op.Input = &v
 		bytes = n
-	}
-	if op.Message != nil {
-		v := *op.Message
-		op.Message = &v
-		bytes = len(v)
 	}
 	if op.Update != nil {
 		v, err := snapshotUpdate(ctx, *op.Update, a.Parameters())
@@ -179,11 +174,8 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	defer a.session.mu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.session.closed || a.session.ctx.Err() != nil || a.closed || a.ctx.Err() != nil {
-		return nil, ErrSessionClosed
-	}
-	if a.deleting {
-		return nil, ErrAgentDeleted
+	if err := a.lifecycleErrorLocked(agentFirst); err != nil {
+		return nil, err
 	}
 	if a.failed {
 		return nil, ErrAgentFailed
@@ -202,7 +194,7 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	}
 	h := &OperationHandle{id: OperationID(newInternalID()), done: make(chan struct{})}
 	pending := pendingOperation{op, h, bytes}
-	if err := a.session.commitOperation(a.id, pending, "", "pending", nil); err != nil {
+	if err := a.session.commitOperation(a.id, pending, "", OperationPending, nil); err != nil {
 		return nil, err
 	}
 	a.pending = append(a.pending, pending)
@@ -256,6 +248,7 @@ func (a *Session) takeOperationsLocked(all bool) []pendingOperation {
 	a.pending = rest
 	return batch
 }
+
 func (a *Session) applyOperations(ctx context.Context, task *Task, all bool) (bool, error) {
 	return a.applyOperationBatch(ctx, task, a.takeOperations(all))
 }
@@ -263,6 +256,15 @@ func (a *Session) applyOperations(ctx context.Context, task *Task, all bool) (bo
 func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []pendingOperation) (bool, error) {
 	defer a.session.notifyObservers()
 	applied := false
+	scope := RuntimeContextRecord{}
+	if task != nil {
+		scope.TaskID = task.id
+	}
+	rejectRemaining := func(start int, err error) {
+		for _, rest := range batch[start:] {
+			rest.handle.finish(nil, a.checkpointRejection(rest, err))
+		}
+	}
 	for i, p := range batch {
 		op := p.operation
 		var err error
@@ -271,9 +273,10 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 			if reloadErr != nil {
 				p.handle.finish(nil, reloadErr)
 				if op.NotifyOnError {
-					a.mu.Lock()
-					a.updateNotices = append(a.updateNotices, updateErrorNotice(nil))
-					a.mu.Unlock()
+					if err := a.appendRuntimeEvent(configurationRejectionText(nil), scope); err != nil {
+						rejectRemaining(i+1, err)
+						return applied, err
+					}
 					applied = true
 				}
 				continue
@@ -293,34 +296,21 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 					if op.reload != nil {
 						validationErr = nil
 					}
-					a.mu.Lock()
-					a.updateNotices = append(a.updateNotices, updateErrorNotice(validationErr))
-					a.mu.Unlock()
+					if err := a.appendRuntimeEvent(configurationRejectionText(validationErr), scope); err != nil {
+						rejectRemaining(i+1, err)
+						return applied, err
+					}
 					applied = true
 				}
 				continue
 			}
-			catalogChange := op.Update.changesSkills() || op.Update.Subagents != nil || refresh.skills
-
-			var message model.Message
-			if !catalogChange {
-				message = model.NewMessage(model.MessageInput{Role: model.User, Text: "[System notice]\nAgent configuration updated."})
-			}
-			err = a.commitTransition(message, nil, next)
-			if err == nil && catalogChange {
-				notice := catalogNotice(before, next, *op.Update)
-				a.mu.Lock()
-				a.updateNotices = append(a.updateNotices, notice)
-				a.mu.Unlock()
-			}
+			err = a.refreshRuntimeContext(ctx, next, next)
 		} else {
 			text := ""
 			var content []model.ContentPart
 			if op.Input != nil {
 				text = op.Input.Text
 				content = op.Input.Content
-			} else if op.Message != nil {
-				text = *op.Message
 			} else {
 				text = fmt.Sprintf("[Background %s %s completed]\n%s", op.Completion.Kind, op.Completion.ID, op.Completion.Text)
 			}
@@ -330,8 +320,8 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 				if task != nil {
 					taskID = task.id
 				}
-				receipt := operationCheckpoint(a.id, p, taskID, "applied", nil)
-				err = a.commitTransition(model.NewMessage(model.MessageInput{Role: model.User, Text: text, Content: content}), receipt, nil)
+				receipt := operationCheckpoint(a.id, p, taskID, OperationApplied, nil)
+				err = a.commitTransition(ContextMessage{Message: model.NewMessage(model.MessageInput{Role: model.User, Text: text, Content: content})}, receipt)
 			}
 		}
 		if err != nil {
@@ -339,17 +329,16 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *Task, batch []p
 		}
 		p.handle.finish(task, err)
 		if err != nil {
-			for _, rest := range batch[i+1:] {
-				rest.handle.finish(nil, a.checkpointRejection(rest, err))
-			}
+			rejectRemaining(i+1, err)
 			return applied, err
 		}
 		applied = true
 	}
 	return applied, nil
 }
+
 func (a *Session) checkpointRejection(p pendingOperation, err error) error {
-	if rejectErr := a.session.commitOperation(a.id, p, "", "rejected", err); rejectErr != nil {
+	if rejectErr := a.session.commitOperation(a.id, p, "", OperationRejected, err); rejectErr != nil {
 		return errors.Join(err, rejectErr)
 	}
 	return err
@@ -361,16 +350,6 @@ func (a *Session) rejectPending(err error) {
 	}
 	a.pending = nil
 	a.pendingBytes = 0
-}
-
-// Inbox returns this agent's broker routing identity, or empty when unbound.
-func (a *Session) Inbox() messaging.QueueID {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.inbox == nil {
-		return ""
-	}
-	return a.inbox.Inbox()
 }
 
 // applyIdleUpdates owns the scheduler reservation and never consumes user input.
@@ -446,10 +425,7 @@ func (a *Session) QueuedMessages() []QueuedMessage {
 	for _, urgency := range []messaging.Urgency{messaging.Urgent, messaging.Normal} {
 		for _, p := range a.pending {
 			if p.operation.Input != nil && p.operation.Urgency == urgency {
-				out = append(out, QueuedMessage{ID: p.handle.ID(), Text: p.operation.Input.Text, Content: append([]model.ContentPart{}, p.operation.Input.Content...), Urgency: urgency})
-			}
-			if p.operation.Message != nil && p.operation.Urgency == urgency {
-				out = append(out, QueuedMessage{ID: p.handle.ID(), Text: *p.operation.Message, Urgency: urgency})
+				out = append(out, QueuedMessage{ID: p.handle.ID(), Text: p.operation.Input.Text, Content: slices.Clone(p.operation.Input.Content), Urgency: urgency})
 			}
 		}
 	}

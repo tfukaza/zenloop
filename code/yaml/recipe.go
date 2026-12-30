@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
-	"github.com/tfukaza/zenloop/sdk/workflow"
 	"maps"
 	"net/url"
 	"slices"
@@ -15,14 +13,18 @@ import (
 
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/code/api"
+	"github.com/tfukaza/zenloop/code/internal/credentialstatus"
+	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
 	"github.com/tfukaza/zenloop/code/toolcontainer"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/credential"
+	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/workflow"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 	yamlv3 "go.yaml.in/yaml/v3"
 )
 
-// Recipe records the declarative input to binding and the names of externally
+// recipe records the declarative input to binding and the names of externally
 // configured MCP servers. Live clients and MCP configuration secrets stay out.
 type recipe struct {
 	ToolPlacement api.ToolPlacement
@@ -35,6 +37,7 @@ type recipe struct {
 }
 
 type mcpBinding struct {
+	Provider  bool
 	Connector string
 	Name      string
 	Command   string
@@ -93,7 +96,7 @@ func selectRoot(ctx context.Context, files *workspace.FS, doc *code.Config, sour
 	catalog := newDefinitionCatalog(files)
 	var file *definitionFile
 	if source.Team != "" {
-		if err := catalog.addGroup(ctx, ".zenloop/team", "Team"); err != nil {
+		if err := catalog.addGroup(ctx, kindTeam); err != nil {
 			return nil, err
 		}
 		file = catalog.named["team:"+source.Team]
@@ -128,7 +131,7 @@ func bindTeam(ctx context.Context, catalog *definitionCatalog, doc *code.Config,
 	}
 	selected := make(map[string]agentrecipe.AgentConfigUpdate)
 	sources := make(map[string]string)
-	err := workflow.ValidateTeam(file.team, func(ref, _ string) error {
+	err := workflow.ValidateTeam(file.team, func(ref string, _ bool) error {
 		if name, ok := strings.CutPrefix(ref, "agent:"); ok {
 			definition, ok := doc.Agents[name]
 			if !ok {
@@ -285,6 +288,9 @@ func OpenSession(ctx context.Context, cfg SessionConfig, options OpenOptions) (s
 	if options.Clients != nil {
 		doc.Clients = options.Clients
 	}
+	if err := doc.MCP.Validate(cfg.RootedWorkspace); err != nil {
+		return setup, nil, nil, err
+	}
 	if !cfg.RootedWorkspace {
 		for name, server := range doc.MCP.Servers {
 			if server.Connector != "" {
@@ -327,9 +333,9 @@ func OpenSession(ctx context.Context, cfg SessionConfig, options OpenOptions) (s
 			return setup, nil, nil, errors.Join(err, cleanup())
 		}
 		cfg = SessionConfig(bindings)
-	} else if options.OpenMCP != nil && len(doc.MCP.Servers) != 0 {
+	} else if local := doc.MCP.ZenLoopServers(); options.OpenMCP != nil && len(local.Servers) != 0 {
 		var closeMCP func() error
-		cfg.MCP, closeMCP, err = options.OpenMCP(ctx, cloneMCP(doc.MCP), cfg.WorkingDir)
+		cfg.MCP, closeMCP, err = options.OpenMCP(ctx, cloneMCP(local), cfg.WorkingDir)
 		if closeMCP != nil {
 			cleanup = closeMCP
 		}
@@ -431,7 +437,7 @@ func saveDocumentRecipe(doc code.Config, cfg SessionConfig, source definitionSou
 		if !safeEndpoint(server.URL) {
 			return nil, fmt.Errorf("MCP server %q URL cannot be saved", name)
 		}
-		entry := mcpBinding{Name: name, Connector: server.Connector, Command: server.Command, Cwd: server.Cwd, URL: server.URL}
+		entry := mcpBinding{Provider: server.Connection == code.MCPConnectionProvider, Name: name, Connector: server.Connector, Command: server.Command, Cwd: server.Cwd, URL: server.URL}
 		if cfg.RootedWorkspace {
 			entry.ArgsHash = mcpArgsHash(server.Args)
 		}
@@ -458,6 +464,10 @@ func cloneMCP(config code.MCPConfig) code.MCPConfig {
 		server.Args = slices.Clone(server.Args)
 		server.Env = maps.Clone(server.Env)
 		server.Headers = maps.Clone(server.Headers)
+		if server.Credential != nil {
+			value := *server.Credential
+			server.Credential = &value
+		}
 		servers[name] = server
 	}
 	return code.MCPConfig{Servers: servers}
@@ -477,6 +487,9 @@ func resolveRecipeMCP(current code.MCPConfig, bindings []mcpBinding) (code.MCPCo
 		entry, ok := current.Servers[binding.Name]
 		if !ok {
 			return code.MCPConfig{}, fmt.Errorf("saved MCP server %q is missing", binding.Name)
+		}
+		if (entry.Connection == code.MCPConnectionProvider) != binding.Provider {
+			return code.MCPConfig{}, fmt.Errorf("saved MCP server %q changed its connection ownership", binding.Name)
 		}
 		if entry.Connector != binding.Connector {
 			return code.MCPConfig{}, fmt.Errorf("saved MCP server %q changed its connector profile", binding.Name)
@@ -534,4 +547,248 @@ func recordAgentSource(doc *code.Config, file *definitionFile) {
 		doc.SourceTargets = make(map[string]string)
 	}
 	doc.SourceTargets[file.sourcePath] = file.Path
+}
+
+type captureRecipe func(code.Config) (json.RawMessage, error)
+
+func bindReloadCallbacks(root *sdk.Agent, cfg SessionConfig, session code.SessionSettings, mcp code.MCPConfig, binding json.RawMessage, capture captureRecipe, source definitionSource) {
+	seen := map[*sdk.Agent]bool{}
+	var visit func(*sdk.Agent, bool)
+	visit = func(a *sdk.Agent, isRoot bool) {
+		if a == nil || seen[a] || slices.Contains(cfg.Subagents, a) {
+			return
+		}
+		seen[a] = true
+		a.CheckpointBinding = binding
+		if source.Pinned {
+			a.Callbacks.ReloadConfig = nil
+		} else if isRoot || a.CatalogKey != "" {
+			name := a.Name
+			a.Callbacks.ReloadConfig = func(ctx context.Context, current *sdk.Agent) (sdk.AgentUpdate, error) {
+				return reloadAgent(ctx, cfg, current, name, isRoot, session, mcp, capture, source)
+			}
+		}
+		for _, child := range a.Subagents {
+			visit(child, false)
+		}
+	}
+	visit(root, true)
+}
+
+func reloadAgent(ctx context.Context, cfg SessionConfig, current *sdk.Agent, name string, isRoot bool, session code.SessionSettings, mcp code.MCPConfig, capture captureRecipe, source definitionSource) (sdk.AgentUpdate, error) {
+	files, err := openWorkspace(cfg.WorkingDir, cfg.RootedWorkspace)
+	if err != nil {
+		return sdk.AgentUpdate{}, err
+	}
+	defer files.Close()
+	document, err := load(ctx, files)
+	if err != nil {
+		return sdk.AgentUpdate{}, err
+	}
+	if _, err := selectRoot(ctx, files, &document, source); err != nil {
+		return sdk.AgentUpdate{}, err
+	}
+	document.Session, document.MCP = session, mcp
+	retained, err := code.RetainClients(current.Clients, cfg.Clients, document.Clients)
+	if err != nil {
+		return sdk.AgentUpdate{}, err
+	}
+	var binding json.RawMessage
+	if capture != nil {
+		binding, err = capture(document)
+		if err != nil {
+			return sdk.AgentUpdate{}, err
+		}
+	}
+	setup, err := bindDocument(ctx, cfg, document, retained)
+	if err != nil {
+		return sdk.AgentUpdate{}, err
+	}
+	bindReloadCallbacks(setup.Root, cfg, session, mcp, binding, capture, source)
+	target := setup.Root
+	if !isRoot {
+		target, err = namedDefinition(setup.Root, name, cfg.Subagents)
+		if err != nil {
+			return sdk.AgentUpdate{}, err
+		}
+	}
+	if err := validateMCPAndNamespaceReload(current, target); err != nil {
+		return sdk.AgentUpdate{}, err
+	}
+	p := target.Parameters
+	return sdk.AgentUpdate{
+		SourcePath: &target.SourcePath, SourceTarget: &target.SourceTarget, HostInputs: &target.HostInputs,
+		CheckpointBinding: binding, Name: &target.Name, Description: &target.Description,
+		Policy: &target.Policy, Capabilities: target.Capabilities, OutputSchema: &target.OutputSchema,
+		Parameters: sdk.AgentParametersUpdate{
+			Images: &p.Images, Model: &p.Model, SystemPrompt: &p.SystemPrompt, SystemPromptSections: &p.SystemPromptSections,
+			DeleteOnTaskEnd: &p.DeleteOnTaskEnd, MaxModelCalls: &p.MaxModelCalls, MaxConcurrentTools: &p.MaxConcurrentTools,
+			ModelTimeout: &p.ModelTimeout, ToolTimeout: &p.ToolTimeout, SubagentLifetime: &p.SubagentLifetime,
+		},
+		Tools: &target.Tools, DeferredTools: &target.DeferredTools, Skills: &target.Skills, Subagents: &target.Subagents,
+		Callbacks: sdk.AgentCallbacksUpdate{ManageContext: &target.Callbacks.ManageContext},
+	}, nil
+}
+
+func validateMCPAndNamespaceReload(current, target *sdk.Agent) error {
+	seen := make(map[[2]*sdk.Agent]bool)
+	var visit func(*sdk.Agent, *sdk.Agent) error
+	visit = func(old, next *sdk.Agent) error {
+		pair := [2]*sdk.Agent{old, next}
+		if seen[pair] {
+			return nil
+		}
+		seen[pair] = true
+		if !slices.EqualFunc(old.MCPServers, next.MCPServers, func(a, b sdk.MCPServer) bool {
+			return a.Name == b.Name && a.URL == b.URL && a.Description == b.Description && a.Direct == b.Direct &&
+				(a.AllowedTools == nil) == (b.AllowedTools == nil) && slices.Equal(a.AllowedTools, b.AllowedTools)
+		}) {
+			return fmt.Errorf("agent %q mcp_servers cannot change during a session", old.Name)
+		}
+		if !slices.EqualFunc(old.ToolNamespaces, next.ToolNamespaces, func(a, b model.ToolNamespace) bool {
+			return a.Name == b.Name && a.Description == b.Description && slices.Equal(a.Tools, b.Tools)
+		}) {
+			return fmt.Errorf("agent %q tool_namespaces cannot change during a session", old.Name)
+		}
+		for _, child := range old.Subagents {
+			i := slices.IndexFunc(next.Subagents, func(candidate *sdk.Agent) bool { return candidate.Name == child.Name })
+			if i >= 0 {
+				if err := visit(child, next.Subagents[i]); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return visit(current, target)
+}
+
+func namedDefinition(root *sdk.Agent, name string, hostAgents []*sdk.Agent) (*sdk.Agent, error) {
+	for _, def := range root.Subagents {
+		if def.Name == name && !slices.Contains(hostAgents, def) {
+			return def, nil
+		}
+	}
+	return nil, fmt.Errorf("source agent %q no longer exists", name)
+}
+
+// InspectProject projects declared settings without loading skills or connecting clients.
+func InspectProject(ctx context.Context, workingDir string, inspect func(context.Context, string) (credential.KeychainState, error), placements ...*ToolContainer) (api.ProjectSettings, error) {
+	if ctx == nil {
+		return api.ProjectSettings{}, fmt.Errorf("context is required")
+	}
+	var placement *ToolContainer
+	if len(placements) > 0 {
+		placement = placements[0]
+	}
+	files, err := openWorkspace(workingDir, placement != nil)
+	if err != nil {
+		return api.ProjectSettings{}, err
+	}
+	defer files.Close()
+	doc, err := loadDeclarations(ctx, files, newDefinitionCatalog(files))
+	if err != nil {
+		return api.ProjectSettings{}, err
+	}
+	resolved, err := projectableAgents(doc, agentrecipe.AgentConfigUpdate{})
+	if err != nil {
+		return api.ProjectSettings{}, err
+	}
+	result := api.ProjectSettings{
+		ToolPlacement:          placement.Placement(),
+		Models:                 []api.ModelChoice{},
+		IdleHibernateAfter:     doc.Session.IdleHibernateAfter.String(),
+		DisableIdleWakeup:      doc.Session.Delivery.DisableIdleWakeup,
+		MaxPendingOperations:   doc.Session.QueueLimits.MaxPending,
+		MaxPendingBytes:        doc.Session.QueueLimits.MaxBytes,
+		OperationBatchSize:     doc.Session.QueueLimits.BatchSize,
+		MaxBackgroundTools:     doc.Session.WorkLimits.MaxBackgroundTools,
+		MaxActiveSubagentTasks: doc.Session.WorkLimits.MaxSubagentTasks,
+	}
+	if placement != nil {
+		doc.Clients = placement.clients
+	}
+	clients := settingsClients(doc.Clients)
+	appendModel := func(definition string, effective code.AgentConfig) {
+		if effective.Model.ID != "" {
+			result.Models = append(result.Models, modelChoice(definition, effective.Model, clients))
+		}
+	}
+	appendModel("defaults", resolved.Defaults)
+	appendModel("root", resolved.Root)
+	for _, name := range slices.Sorted(maps.Keys(resolved.Children)) {
+		appendModel("agent:"+name, resolved.Children[name])
+	}
+	result.Credentials, err = credentialstatus.Project(ctx, clients, inspect, false)
+	return result, err
+}
+
+// InspectAgent projects one committed recipe without opening workspace resources.
+func InspectAgent(sessionID string, agent sdk.AgentCheckpoint) (api.AgentSettings, error) {
+	var saved recipe
+	if err := json.Unmarshal(agent.Binding, &saved); err != nil {
+		return api.AgentSettings{}, fmt.Errorf("decode committed binding: %w", err)
+	}
+	doc, overrides, err := recipeDeclarations(saved)
+	if err != nil {
+		return api.AgentSettings{}, fmt.Errorf("decode committed settings: %w", err)
+	}
+	resolved, err := projectableAgents(doc, overrides)
+	if err != nil {
+		return api.AgentSettings{}, err
+	}
+	effective := resolved.Root
+	if agent.ParentID != "" && !agent.ForkRootBinding {
+		var ok bool
+		effective, ok = resolved.Children[agent.Name]
+		if !ok {
+			return api.AgentSettings{}, fmt.Errorf("saved agent definition %q is unavailable", agent.Name)
+		}
+	}
+	if saved.ToolPlacement.Mode == "" {
+		saved.ToolPlacement.Mode = "host"
+	}
+	selected := modelChoice("", effective.Model, settingsClients(doc.Clients))
+	return api.AgentSettings{
+		ToolPlacement: saved.ToolPlacement, SessionID: sessionID, AgentID: agent.ID, Model: agent.Model,
+		Client: selected.Client, Provider: selected.Provider,
+		Images: effective.Images, MaxOutputTokens: effective.Model.MaxOutputTokens,
+		MaxModelCalls: effective.Limits.MaxModelCalls, MaxConcurrentTools: effective.Limits.MaxConcurrentTools,
+		ModelTimeout: effective.Limits.ModelTimeout.String(), ToolTimeout: effective.Limits.ToolTimeout.String(),
+		Pinned: saved.Source.Pinned,
+	}, nil
+}
+
+// Settings projection resolves only fields that can appear in the metadata.
+func projectableAgents(doc code.Config, overrides agentrecipe.AgentConfigUpdate) (code.AgentSettings, error) {
+	project := func(update agentrecipe.AgentConfigUpdate) agentrecipe.AgentConfigUpdate {
+		return agentrecipe.AgentConfigUpdate{
+			Images: update.Images, Limits: update.Limits,
+			Model: agentrecipe.ModelOverrides{ID: update.Model.ID, Client: update.Model.Client, MaxOutputTokens: update.Model.MaxOutputTokens},
+		}
+	}
+	doc.Defaults, doc.Root = project(doc.Defaults), project(doc.Root)
+	children := make(map[string]agentrecipe.AgentConfigUpdate, len(doc.Agents))
+	for name, update := range doc.Agents {
+		children[name] = project(update)
+	}
+	doc.Agents = children
+	return doc.ResolveAgents(project(overrides))
+}
+
+func settingsClients(clients map[string]code.ClientDefinition) map[string]code.ClientDefinition {
+	if clients == nil {
+		return code.DefaultClientDefinitions()
+	}
+	return clients
+}
+
+func modelChoice(definition string, m code.ModelDefinition, clients map[string]code.ClientDefinition) api.ModelChoice {
+	client := m.Client
+	if client == "" && len(clients) == 1 {
+		for name := range clients {
+			client = name
+		}
+	}
+	return api.ModelChoice{Definition: definition, Model: m.ID, Client: client, Provider: clients[client].Provider}
 }

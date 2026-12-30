@@ -22,7 +22,7 @@ import (
 
 	"github.com/tfukaza/zenloop/code/broker"
 	"github.com/tfukaza/zenloop/code/brokerclient"
-	"github.com/tfukaza/zenloop/internal/brokerwire"
+	"github.com/tfukaza/zenloop/code/internal/brokerwire"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/valkey-io/valkey-go"
 )
@@ -114,13 +114,13 @@ func registered(t *testing.T, b messaging.Broker, id string) messaging.Agent {
 	}
 	return a
 }
-func published(t *testing.T, a messaging.Agent, to messaging.QueueID, body string, urgency messaging.Urgency) messaging.Receipt {
+func sent(t *testing.T, a messaging.Agent, to string, body string, urgency messaging.Urgency) messaging.Receipt {
 	t.Helper()
-	r, err := a.Publish(t.Context(), to, messaging.Outgoing{Body: body, Urgency: urgency})
+	r, err := a.Send(t.Context(), to, messaging.Outgoing{Body: body, Urgency: urgency})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.MessageID == "" || r.Queue != to || r.Recipients != 1 {
+	if r.MessageID == "" || r.Queue == "" || r.Recipients != 1 {
 		t.Fatalf("bad receipt: %+v", r)
 	}
 	return r

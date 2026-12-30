@@ -1,0 +1,6 @@
+---
+import { navigation } from '../../lib/docs.mjs';
+
+const href = navigation.find(section => section.id === 'adk').href;
+return Astro.redirect(href, 301);
+---

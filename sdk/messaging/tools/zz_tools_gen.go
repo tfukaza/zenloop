@@ -4,83 +4,183 @@ package tools
 
 import (
 	json "encoding/json"
+	fmt "fmt"
 	tool "github.com/tfukaza/zenloop/sdk/tool"
 )
 
-var _ tool.Tool = (*DeleteQueue)(nil)
+var _ tool.Tool = (*CreateChannel)(nil)
 
-func (t DeleteQueue) Definition() tool.Definition {
-	d := tool.Definition{Name: "delete_queue", Description: "Delete a channel under agent authorization, normally owner-only. Unread messages prevent deletion unless discard is explicitly true. Private inboxes cannot be deleted.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
+func (t CreateChannel) Definition() tool.Definition {
+	d := tool.Definition{Name: "create_channel", Description: "Create a new named channel and join it as its owner. The name must be unused.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"echo": map[string]any{"type": "boolean"}, "name": map[string]any{"type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"name"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"channel_id": map[string]any{"type": "string"}}, "required": []any{"channel_id"}, "type": "object"}}
+	return d
+}
+func (t CreateChannel) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	var input JoinChannelInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
+	output, err := t.Run(ctx, input)
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
+}
+
+var _ tool.Tool = (*DeleteChannel)(nil)
+
+func (t DeleteChannel) Definition() tool.Definition {
+	d := tool.Definition{Name: "delete_channel", Description: "Delete a channel under agent authorization, normally owner-only. Unread messages prevent deletion unless discard is explicitly true. Private inboxes cannot be deleted.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"channel_id": map[string]any{"type": "string"}, "discard": map[string]any{"type": "boolean"}}, "required": []any{"channel_id"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}, "required": []any{"ok"}, "type": "object"}}
+	return d
+}
+func (t DeleteChannel) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	var input DeleteChannelInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
+	output, err := t.Run(ctx, input)
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
+}
+
+var _ tool.Tool = (*ListChannels)(nil)
+
+func (t ListChannels) Definition() tool.Definition {
+	d := tool.Definition{Name: "list_channels", Description: "List named channels visible to you, including channels currently closing.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{}, "required": []any{}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"channels": map[string]any{"items": map[string]any{"additionalProperties": false, "properties": map[string]any{"closing": map[string]any{"type": "boolean"}, "echo": map[string]any{"type": "boolean"}, "id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "owner_id": map[string]any{"type": "string"}, "subscribers": map[string]any{"minimum": json.Number("0"), "type": "integer"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"id", "name", "owner_id", "urgency", "echo", "subscribers", "closing"}, "type": "object"}, "type": "array"}}, "required": []any{"channels"}, "type": "object"}}
 	t.ConfigureDefinition(&d)
 	return d
 }
-func (t DeleteQueue) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	input := raw
+func (t ListChannels) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	var input ListChannelsInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
 	output, err := t.Run(ctx, input)
-	return tool.Result{Data: output}, err
-}
-
-var _ tool.Tool = (*ListQueues)(nil)
-
-func (t ListQueues) Definition() tool.Definition {
-	d := tool.Definition{Name: "list_queues", Description: "List named channels visible to you, including channels currently closing.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
-	t.ConfigureDefinition(&d)
-	return d
-}
-func (t ListQueues) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	input := raw
-	output, err := t.Run(ctx, input)
-	return tool.Result{Data: output}, err
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
 }
 
 var _ tool.Tool = (*PeekMessages)(nil)
 
 func (t PeekMessages) Definition() tool.Definition {
-	d := tool.Definition{Name: "peek_messages", Description: "Inspect your pending inbox without draining it. Supply positive message and body-byte budgets within the host's delivery limits. urgent_only excludes normal messages.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
-	t.ConfigureDefinition(&d)
+	d := tool.Definition{Name: "peek_messages", Description: "Inspect your pending inbox without draining it. Supply positive message and body-byte budgets within the host's delivery limits. urgent_only excludes normal messages.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"max_bytes": map[string]any{"minimum": json.Number("1"), "type": "integer"}, "max_messages": map[string]any{"minimum": json.Number("1"), "type": "integer"}, "urgent_only": map[string]any{"type": "boolean"}}, "required": []any{"max_messages", "max_bytes"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"messages": map[string]any{"items": map[string]any{"additionalProperties": false, "properties": map[string]any{"body": map[string]any{"type": "string"}, "from": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"}, "queue": map[string]any{"type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"id", "from", "queue", "body", "urgency"}, "type": "object"}, "type": "array"}}, "required": []any{"messages"}, "type": "object"}}
 	return d
 }
 func (t PeekMessages) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	input := raw
+	var input PeekMessagesInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
 	output, err := t.Run(ctx, input)
-	return tool.Result{Data: output}, err
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
 }
 
 var _ tool.Tool = (*Publish)(nil)
 
 func (t Publish) Definition() tool.Definition {
-	d := tool.Definition{Name: "publish", Description: "Publish to an inbox or channel. Success confirms admission, not recipient processing. Sender identity is your own agent.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
-	t.ConfigureDefinition(&d)
+	d := tool.Definition{Name: "publish", Description: "Broadcast a message to a channel ID. Success confirms admission, not recipient processing.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"body": map[string]any{"type": "string"}, "channel_id": map[string]any{"description": "Channel ID for a broadcast.", "minLength": json.Number("1"), "type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"channel_id", "body"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"message_id": map[string]any{"type": "string"}, "recipients": map[string]any{"minimum": json.Number("0"), "type": "integer"}}, "required": []any{"message_id", "recipients"}, "type": "object"}}
 	return d
 }
 func (t Publish) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	input := raw
+	var input PublishInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
 	output, err := t.Run(ctx, input)
-	return tool.Result{Data: output}, err
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
+}
+
+var _ tool.Tool = (*SendDM)(nil)
+
+func (t SendDM) Definition() tool.Definition {
+	d := tool.Definition{Name: "send_dm", Description: "Send a direct message to an agent ID. Success confirms admission, not recipient processing.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"agent_id": map[string]any{"description": "Recipient agent ID for a direct message.", "minLength": json.Number("1"), "type": "string"}, "body": map[string]any{"type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"agent_id", "body"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"message_id": map[string]any{"type": "string"}, "recipients": map[string]any{"minimum": json.Number("0"), "type": "integer"}}, "required": []any{"message_id", "recipients"}, "type": "object"}}
+	return d
+}
+func (t SendDM) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+	var input SendDMInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
+	output, err := t.Run(ctx, input)
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
 }
 
 var _ tool.Tool = (*Subscribe)(nil)
 
 func (t Subscribe) Definition() tool.Definition {
-	d := tool.Definition{Name: "subscribe", Description: "Join a named channel, creating it if missing. The first subscriber owns it; incompatible explicit options are rejected.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
-	t.ConfigureDefinition(&d)
+	d := tool.Definition{Name: "subscribe", Description: "Join an existing named channel. Use list_channels to discover channel names.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"echo": map[string]any{"type": "boolean"}, "name": map[string]any{"type": "string"}, "urgency": map[string]any{"enum": []any{"urgent", "normal"}, "type": "string"}}, "required": []any{"name"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"channel_id": map[string]any{"type": "string"}}, "required": []any{"channel_id"}, "type": "object"}}
 	return d
 }
 func (t Subscribe) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	input := raw
+	var input JoinChannelInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
 	output, err := t.Run(ctx, input)
-	return tool.Result{Data: output}, err
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
 }
 
 var _ tool.Tool = (*Unsubscribe)(nil)
 
 func (t Unsubscribe) Definition() tool.Definition {
-	d := tool.Definition{Name: "unsubscribe", Description: "Leave a channel and discard your unread copies of its messages. Other subscribers are unaffected.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}
-	t.ConfigureDefinition(&d)
+	d := tool.Definition{Name: "unsubscribe", Description: "Leave a channel and discard your unread copies of its messages. Other subscribers are unaffected.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"channel_id": map[string]any{"type": "string"}}, "required": []any{"channel_id"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}, "required": []any{"ok"}, "type": "object"}}
 	return d
 }
 func (t Unsubscribe) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	input := raw
+	var input UnsubscribeInput
+	if err := tool.DecodeArguments(raw, &input); err != nil {
+		return tool.Result{}, err
+	}
 	output, err := t.Run(ctx, input)
-	return tool.Result{Data: output}, err
+	data, encodeErr := json.Marshal(output)
+	if encodeErr != nil {
+		return tool.Result{}, fmt.Errorf("cannot encode tool result")
+	}
+	if string(data) == "null" && err != nil {
+		return tool.Result{}, err
+	}
+	return tool.Result{Data: data}, err
 }

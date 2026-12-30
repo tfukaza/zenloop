@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/configfile"
-	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
-	"github.com/tfukaza/zenloop/sdk/workflow"
 	"io/fs"
+	"maps"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/code/api"
+	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
+	"github.com/tfukaza/zenloop/sdk"
+	"github.com/tfukaza/zenloop/sdk/workflow"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
@@ -24,8 +25,6 @@ type definitionFile struct {
 	team       *workflow.Team
 	flow       *workflow.Workflow
 }
-
-var definitionName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
 
 // ListDefinitions discovers project definitions by their declared kind and name.
 // It validates file syntax and checks that every referenced definition exists.
@@ -76,17 +75,18 @@ func newDefinitionCatalog(files *workspace.FS) *definitionCatalog {
 
 func scanDefinitions(ctx context.Context, files *workspace.FS) (*definitionCatalog, error) {
 	catalog := newDefinitionCatalog(files)
-	for _, group := range []struct{ dir, kind string }{
-		{subagentDirectory, "Agent"}, {".zenloop/team", "Team"}, {".zenloop/workflows", "Workflow"},
-	} {
-		if err := catalog.addGroup(ctx, group.dir, group.kind); err != nil {
+	for _, kind := range []string{kindAgent, kindTeam, kindWorkflow} {
+		if err := catalog.addGroup(ctx, kind); err != nil {
 			return nil, err
 		}
 	}
 	return catalog, nil
 }
 
-func (c *definitionCatalog) addGroup(ctx context.Context, dir, kind string) error {
+// addGroup reads the named definitions of one kind from its directory. Agents
+// may be YAML or Markdown files; teams and workflows are YAML files.
+func (c *definitionCatalog) addGroup(ctx context.Context, kind string) error {
+	dir := definitionDirectories[kind]
 	entries, err := c.files.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -96,7 +96,7 @@ func (c *definitionCatalog) addGroup(ctx context.Context, dir, kind string) erro
 	}
 	for _, entry := range entries {
 		ext := filepath.Ext(entry.Name())
-		if entry.IsDir() || (ext != ".yaml" && !(kind == "Agent" && ext == ".md")) {
+		if entry.IsDir() || (ext != ".yaml" && !(kind == kindAgent && ext == ".md")) {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
@@ -128,7 +128,7 @@ func (c *definitionCatalog) read(ctx context.Context, path string) (*definitionF
 	if file := c.paths[canonical]; file != nil {
 		return file, nil
 	}
-	text, err := c.files.ReadText(ctx, canonical, 0)
+	text, err := c.files.ReadText(ctx, canonical, maxDefinitionBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", requested, err)
 	}
@@ -142,57 +142,9 @@ func (c *definitionCatalog) read(ctx context.Context, path string) (*definitionF
 	return file, nil
 }
 
-func parseDefinition(text, ext string) (*definitionFile, error) {
-	kind := "Agent"
-	if ext != ".md" {
-		mapping, err := configfile.Mapping(text, true)
-		if err != nil {
-			return nil, err
-		}
-		kind = ""
-		for i := 0; i < len(mapping.Content); i += 2 {
-			if mapping.Content[i].Value == "kind" {
-				kind = mapping.Content[i+1].Value
-				break
-			}
-		}
-	}
-	file := &definitionFile{Definition: api.Definition{Kind: kind}}
-	switch kind {
-	case "Agent":
-		parse := agentrecipe.LoadYAML
-		if ext == ".md" {
-			parse = agentrecipe.LoadMarkdown
-		}
-		agent, err := parse(strings.NewReader(text))
-		if err != nil {
-			return nil, err
-		}
-		file.Name, file.agent = *agent.Name, &agent
-		if agent.Description != nil {
-			file.Description = *agent.Description
-		}
-	case "Team":
-		team, err := workflow.LoadTeam(strings.NewReader(text))
-		if err != nil {
-			return nil, err
-		}
-		file.Name, file.Description, file.team = team.Name, team.Description, &team
-	case "Workflow":
-		flow, err := workflow.Load(strings.NewReader(text))
-		if err != nil {
-			return nil, err
-		}
-		file.Name, file.Description, file.flow = flow.Name, flow.Description, &flow
-	default:
-		return nil, fmt.Errorf("unknown definition kind %q", kind)
-	}
-	if file.agent == nil && !definitionName.MatchString(file.Name) {
-		return nil, fmt.Errorf("invalid %s name %q", kind, file.Name)
-	}
-	return file, nil
-}
-
+// resolve finds the definition that ref selects from owner. "agent:", "team:",
+// or "workflow:" followed by a name selects a named definition. Any other
+// reference is a file path, relative to owner's directory unless absolute.
 func (c *definitionCatalog) resolve(ctx context.Context, owner *definitionFile, ref string) (*definitionFile, error) {
 	if prefix, _, ok := strings.Cut(ref, ":"); ok && (prefix == "agent" || prefix == "team" || prefix == "workflow") {
 		if linked := c.named[ref]; linked != nil {
@@ -220,22 +172,22 @@ func (c *definitionCatalog) validate(ctx context.Context) error {
 			return nil
 		}
 		active[file] = true
-		resolve := func(ref, kind string) error {
+		check := func(ref string, agentOnly bool) error {
 			linked, err := c.resolve(ctx, file, ref)
 			if err != nil {
 				return err
 			}
-			if kind != "" && linked.Kind != kind {
-				return fmt.Errorf("%q must select a %s", ref, kind)
+			if agentOnly && linked.Kind != kindAgent {
+				return fmt.Errorf("%q must select an %s definition", ref, kindAgent)
 			}
 			return visit(linked)
 		}
 		var err error
 		switch {
 		case file.team != nil:
-			err = workflow.ValidateTeam(file.team, resolve)
+			err = workflow.ValidateTeam(file.team, check)
 		case file.flow != nil:
-			err = workflow.ValidateSteps(file.flow.Steps, resolve)
+			err = workflow.ValidateSteps(file.flow.Steps, check)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", file.Path, err)
@@ -255,4 +207,271 @@ func (c *definitionCatalog) validate(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func compileWorkflow(ctx context.Context, catalog *definitionCatalog, doc *code.Config, name, path string) (*workflow.Program, error) {
+	if path != "" {
+		selected, err := catalog.read(ctx, path)
+		if err != nil || selected.flow == nil {
+			return nil, err
+		}
+	}
+	if err := catalog.addGroup(ctx, kindTeam); err != nil {
+		return nil, err
+	}
+	if err := catalog.addGroup(ctx, kindWorkflow); err != nil {
+		return nil, err
+	}
+	return compileLoadedWorkflow(ctx, catalog, doc, name, path)
+}
+
+func compileLoadedWorkflow(ctx context.Context, catalog *definitionCatalog, doc *code.Config, name, path string) (*workflow.Program, error) {
+	var err error
+	root := catalog.named["workflow:"+name]
+	if path != "" {
+		root, err = catalog.read(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if root.flow == nil {
+			return nil, nil
+		}
+	}
+	if root == nil {
+		return nil, fmt.Errorf("unknown workflow %q", name)
+	}
+	doc.AgentSources = maps.Clone(doc.AgentSources)
+	doc.SourceTargets = maps.Clone(doc.SourceTargets)
+	if doc.AgentSources == nil {
+		doc.AgentSources = make(map[string]string)
+	}
+	doc.Root.Capabilities.Subagents = maps.Clone(doc.Root.Capabilities.Subagents)
+	sources := map[string]*definitionFile{root.Path: root}
+	program, err := workflow.Compile(ctx, root.Path, *root.flow, func(ctx context.Context, source, ref string) (string, workflow.RunTarget, error) {
+		file, err := catalog.resolve(ctx, sources[source], ref)
+		if err != nil {
+			return "", workflow.RunTarget{}, err
+		}
+		sources[file.Path] = file
+		if file.flow != nil {
+			return file.Path, workflow.RunTarget{Workflow: file.flow}, nil
+		}
+		target := workflow.RunTarget{Agent: file.Name}
+		if file.team != nil {
+			target.Members = []sdk.SpawnRequest{}
+		}
+		return file.Path, target, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	bound := make(map[string]bool)
+	var bind func(string) error
+	bind = func(id string) error {
+		if bound[id] {
+			return nil
+		}
+		target := program.Targets[id]
+		file := sources[id]
+		if target.Workflow != nil {
+			doc.HostInputs = append(slices.Clone(doc.HostInputs), file.sourcePath, file.Path)
+			if err := workflow.WalkSteps(target.Workflow.Steps, func(step workflow.Step) error {
+				call := step.Invoke
+				if call == nil {
+					return nil
+				}
+				if call.Reuse != "" && sources[call.Definition].Kind != kindAgent {
+					return fmt.Errorf("%q must resolve to Agent", call.Definition)
+				}
+				if err := bind(call.Definition); err != nil {
+					return err
+				}
+				if call.Reuse != "" {
+					settings, err := code.ResolveAgentConfig(code.DefaultAgentConfig(), doc.Defaults, doc.Agents[program.Targets[call.Definition].Agent])
+					if err != nil {
+						return err
+					}
+					if settings.DeleteOnTaskEnd {
+						return fmt.Errorf("reuse %q requires an agent retained after task completion", call.Reuse)
+					}
+				}
+				return nil
+			}); err != nil {
+				return fmt.Errorf("%s: %w", id, err)
+			}
+		} else {
+			agent := file.agent
+			if file.team != nil {
+				teamDoc := *doc
+				teamDoc.Agents = maps.Clone(doc.Agents)
+				members, err := bindTeam(ctx, catalog, &teamDoc, file)
+				if err != nil {
+					return err
+				}
+				for _, member := range members {
+					doc.Agents[member.Name] = teamDoc.Agents[member.Name]
+					doc.AgentSources[member.Name] = teamDoc.AgentSources[member.Name]
+				}
+				if len(members) > 0 {
+					target.Members = members
+				}
+				doc.HostInputs = teamDoc.HostInputs
+				doc.SourceTargets = teamDoc.SourceTargets
+				teamDoc.Root.Capabilities.Subagents = maps.Clone(teamDoc.Root.Capabilities.Subagents)
+				for _, member := range members {
+					if err := requireSubagent(doc.Defaults, &teamDoc.Root, member.Name); err != nil {
+						return err
+					}
+				}
+				agent = &teamDoc.Root
+			}
+			target.Agent = file.Name
+			if agent == nil {
+				return fmt.Errorf("unsupported definition %s", file.Path)
+			}
+			if catalog.named["agent:"+file.Name] != file {
+				target.Agent = fmt.Sprintf("run-%d-%s", len(bound), file.Name)
+				if _, exists := doc.Agents[target.Agent]; exists {
+					return fmt.Errorf("agent name %q is reserved", target.Agent)
+				}
+				copy := *agent
+				copy.Name = &target.Agent
+				doc.Agents[target.Agent] = copy
+				doc.AgentSources[target.Agent] = file.sourcePath
+				recordAgentSource(doc, file)
+			}
+			if err := requireSubagent(doc.Defaults, &doc.Root, target.Agent); err != nil {
+				return err
+			}
+			if doc.Root.Subagents == nil {
+				var names []string
+				if doc.Defaults.Subagents != nil {
+					names = slices.Clone(*doc.Defaults.Subagents)
+				}
+				doc.Root.Subagents = &names
+			}
+			if !slices.Contains(*doc.Root.Subagents, target.Agent) {
+				names := append(slices.Clone(*doc.Root.Subagents), target.Agent)
+				doc.Root.Subagents = &names
+			}
+		}
+		program.Targets[id] = target
+		bound[id] = true
+		return nil
+	}
+	if err := bind(program.Root); err != nil {
+		return nil, err
+	}
+	return program, nil
+}
+
+func requireSubagent(defaults agentrecipe.AgentConfigUpdate, owner *agentrecipe.AgentConfigUpdate, name string) error {
+	selected, explicit := owner.Capabilities.Subagents[name]
+	if !explicit {
+		selected, explicit = defaults.Capabilities.Subagents[name]
+	}
+	if explicit && !selected {
+		return fmt.Errorf("required subagent %q is disabled", name)
+	}
+	if owner.Capabilities.Subagents == nil {
+		owner.Capabilities.Subagents = map[string]bool{}
+	}
+	owner.Capabilities.Subagents[name] = true
+	return nil
+}
+
+// PreparedRun holds a host-approved composition and its startup configuration.
+type PreparedRun struct {
+	document code.Config
+	source   definitionSource
+	program  *workflow.Program
+	members  []sdk.SpawnRequest
+}
+
+// LoadModelRuns reads and compiles the host-approved targets without opening resources.
+func LoadModelRuns(ctx context.Context, cfg SessionConfig) (map[code.ModelRunRole][]string, map[string]*PreparedRun, error) {
+	files, err := openWorkspace(cfg.WorkingDir, cfg.RootedWorkspace)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer files.Close()
+	catalog := newDefinitionCatalog(files)
+	document, err := loadWithCatalog(ctx, files, catalog)
+	grants := document.Session.ModelRuns
+	if err != nil {
+		return nil, nil, err
+	}
+	names := slices.Clone(grants.Root)
+	for _, name := range slices.Sorted(maps.Keys(grants.Agents)) {
+		if _, ok := document.Agents[name]; !ok {
+			return nil, nil, fmt.Errorf("model run grant uses unknown agent %q", name)
+		}
+		names = append(names, grants.Agents[name]...)
+	}
+	if len(names) != 0 {
+		if err := catalog.addGroup(ctx, kindTeam); err != nil {
+			return nil, nil, err
+		}
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, "workflow:") }) {
+		if err := catalog.addGroup(ctx, kindWorkflow); err != nil {
+			return nil, nil, err
+		}
+	}
+	targets := make(map[string]*PreparedRun)
+	for _, name := range names {
+		if targets[name] != nil {
+			continue
+		}
+		target := &PreparedRun{document: document, source: definitionSource{Pinned: true}}
+		target.document.Agents = maps.Clone(document.Agents)
+		kind, key, _ := strings.Cut(name, ":")
+		switch kind {
+		case "team":
+			file := catalog.named[name]
+			if file == nil {
+				return nil, nil, fmt.Errorf("unknown model run target %q", name)
+			}
+			target.source.Team = key
+			target.members, err = bindTeam(ctx, catalog, &target.document, file)
+		case "workflow":
+			target.source.Workflow = key
+			target.program, err = compileLoadedWorkflow(ctx, catalog, &target.document, key, "")
+		default:
+			err = fmt.Errorf("model run target %q must name a team or workflow", name)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		targets[name] = target
+	}
+	if err := resolveModelOptions(&document, cfg.Clients); err != nil {
+		return nil, nil, err
+	}
+	approved := make(map[code.ModelRunRole][]string)
+	root, err := document.ModelRunRole(code.ModelRunRole{})
+	if err != nil {
+		return nil, nil, err
+	}
+	approved[root] = grants.Root
+	for name, targets := range grants.Agents {
+		role, err := document.ModelRunRole(code.ModelRunRole{Agent: name})
+		if err != nil {
+			return nil, nil, err
+		}
+		approved[role] = targets
+	}
+	return approved, targets, nil
+}
+
+// DefinitionInputs returns the trusted files used by this approved run.
+func (p *PreparedRun) DefinitionInputs() []string {
+	paths := slices.Clone(p.document.HostInputs)
+	if p.document.RootSource != "" {
+		paths = append(paths, p.document.RootSource, p.document.SourceTargets[p.document.RootSource])
+	}
+	for _, path := range p.document.AgentSources {
+		paths = append(paths, path, p.document.SourceTargets[path])
+	}
+	return slices.DeleteFunc(paths, func(path string) bool { return path == "" })
 }

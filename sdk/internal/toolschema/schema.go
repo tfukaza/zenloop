@@ -36,12 +36,10 @@ func Compile(name string, document map[string]any) (*jsonschema.Schema, error) {
 	return schema, nil
 }
 
-// ValidateCall checks the registered tool name and validates the original JSON
-// argument object against its frozen schema. It does not modify or coerce data.
-// It is safe for concurrent calls after successful registry construction.
-func instancePath(segments []string) string {
+// Pointer encodes a path as a JSON Pointer. The empty path identifies the document root.
+func Pointer(segments []string) string {
 	if len(segments) == 0 {
-		return "/"
+		return ""
 	}
 	escaped := make([]string, len(segments))
 	for i, segment := range segments {
@@ -57,10 +55,7 @@ func compileReferences(compiler *jsonschema.Compiler, location string, value any
 	if !ok {
 		return nil
 	}
-	pointer := ""
-	if len(path) > 0 {
-		pointer = instancePath(path)
-	}
+	pointer := Pointer(path)
 	compiled, err := compiler.Compile(location + "#" + url.PathEscape(pointer))
 	if err != nil {
 		return err

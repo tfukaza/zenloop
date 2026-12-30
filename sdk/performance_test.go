@@ -65,7 +65,7 @@ func BenchmarkPreparedRequest(b *testing.B) {
 			request := benchmarkRequest(turns)
 			b.ReportAllocs()
 			for b.Loop() {
-				prepared, err := NewPreparedRequest(transcriptModel{}, request)
+				prepared, err := model.NewPreparedRequest(transcriptModel{}, request)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -129,7 +129,7 @@ func BenchmarkHarnessRounds(b *testing.B) {
 					b.Fatal(err)
 				}
 				for range 10 {
-					run, err := StartTaskForTest(session, "benchmark question")
+					run, err := session.StartInputTask(UserMessage{Text: "benchmark question"})
 					if err != nil {
 						b.Fatal(err)
 					}

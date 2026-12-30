@@ -3,10 +3,12 @@ package brokerclient
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/tfukaza/zenloop/internal/brokerwire"
+	wire "github.com/tfukaza/zenloop/code/internal/brokerwire"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 )
 
@@ -60,7 +62,7 @@ func (a *agent) check() error {
 	}
 	return nil
 }
-func (a *agent) request(kind string) brokerwire.Request {
+func (a *agent) request(kind string) wire.Request {
 	q := a.client.request(kind)
 	q.AgentID = []byte(a.id)
 	q.Inbox = a.inbox
@@ -76,13 +78,13 @@ func (c *Client) Register(ctx context.Context, id string) (messaging.Agent, erro
 	id = strings.Clone(id)
 	q.AgentID = []byte(id)
 	var a *agent
-	_, err := c.invoke(ctx, q, func(r brokerwire.Response, abandoned bool) {
+	_, err := c.invoke(ctx, q, func(r wire.Response, abandoned bool) {
 		if r.Inbox == "" {
 			c.fail(fmt.Errorf("broker registration returned empty inbox"))
 			return
 		}
 		if abandoned {
-			if c.seq == brokerwire.MaxSequence {
+			if c.seq == wire.MaxSequence {
 				c.fail(fmt.Errorf("broker sequence exhausted during registration cleanup"))
 				return
 			}
@@ -130,7 +132,7 @@ func (c *Client) Unregister(ctx context.Context, id string) error {
 	if q.Inbox == "" {
 		return messaging.ErrUnregistered
 	}
-	_, err := c.invoke(ctx, q, func(_ brokerwire.Response, _ bool) {
+	_, err := c.invoke(ctx, q, func(_ wire.Response, _ bool) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		for inbox, a := range c.agents {
@@ -143,10 +145,21 @@ func (c *Client) Unregister(ctx context.Context, id string) error {
 	return err
 }
 
-func (a *agent) Publish(ctx context.Context, to messaging.QueueID, out messaging.Outgoing) (messaging.Receipt, error) {
-	if len(to) > 128 {
-		return messaging.Receipt{}, messaging.ErrUnknownQueue
+func (a *agent) Send(ctx context.Context, agentID string, out messaging.Outgoing) (messaging.Receipt, error) {
+	if agentID == "" || len(agentID) > messaging.MaxAgentIDBytes {
+		return messaging.Receipt{}, messaging.ErrInvalidArgument
 	}
+	return a.publish(ctx, agentID, "", out)
+}
+
+func (a *agent) Publish(ctx context.Context, channelID messaging.QueueID, out messaging.Outgoing) (messaging.Receipt, error) {
+	if len(channelID) > 128 {
+		return messaging.Receipt{}, messaging.ErrUnknownChannel
+	}
+	return a.publish(ctx, "", channelID, out)
+}
+
+func (a *agent) publish(ctx context.Context, recipientID string, channelID messaging.QueueID, out messaging.Outgoing) (messaging.Receipt, error) {
 	if len(out.Body) > a.client.messageLimit {
 		return messaging.Receipt{}, messaging.ErrTooLarge
 	}
@@ -154,8 +167,9 @@ func (a *agent) Publish(ctx context.Context, to messaging.QueueID, out messaging
 		return messaging.Receipt{}, err
 	}
 	q := a.request("publish")
-	q.Queue = to
-	q.Outgoing = brokerwire.Outgoing{Body: []byte(out.Body), Urgency: out.Urgency}
+	q.RecipientID = []byte(recipientID)
+	q.Queue = channelID
+	q.Outgoing = wire.Outgoing{Body: []byte(out.Body), Urgency: out.Urgency}
 	r, err := a.client.invoke(ctx, q, nil)
 	return r.Receipt, err
 }
@@ -175,7 +189,7 @@ func (a *agent) Peek(ctx context.Context, opts messaging.ReadOptions) ([]messagi
 	q := a.request("peek")
 	q.Read = opts
 	r, err := a.client.invoke(ctx, q, nil)
-	return brokerwire.Messages(r.Messages), err
+	return wire.Messages(r.Messages), err
 }
 
 func (a *agent) Consume(ctx context.Context, opts messaging.ReadOptions, handler messaging.Handler) (int, error) {
@@ -236,7 +250,7 @@ func (a *agent) Consume(ctx context.Context, opts messaging.ReadOptions, handler
 			if err = callCtx.Err(); err != nil {
 				return 0, err
 			}
-			if err = handler(callCtx, brokerwire.Messages(r.Messages)); err != nil {
+			if err = handler(callCtx, wire.Messages(r.Messages)); err != nil {
 				failure = err.Error()
 				if len(failure) > 4096 {
 					failure = strings.Clone(failure[:4096])
@@ -275,4 +289,148 @@ func (a *agent) Consume(ctx context.Context, opts messaging.ReadOptions, handler
 		r, err = c.invoke(callCtx, q, nil)
 	}
 	return 0, err
+}
+
+func (a *agent) Subscribe(ctx context.Context, name string, opts messaging.ChannelOptions) (messaging.QueueID, error) {
+	return a.joinChannel(ctx, "subscribe", name, opts)
+}
+
+func (a *agent) CreateChannel(ctx context.Context, name string, opts messaging.ChannelOptions) (messaging.QueueID, error) {
+	return a.joinChannel(ctx, "create_channel", name, opts)
+}
+
+func (a *agent) joinChannel(ctx context.Context, operation, name string, opts messaging.ChannelOptions) (messaging.QueueID, error) {
+	if name == "" || len(name) > messaging.MaxChannelNameBytes || !utf8.ValidString(name) || opts.Urgency > messaging.Normal {
+		return "", messaging.ErrInvalidArgument
+	}
+	if err := a.check(); err != nil {
+		return "", err
+	}
+	if opts.Echo != nil {
+		echo := *opts.Echo
+		opts.Echo = &echo
+	}
+	q := a.request(operation)
+	q.Name = strings.Clone(name)
+	q.Options = &opts
+	r, err := a.client.invoke(ctx, q, nil)
+	return r.Queue, err
+}
+func (a *agent) Channels(ctx context.Context) ([]messaging.ChannelInfo, error) {
+	if err := a.check(); err != nil {
+		return nil, err
+	}
+	r, err := a.client.invoke(ctx, a.request("queues"), nil)
+	return wire.Channels(r.Queues), err
+}
+
+// Channels lists named channels using trusted host access, without agent policy.
+func (c *Client) Channels(ctx context.Context) ([]messaging.ChannelInfo, error) {
+	r, err := c.invoke(ctx, c.request("host_queues"), nil)
+	return wire.Channels(r.Queues), err
+}
+func (a *agent) Unsubscribe(ctx context.Context, id messaging.QueueID) error {
+	if err := a.check(); err != nil {
+		return err
+	}
+	q := a.request("begin_unsubscribe")
+	q.Queue = id
+	return a.client.removeChannel(ctx, q)
+}
+func (a *agent) DeleteChannel(ctx context.Context, id messaging.QueueID, opts messaging.DeleteChannelOptions) error {
+	if err := a.check(); err != nil {
+		return err
+	}
+	q := a.request("begin_delete")
+	q.Queue = id
+	q.Delete = &wire.DeleteOptions{Discard: opts.Discard}
+	return a.client.removeChannel(ctx, q)
+}
+
+// DeleteChannel administers a channel using trusted host access. Agent.DeleteChannel
+// instead uses the service's configured agent authorization policy.
+func (c *Client) DeleteChannel(ctx context.Context, id messaging.QueueID, opts messaging.DeleteChannelOptions) error {
+	q := c.request("begin_host_delete")
+	q.Queue = id
+	q.Delete = &wire.DeleteOptions{Discard: opts.Discard}
+	return c.removeChannel(ctx, q)
+}
+
+func (c *Client) lifecycleNotice() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lifecycle == nil {
+		c.lifecycle = make(chan struct{})
+	}
+	return c.lifecycle
+}
+func (c *Client) lifecycleChangedLocked() {
+	if c.lifecycle != nil {
+		close(c.lifecycle)
+	}
+	c.lifecycle = make(chan struct{})
+}
+
+// removeChannel never holds the control slot while waiting for saves. Its
+// durable token lets finalization or cancellation reconcile after a restart.
+func (c *Client) removeChannel(ctx context.Context, q wire.Request) error {
+	if ctx == nil {
+		return messaging.ErrInvalidArgument
+	}
+	if len(q.Queue) > 128 {
+		return messaging.ErrUnknownChannel
+	}
+	c.mu.Lock()
+	if err := c.cause(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	c.wg.Add(1)
+	c.mu.Unlock()
+	q.Token = rand.Text()
+	cleanupNeeded := false
+	defer func() {
+		cleanup := func() {
+			defer c.wg.Done()
+			if !cleanupNeeded || c.ctx.Err() != nil {
+				return
+			}
+			cleanupCtx, stop := context.WithTimeout(c.ctx, c.cfg.RecoveryTimeout)
+			defer stop()
+			cancel := q
+			cancel.Kind = "cancel_channel"
+			_, _ = c.invoke(cleanupCtx, cancel, nil)
+		}
+		if cleanupNeeded && ctx.Err() != nil && c.ctx.Err() == nil {
+			go cleanup()
+			return
+		}
+		cleanup()
+	}()
+	changed := c.lifecycleNotice()
+	r, err := c.invoke(ctx, q, nil)
+	if err != nil {
+		var unknown *OutcomeUnknownError
+		cleanupNeeded = errors.As(err, &unknown)
+		return err
+	}
+	cleanupNeeded = r.Pending
+	for r.Pending {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.ctx.Done():
+			return c.cause()
+		case <-changed:
+		}
+		changed = c.lifecycleNotice()
+		finish := q
+		finish.Kind = "finish_channel"
+		r, err = c.invoke(ctx, finish, nil)
+		if err != nil {
+			return err
+		}
+		cleanupNeeded = r.Pending
+	}
+	return nil
 }

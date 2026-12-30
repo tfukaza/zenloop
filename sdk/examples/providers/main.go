@@ -1,4 +1,7 @@
-// Command providers demonstrates explicit model selection between independent tasks.
+// Command providers changes a running session's model between two independent
+// tasks. It registers an OpenAI and an OpenRouter client in one ClientSet, clears
+// the working context, and applies the next model with Session.Update. It sends
+// real requests to both providers.
 package main
 
 import (
@@ -67,6 +70,8 @@ func run() error {
 		return err
 	}
 
+	// To stay on one provider, select the next model from "direct" instead; a
+	// single-client program can call client.SelectModel without a ClientSet.
 	next, err := session.Clients().SelectModel("router", openrouter.ModelConfig{Model: os.Getenv("ZENLOOP_NEXT_MODEL")})
 	if err != nil {
 		return err

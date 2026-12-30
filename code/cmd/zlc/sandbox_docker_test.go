@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 )
 
 // TestCLIDockerHelper is a protocol fixture, not an isolation implementation.
@@ -77,7 +77,7 @@ func TestCLIExplicitDockerAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "runner"), "../../../sdk/tool/sandbox/internal/runnercmd")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "runner"), "../../../sdk/tool/sandbox/cmd/zenloop-sandbox")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build sandbox fixture: %v\n%s", err, output)
 	}
@@ -109,7 +109,7 @@ func TestCLIExplicitDockerAdapter(t *testing.T) {
 				return model.Response{}, errors.New("unexpected tool history")
 			}
 			result := r.Messages().At(2).ToolResults().At(0)
-			var out builtin.ShellOutput
+			var out shell.ShellOutput
 			if result.HasError() || result.Data().Decode(&out) != nil || out.Stdout != "explicit adapter\n" || out.ExitCode != 0 || out.Stderr != "" {
 				return model.Response{}, fmt.Errorf("incorrect sandbox result: %+v", result)
 			}

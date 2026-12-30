@@ -35,12 +35,12 @@ type command struct {
 	Kind         string
 	Channel      messaging.QueueID
 	Name         string
-	Queues       []messaging.QueueID
+	AgentIDs     []string
 	From         string
 	Bytes, Count int
 }
 type reply struct {
-	Inboxes    []messaging.QueueID
+	AgentIDs   []string
 	Channel    messaging.QueueID
 	Deliveries int
 	MaxMicros  float64
@@ -60,7 +60,7 @@ func main() {
 func run() error {
 	mode := flag.String("mode", "disabled", "disabled, embedded or remote")
 	agents := flag.Int("agents", 1, "logical agents")
-	socket := flag.String("socket", "", "Zenloop Code Message Broker socket")
+	socket := flag.String("socket", "", "ZenLoop Code Message Broker socket")
 	flag.Parse()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -105,7 +105,7 @@ func run() error {
 				return err
 			}
 			readers = append(readers, a)
-			info.Inboxes = append(info.Inboxes, a.Inbox())
+			info.AgentIDs = append(info.AgentIDs, a.ID())
 		}
 	}
 	if broker != nil {
@@ -130,6 +130,12 @@ func run() error {
 		r := reply{Goroutines: runtime.NumGoroutine()}
 		switch cmd.Kind {
 		case "stats":
+		case "create_channel":
+			if len(readers) == 0 {
+				err = errors.New("creation needs a registered reader")
+			} else {
+				r.Channel, err = readers[0].CreateChannel(ctx, cmd.Name, messaging.ChannelOptions{})
+			}
 		case "subscribe":
 			for _, a := range readers {
 				r.Channel, err = a.Subscribe(ctx, cmd.Name, messaging.ChannelOptions{})
@@ -152,8 +158,8 @@ func run() error {
 			if sender == nil {
 				return errors.New("traffic requires messaging")
 			}
-			if len(cmd.Queues) == 0 {
-				cmd.Queues = info.Inboxes
+			if len(cmd.AgentIDs) == 0 {
+				cmd.AgentIDs = info.AgentIDs
 				cmd.From = info.Sender
 			}
 			r, err = traffic(ctx, cmd, sender, readers)
@@ -170,7 +176,7 @@ func run() error {
 	return scanner.Err()
 }
 func traffic(parent context.Context, cmd command, sender messaging.Agent, readers []messaging.Agent) (reply, error) {
-	if len(cmd.Queues) != len(readers) {
+	if len(cmd.AgentIDs) != len(readers) {
 		return reply{}, errors.New("invalid destination count")
 	}
 	start := time.Now()
@@ -185,18 +191,20 @@ func traffic(parent context.Context, cmd command, sender messaging.Agent, reader
 func publish(parent context.Context, cmd command, sender messaging.Agent) (reply, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	if sender == nil || cmd.Bytes < 30 || cmd.Bytes > 64<<10 || cmd.Count < 1 || cmd.Count > 4096 || (cmd.Channel == "" && len(cmd.Queues) == 0) {
+	if sender == nil || cmd.Bytes < 30 || cmd.Bytes > 64<<10 || cmd.Count < 1 || cmd.Count > 4096 || (cmd.Channel == "" && len(cmd.AgentIDs) == 0) {
 		return reply{}, errors.New("invalid publication workload")
 	}
 	pad := strings.Repeat("x", cmd.Bytes-30)
 	start := time.Now()
 	for i := range cmd.Count {
-		destination := cmd.Channel
-		if destination == "" {
-			destination = cmd.Queues[i%len(cmd.Queues)]
+		out := messaging.Outgoing{Body: fmt.Sprintf("%08d:%020d:", i, time.Now().UnixNano()) + pad}
+		var err error
+		if cmd.Channel != "" {
+			_, err = sender.Publish(ctx, cmd.Channel, out)
+		} else {
+			_, err = sender.Send(ctx, cmd.AgentIDs[i%len(cmd.AgentIDs)], out)
 		}
-		body := fmt.Sprintf("%08d:%020d:", i, time.Now().UnixNano()) + pad
-		if _, err := sender.Publish(ctx, destination, messaging.Outgoing{Body: body}); err != nil {
+		if err != nil {
 			return reply{}, err
 		}
 	}

@@ -1,4 +1,6 @@
-// Command team demonstrates Zenloop with a real OpenAI model.
+// Command team has the model orchestrate a team: the lead agent delegates to two
+// declared subagents with spawn_agent and collects their results with wait_agent.
+// It sends real OpenAI requests.
 package main
 
 import (
@@ -13,7 +15,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	"github.com/tfukaza/zenloop/sdk/tool/background"
 )
 
 func run() error {
@@ -53,7 +55,7 @@ func run() error {
 		},
 		// Subagents makes spawn_agent available; WaitAgent lets the lead await reviews.
 		Subagents: []*sdk.Agent{riskReviewer, validationReviewer},
-		Tools:     []tool.Tool{builtin.WaitAgent{}},
+		Tools:     []tool.Tool{background.WaitAgent{}},
 	}
 
 	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{})
@@ -72,7 +74,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// Wait for the lead's consolidated answer, then print it.
 	result, err := session.Wait(ctx)
 	if err != nil {
 		return err

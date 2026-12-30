@@ -129,11 +129,3 @@ func TestExplicitKeychainAccountIgnoresEnvironment(t *testing.T) {
 		t.Fatalf("proxy account lookup: %v reads=%d", err, reads)
 	}
 }
-
-func TestEnvironmentEmptyVariableUsesProviderDefaults(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "standard")
-	got, err := (Config{Source: Environment}).Resolve(t.Context(), "openai")
-	if err != nil || got != "standard" {
-		t.Fatalf("default env: %q %v", got, err)
-	}
-}

@@ -3,19 +3,18 @@ package sdk
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/tracing"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
-
-// ErrWorkCapacity means an active-work admission limit has been reached.
-var ErrWorkCapacity = errors.New("background work capacity exceeded")
 
 // WorkLimits bounds simultaneous background tools and subagent tasks. Zero
 // fields select four tools and sixteen subagent tasks. Completed work is retained.
@@ -74,18 +73,6 @@ func (r *ToolRun) Wait(ctx context.Context) (tool.Result, error) {
 // Background returns owned snapshots of work directly invoked by this agent.
 func (a *Session) Background() []work.Info { return scopedWork{a}.List() }
 
-// Background returns owned snapshots of every retained background invocation.
-func (s *sessionRuntime) Background() []work.Info {
-	s.mu.Lock()
-	handles := append([]work.Handle(nil), s.work...)
-	s.mu.Unlock()
-	out := make([]work.Info, 0, len(handles))
-	for _, h := range handles {
-		out = append(out, h.Snapshot())
-	}
-	return out
-}
-
 // runningBackground avoids snapshotting retained completed work for reminders.
 func (a *Session) runningBackground() []work.Info {
 	a.session.mu.Lock()
@@ -135,14 +122,15 @@ func (c scopedWork) Lookup(id string) (work.Handle, bool) {
 }
 
 // SetWorkLimits changes admission limits without preempting admitted work.
-func (s *sessionRuntime) SetWorkLimits(l WorkLimits) error {
+func (a *Session) SetWorkLimits(l WorkLimits) error {
+	s := a.session
 	v, err := l.resolve()
 	if err != nil {
 		return &ConfigError{err}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closedLocked() {
 		return ErrSessionClosed
 	}
 	s.workLimits = v
@@ -158,55 +146,28 @@ func (a *Session) StartTool(name string, args json.RawMessage) (run *ToolRun, er
 			a.emitWorkEvent(a.ctx, "", diagnosticEvent{Kind: tracing.EventToolRejected, Stage: "host", ToolName: name, Err: err})
 		}
 	}()
-	if err := a.checkDeleted(); err != nil {
+	if err := a.lifecycleError(agentFirst); err != nil {
 		return nil, err
 	}
 	d := a.configuration()
-	t, ok := d.tools.Lookup(name)
-	if !ok {
-		return nil, fmt.Errorf("unknown tool %q", name)
-	}
-	options := tool.Execution(t)
-	if options.Mode == tool.ForegroundOnly {
-		return nil, fmt.Errorf("tool %q is foreground-only", name)
-	}
-	if options.Mode == tool.ModelChoice {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(args, &fields); err != nil {
-			return nil, err
-		}
-		if fields == nil {
-			return nil, fmt.Errorf("arguments must be object")
-		}
-		fields["background"] = json.RawMessage("true")
-		var err error
-		args, err = json.Marshal(fields)
-		if err != nil {
-			return nil, err
-		}
+	prepared, err := d.tools.PrepareBackground(name, args)
+	if err != nil {
+		return nil, err
 	}
 	id, err := a.session.NewID(a.ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, a.admissionError(err, agentFirst)
 	}
 	call := model.NewToolCall(model.ToolCallInput{ID: id, Name: name, Arguments: args})
-	prepared, err := d.tools.PrepareCall(call)
-	if err != nil {
-		return nil, err
-	}
 	return a.startTool(d, call, prepared)
 }
 
 func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.PreparedCall) (*ToolRun, error) {
 	s := a.session
 	s.mu.Lock()
-	if err := a.checkDeleted(); err != nil {
+	if err := a.lifecycleError(agentFirst); err != nil {
 		s.mu.Unlock()
 		return nil, err
-	}
-	if s.closed || s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return nil, ErrSessionClosed
 	}
 	if s.runningTools >= s.workLimits.MaxBackgroundTools {
 		s.mu.Unlock()
@@ -248,7 +209,6 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 	a.workers.Add(1)
 	s.mu.Unlock()
 	s.signal()
-	args := append(json.RawMessage(nil), p.Arguments...)
 	go func() {
 		defer s.workers.Done()
 		defer a.workers.Done()
@@ -261,7 +221,7 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 		}
 		started := time.Now()
 		a.emitWorkEvent(ctx, origin, diagnosticEvent{Kind: tracing.EventWorkStart, WorkID: r.ID(), ToolName: call.Name(), CallID: call.ID()})
-		text, err, canceled := a.executeTool(ctx, d, origin, r.ID(), call, p.Tool, args)
+		text, err, canceled := a.executeTool(ctx, d, origin, r.ID(), call, p)
 		a.emitWorkEvent(ctx, origin, diagnosticEvent{Kind: tracing.EventWorkEnd, WorkID: r.ID(), ToolName: call.Name(), CallID: call.ID(), Duration: time.Since(started), Err: err})
 		cancel()
 		status := work.Completed
@@ -301,14 +261,104 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 	return r, nil
 }
 
-func executeTool(ctx context.Context, t tool.Tool, c tool.Context, args json.RawMessage) (text tool.Result, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("tool panic")
+type completion struct {
+	id     string
+	kind   work.Kind
+	name   string
+	status work.Status
+	text   string
+	data   tool.Result
+	err    error
+}
+
+func (c completion) message() string {
+	var b strings.Builder
+	b.WriteString("<background-result id=\"")
+	_ = xml.EscapeText(&b, []byte(c.id))
+	b.WriteString("\" kind=\"")
+	_ = xml.EscapeText(&b, []byte(c.kind))
+	b.WriteString("\" name=\"")
+	_ = xml.EscapeText(&b, []byte(c.name))
+	b.WriteString("\"><status>")
+	b.WriteString(string(c.status))
+	b.WriteString("</status><output>")
+	if c.kind == work.ToolKind {
+		result := model.ToolResultInput{CallID: c.id, Name: c.name, Data: c.data.Data, Content: c.data.Content}
+		if c.err != nil {
+			result.Error = &model.ToolError{Message: c.err.Error()}
 		}
-		if ctx.Err() != nil {
-			err = ctx.Err()
+		_ = xml.EscapeText(&b, []byte(model.NewToolResult(result).Envelope()))
+	} else {
+		_ = xml.EscapeText(&b, []byte(c.text))
+	}
+	b.WriteString("</output>")
+	if c.err != nil {
+		b.WriteString("<error>")
+		_ = xml.EscapeText(&b, []byte(c.err.Error()))
+		b.WriteString("</error>")
+	}
+	b.WriteString("</background-result>")
+	return b.String()
+}
+
+func (a *Session) drainCompletions(ctx context.Context) (bool, error) {
+	applied := false
+	for {
+		a.mu.Lock()
+		if len(a.completions) == 0 {
+			a.mu.Unlock()
+			return applied, nil
 		}
-	}()
-	return t.Execute(c, args)
+		c := a.completions[0]
+		a.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return applied, err
+		}
+		input := model.MessageInput{Role: model.User, Text: c.message()}
+		if c.kind == work.ToolKind {
+			result := model.ToolResultInput{CallID: c.id, Name: c.name, Data: c.data.Data, Content: c.data.Content}
+			if c.err != nil {
+				result.Error = &model.ToolError{Message: c.err.Error()}
+			}
+			input.BackgroundResults = []model.ToolResult{model.NewToolResult(result)}
+			for _, part := range result.Content {
+				if !part.Image.Empty() {
+					if input.Content == nil {
+						input.Content = []model.ContentPart{{Text: input.Text}}
+					}
+					input.Content = append(input.Content, part)
+				}
+			}
+		}
+		if err := a.appendMessage(model.NewMessage(input)); err != nil {
+			return applied, err
+		}
+		a.mu.Lock()
+		a.completions[0] = completion{}
+		a.completions = a.completions[1:]
+		if len(a.completions) == 0 {
+			a.completions = nil
+		}
+		a.mu.Unlock()
+		applied = true
+	}
+}
+
+func (a *Session) backgroundNotice() string {
+	var b strings.Builder
+	for _, i := range a.runningBackground() {
+		if b.Len() == 0 {
+			b.WriteString("<background-work>\n")
+		}
+		fmt.Fprintf(&b, "<%s id=\"", i.Kind)
+		_ = xml.EscapeText(&b, []byte(i.ID))
+		b.WriteString("\" name=\"")
+		_ = xml.EscapeText(&b, []byte(i.Name))
+		b.WriteString("\" status=\"running\" />\n")
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	b.WriteString("</background-work>")
+	return b.String()
 }

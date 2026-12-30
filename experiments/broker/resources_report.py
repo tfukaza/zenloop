@@ -241,7 +241,7 @@ def summarize(rows, planned):
 
 
 def markdown(report):
-    lines = ["# Zenloop resource measurements", "", f"Integrity: {'PASS' if report['valid'] else 'FAIL'}. "
+    lines = ["# ZenLoop resource measurements", "", f"Integrity: {'PASS' if report['valid'] else 'FAIL'}. "
              "Per-client RSS budget: 32,000,000 bytes. Exceedances are reported, not performance gates.", "",
              "| Case | Build | Trials | Median client peak MiB | Maximum MiB | Over budget |",
              "|---|---|---:|---:|---:|---:|"]

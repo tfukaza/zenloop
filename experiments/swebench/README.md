@@ -1,6 +1,6 @@
 # One-task SWE-bench development pilot
 
-This experiment gives Zenloop Code its first historical coding task, followed by
+This experiment gives ZenLoop Code its first historical coding task, followed by
 Pi and Claude Code on the **same task**. It is a development pilot, not a
 representative benchmark score. The existing [resource benchmark](../bench/)
 continues to measure harness overhead independently.
@@ -16,7 +16,7 @@ system prompt and native file/shell tools. Skills, extensions, MCP, subagents,
 web tools, personal settings, automatic retries, and compaction are disabled
 where configured. Native transport behavior and prompt caching can still differ.
 
-Pi is pinned to 1.4.0 and Claude Code to 2.1.316. Zenloop is compiled from the
+Pi is pinned to 1.4.0 and Claude Code to 2.1.316. ZenLoop is compiled from the
 current checkout and its binary hash/build metadata are recorded. The official
 evaluator and task definitions are pinned to the revisions in `environment.py`;
 the npm dependency graph is locked independently of `bench`.
@@ -30,7 +30,7 @@ and images. It requires at least **12 GiB free** before starting; this conservat
 preflight is not a guarantee about total Docker storage. No RAM/CPU caps are set.
 Remote Docker daemons and Windows are not qualified.
 
-From the Zenloop repository root:
+From the ZenLoop repository root:
 
 ```sh
 python3 experiments/swebench/run.py prepare \
@@ -83,14 +83,14 @@ ZENLOOP_LIVE_TESTS=1 python3 experiments/swebench/run.py compare \
   --output bin/swebench/pilot-001
 ```
 
-The default is exactly **Zenloop → Pi → Claude Code**, once each, sequentially.
+The default is exactly **ZenLoop → Pi → Claude Code**, once each, sequentially.
 All receive identical issue text and task instructions in a fresh container and
 session. They cannot see another attempt's files or grading feedback. Model
 calls spend Anthropic API credits; the runner enforces time rather than a dollar
 budget. An exhausted budget, provider error, unresolved issue, and environment
 failure are distinct evidence, not reasons for an automatic retry.
 
-For Zenloop debugging, select it explicitly:
+For ZenLoop debugging, select it explicitly:
 
 ```sh
 python3 experiments/swebench/run.py qualify \
@@ -107,7 +107,7 @@ Keep each failed attempt. If a harness bug is found, fix it and add a regression
 test, prepare/qualify the new frozen build, and use a fresh diagnostic output.
 Development retries are not replacements for the initial result. Broader tasks,
 repeated trials, and headline comparisons come after this pilot is reliable.
-Qualification records exactly which harnesses passed. A Zenloop-only proof cannot
+Qualification records exactly which harnesses passed. A ZenLoop-only proof cannot
 enable a Pi or Claude Code attempt. Selecting a harness still requires the full
 historical baseline/reference checks.
 
@@ -116,7 +116,7 @@ historical baseline/reference checks.
 The host collects the workspace before and after the solver. It constructs the
 patch using a private bare Git database, without trusting the agent's Git index,
 configuration, hooks, or filters. Added, deleted, executable, binary, and symlink
-changes are represented. Generated Zenloop configuration is excluded. Candidate
+changes are represented. Generated ZenLoop configuration is excluded. Candidate
 patches are applied in fresh official evaluation containers; the official test
 patch restores its grading tests independently of changes the agent made.
 The host evaluator's automatic `.env` loading is disabled before importing
@@ -172,13 +172,13 @@ They cover lifecycle failures, evidence validation, response auditing, grading
 classification, and trusted patch extraction. `qualify` explicitly performs the
 larger real-Docker checks.
 
-Actual host-native scripted checks passed for Zenloop, Pi 1.4.0 and Claude Code
+Actual host-native scripted checks passed for ZenLoop, Pi 1.4.0 and Claude Code
 2.1.316: each performed four model rounds and three real tool calls, edited the
 file correctly, and ran the Python test successfully. Evidence is retained locally
 at `bin/swebench/native-64e94741/`. These results qualify CLI wiring only; they do
 not establish historical-container compatibility or real-model coding quality.
 
-Actual AMD64 Docker qualification passed for **Zenloop and Pi** in
+Actual AMD64 Docker qualification passed for **ZenLoop and Pi** in
 `bin/swebench/qualification-pilot-002/`: both scripted coding workflows passed;
 the unchanged Flask implementation failed both expected regressions while
 preserving all 50 required existing tests, and the reference patch resolved it.
@@ -212,20 +212,20 @@ environment credential and does not auto-load `.env`.
 
 | Harness | Execution | Seconds | Model calls | Tool calls | Official result |
 |---|---|---:|---:|---:|---|
-| Zenloop | Completed | 366.872 | 65 | 64 | Unresolved: 1/2 regressions pass, 50/50 required existing tests maintained |
+| ZenLoop | Completed | 366.872 | 65 | 64 | Unresolved: 1/2 regressions pass, 50/50 required existing tests maintained |
 | Pi 1.4.0 | Completed | 527.576 | 99 | 98 | Unresolved: the same 1/2 regressions pass, 50/50 maintained |
 | Claude Code 2.1.316 | Not run | N/A | N/A | N/A | Native runtime abort under AMD64 emulation |
 
 Both patches reject dotted blueprint names but leave dotted endpoint validation
 raising `AssertionError`; the second official regression expects `ValueError`.
 Both executions finished within the common budget with verified model/settings.
-No Zenloop tool-loop crash occurred. Neither patch is labeled resolved.
+No ZenLoop tool-loop crash occurred. Neither patch is labeled resolved.
 
-Zenloop used **3,825,880 uncached input tokens** and no prompt-cache tokens.
+ZenLoop used **3,825,880 uncached input tokens** and no prompt-cache tokens.
 Pi used 583 uncached input, 61,575 cache-write and 3,168,558 cache-read tokens.
-Output was 18,151 tokens for Zenloop and 25,785 for Pi. These are audited provider
+Output was 18,151 tokens for ZenLoop and 25,785 for Pi. These are audited provider
 counters, not a billing estimate. The pilot exposed missing default Claude
-cache opt-in, since fixed and [qualified separately](../../docs/sdk/prompt-caching.md).
+cache opt-in, since fixed and [qualified separately](../../sdk/provider/README.md#prompt-caching).
 The frozen pilot image and its results remain unchanged. Both agents also
 over-verified and added unnecessary files. Do not infer
 overall coding quality or harness superiority from this one task.
@@ -274,7 +274,7 @@ and the per-harness transcripts, patches, API audits, and evaluation logs.
 
 | Harness | Coding seconds | Model calls | Tool calls | Official result |
 |---|---:|---:|---:|---|
-| Zenloop | 316.581 | 65 | 64 | Resolved |
+| ZenLoop | 316.581 | 65 | 64 | Resolved |
 | Pi | 422.686 | 80 | 79 | Resolved |
 | Claude Code | 361.538 | 59 | 58 | Resolved |
 
@@ -282,7 +282,7 @@ All used `claude-sonnet-4-5-20250929` and prompt caching. One task and one attem
 per harness demonstrate working execution, not a general quality ranking.
 Execution seconds exclude runner preparation, patch collection, and evaluation.
 
-The first Django qualification failed because the benchmark generated Zenloop's
+The first Django qualification failed because the benchmark generated ZenLoop's
 old flat config format. The adapter now writes `session.credentials` and
 `defaults` in the current format; all 53 offline tests pass. Qualification
 `qualification-django-002` passed all three scripted workflows and the baseline
@@ -342,7 +342,7 @@ audits, and resource collection. The same frozen image and qualification were us
 
 | Harness | Coding seconds | Average harness RSS MiB | Sampled peak RSS MiB | Sampled harness CPU seconds | Container CPU seconds |
 |---|---:|---:|---:|---:|---:|
-| Zenloop | 287.688 | 62.345 | 62.777 | 0.670 | 68.711 |
+| ZenLoop | 287.688 | 62.345 | 62.777 | 0.670 | 68.711 |
 | Pi | 350.996 | 166.488 | 172.469 | 12.100 | 127.700 |
 | Claude Code | 352.996 | 296.122 | 328.293 | 12.320 | 40.670 |
 

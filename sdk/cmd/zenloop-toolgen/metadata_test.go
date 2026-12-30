@@ -136,6 +136,18 @@ const EchoDescription = guidance.Description`, 1)
 	testFixture(t, dir)
 }
 
+func TestProductionToolCannotUseTestOnlyMetadata(t *testing.T) {
+	dir := fixture(t, map[string]string{
+		"tool.go":          metadataFixture(`const EchoName = "echo"`),
+		"metadata_test.go": "package fixture\nconst EchoDescription = \"Test-only description.\"\n",
+	})
+	before := goFiles(t, dir)
+	if output, err := runToolgen(t, dir, "."); err == nil {
+		t.Fatalf("production adapter accepted test-only metadata: %s", output)
+	}
+	assertFilesEqual(t, before, goFiles(t, dir))
+}
+
 func TestToolMetadataMustBeBuildIndependent(t *testing.T) {
 	for _, kind := range []string{"build constraint", "platform filename"} {
 		for _, field := range []string{"name", "description"} {

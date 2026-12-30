@@ -5,21 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	agentrecipe "github.com/tfukaza/zenloop/sdk/recipe"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/code/internal/testfixture"
-	codeyaml "github.com/tfukaza/zenloop/code/yaml"
-
 	"github.com/tfukaza/zenloop/code"
+	"github.com/tfukaza/zenloop/code/internal/testfixture"
+	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
+	codeyaml "github.com/tfukaza/zenloop/code/yaml"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -37,12 +39,11 @@ func writeHarnessFile(t *testing.T, root, relative, text string) string {
 	}
 	return path
 }
-func valuePointer[T any](v T) *T { return &v }
 
 type harnessModel func(context.Context, model.Request) (model.Response, error)
 
-func (harnessModel) ModelID() string           { return "test" }
-func (harnessModel) InputContextWindow() int64 { return 128000 }
+func (harnessModel) ModelID() string                                   { return "test" }
+func (harnessModel) InputContextWindow(context.Context) (int64, error) { return 128000, nil }
 
 func (f harnessModel) Generate(ctx context.Context, r model.Request) (model.Response, error) {
 	return f(ctx, r)
@@ -72,7 +73,7 @@ func toolNames(def *sdk.Agent) []string {
 	return names
 }
 func rootModelOverride(id string) agentrecipe.AgentConfigUpdate {
-	return agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ID: valuePointer(id)}}
+	return agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{ID: new(id)}}
 }
 
 func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
@@ -143,8 +144,8 @@ Review guidance.
 	tools := []string{"bash"}
 	recorder := &modelRecorder{limit: 4}
 	cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory, RootOverrides: agentrecipe.AgentConfigUpdate{
-		Model:        agentrecipe.ModelOverrides{Client: valuePointer("root-provider"), ID: valuePointer("root-model"), MaxOutputTokens: valuePointer(4096)},
-		SystemPrompt: valuePointer(""), Tools: &tools, Limits: agentrecipe.LimitsOverrides{ToolTimeout: valuePointer(7 * time.Second)},
+		Model:        agentrecipe.ModelOverrides{Client: new("root-provider"), ID: new("root-model"), MaxOutputTokens: new(4096)},
+		SystemPrompt: new(""), Tools: &tools, Limits: agentrecipe.LimitsOverrides{ToolTimeout: new(7 * time.Second)},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -276,10 +277,10 @@ func TestLoadSessionHostSymlinkDiscovery(t *testing.T) {
 			recorder := &modelRecorder{}
 			overrides := rootModelOverride("test")
 			if source == "agent file" || source == "agent directory" {
-				overrides.Subagents = valuePointer([]string{"worker"})
+				overrides.Subagents = new([]string{"worker"})
 			}
 			if source == "skills directory" {
-				overrides.Skills = valuePointer([]string{"example"})
+				overrides.Skills = new([]string{"example"})
 			}
 			cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, RootOverrides: overrides, ResolveModel: recorder.factory})
 			if err != nil || len(recorder.selections) == 0 || recorder.generated.Load() != 0 {
@@ -329,7 +330,7 @@ func TestHarnessCustomizationAndSkillReads(t *testing.T) {
 	calls := 0
 	client := harnessModel(func(_ context.Context, req model.Request) (model.Response, error) {
 		calls++
-		if !strings.Contains(req.SystemPrompt(), "<system-prompt>\nCUSTOM GUIDANCE\n</system-prompt>") || !strings.Contains(req.SystemPrompt(), "skills://") || strings.Contains(req.SystemPrompt(), "PRIVATE BODY") || req.Tools().Len() != 3 || req.Tools().At(0).Name() != "read" || req.Tools().At(1).Name() != "spawn_agent" || req.Tools().At(2).Name() != "load_skill" || req.Messages().At(0).Role() != model.User {
+		if !strings.Contains(req.SystemPrompt(), "<system-prompt>\nCUSTOM GUIDANCE\n</system-prompt>") || strings.Contains(req.SystemPrompt(), "skills://") || strings.Contains(req.SystemPrompt(), "PRIVATE BODY") || req.Tools().Len() != 3 || req.Tools().At(0).Name() != "read" || req.Tools().At(1).Name() != "spawn_agent" || req.Tools().At(2).Name() != "load_skill" || req.Messages().At(0).Role() != model.User {
 			return model.Response{}, fmt.Errorf("root request: %+v", req)
 		}
 		if calls > 1 {
@@ -337,23 +338,31 @@ func TestHarnessCustomizationAndSkillReads(t *testing.T) {
 			if results.Len() != 1 || (results.At(0).HasError()) {
 				return model.Response{}, fmt.Errorf("tool results: %+v", results)
 			}
-			if calls == 2 && !strings.Contains(results.At(0).Data().String(), "UPDATED PRIVATE BODY") {
-				return model.Response{}, fmt.Errorf("skill not loaded on demand: %q", results.At(0).Data())
-			}
-			var read struct{ Text string }
-			if err := results.At(0).Data().Decode(&read); err != nil {
-				return model.Response{}, err
-			}
-			if calls == 3 && read.Text != "1: workspace content\n" {
-				return model.Response{}, fmt.Errorf("wrong read: %q", results.At(0).Data())
+			data := results.At(0).Data()
+			switch calls {
+			case 2:
+				if !strings.Contains(data.String(), "Selected skill") || strings.Contains(data.String(), "PRIVATE BODY") {
+					return model.Response{}, fmt.Errorf("skill catalog exposed the wrong content: %q", data)
+				}
+			case 3:
+				if !strings.Contains(data.String(), "UPDATED PRIVATE BODY") {
+					return model.Response{}, fmt.Errorf("skill not loaded on demand: %q", data)
+				}
+			case 4:
+				var read struct{ Text string }
+				if err := data.Decode(&read); err != nil || read.Text != "1: workspace content\n" {
+					return model.Response{}, fmt.Errorf("wrong read: %q (%v)", data, err)
+				}
 			}
 		}
 		switch calls {
 		case 1:
-			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "skill", Name: "load_skill", Arguments: json.RawMessage(`{"name":"selected"}`)})}}), StopReason: model.ToolCalls}, nil
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "list", Name: "load_skill", Arguments: json.RawMessage(`{}`)})}}), StopReason: model.ToolCalls}, nil
 		case 2:
-			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "read", Name: "read", Arguments: json.RawMessage(`{"path":"input.txt"}`)})}}), StopReason: model.ToolCalls}, nil
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "skill", Name: "load_skill", Arguments: json.RawMessage(`{"name":"selected"}`)})}}), StopReason: model.ToolCalls}, nil
 		case 3:
+			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "read", Name: "read", Arguments: json.RawMessage(`{"path":"input.txt"}`)})}}), StopReason: model.ToolCalls}, nil
+		case 4:
 			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 		default:
 			return model.Response{}, errors.New("extra model request")
@@ -381,7 +390,7 @@ func TestHarnessCustomizationAndSkillReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := session.Wait(t.Context())
-	if err != nil || result.Text != "done" || calls != 3 || len(session.Agents()) != 1 {
+	if err != nil || result.Text != "done" || calls != 4 || len(session.Agents()) != 1 {
 		t.Fatalf("root run: %+v, %v, calls %d", result, err, calls)
 	}
 }
@@ -640,5 +649,752 @@ func TestModelReloadFailureKeepsDiscoveryDiagnosticsHostOnly(t *testing.T) {
 	}
 	if result, err := s.Wait(t.Context()); err != nil || result.Text != "checked" {
 		t.Fatalf("model reload verification: %+v, %v", result, err)
+	}
+}
+
+func TestYAMLRejectsObsoleteToolsStartupSection(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "system_prompt_sections: [deferred_tools]\n")
+	document, err := codeyaml.Load(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = code.BindSession(t.Context(), document, code.Bindings{WorkingDir: dir, Model: harnessModel(nil)})
+	if err == nil || !strings.Contains(err.Error(), `unknown system prompt section "deferred_tools"`) {
+		t.Fatalf("obsolete startup section error = %v", err)
+	}
+}
+
+func TestYAMLAndGoConfigurationEquivalent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	text := `session:
+  work_limits: {max_background_tools: 2, max_subagent_tasks: 3}
+  policy:
+    tools: {deny: [bash]}
+defaults:
+  tools: [read]
+  system_prompt_sections: [skills]
+  compaction: {enabled: false}
+root:
+  name: researcher
+  system_prompt: Inspect carefully.
+  system_prompt_sections: []
+`
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := codeyaml.Load(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := code.Config{
+		Session: code.SessionSettings{WorkLimits: sdk.WorkLimits{MaxBackgroundTools: 2, MaxSubagentTasks: 3}, Policy: capability.Policy{Tools: capability.Rules{Deny: []string{"bash"}}}},
+		Defaults: agentrecipe.AgentConfigUpdate{
+			Tools: new([]string{"read"}), SystemPromptSections: new([]string{"skills"}),
+			Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)},
+		},
+		Root: agentrecipe.AgentConfigUpdate{Name: new("researcher"), SystemPrompt: new("Inspect carefully."), SystemPromptSections: new([]string{})},
+	}
+	var requests []model.Request
+	m := harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
+		requests = append(requests, r)
+		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
+	})
+	for _, document := range []code.Config{parsed, direct} {
+		setup, err := code.BindSession(t.Context(), document, code.Bindings{WorkingDir: dir, Model: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(setup.Config.WorkLimits, direct.Session.WorkLimits) {
+			t.Fatal("session limits lost")
+		}
+		if sections := setup.Root.Parameters.SystemPromptSections; len(sections) != 0 {
+			t.Fatalf("explicit empty list must clear inherited sections: %v", sections)
+		}
+		s, err := sdk.NewSession(t.Context(), setup.Root, setup.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.Start("Review")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		s.Close(context.Background())
+	}
+	if len(requests) != 2 || requests[0].SystemPrompt() != requests[1].SystemPrompt() {
+		t.Fatal("Go/YAML prompt mismatch")
+	}
+	for _, r := range requests {
+		if r.Tools().Len() != 1 || r.Tools().At(0).Name() != "read" {
+			t.Fatal("Go/YAML capabilities mismatch")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte("tools: [read]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codeyaml.Load(t.Context(), dir); err == nil {
+		t.Fatal("retired flat root accepted")
+	}
+}
+
+func TestStandaloneCompactionUsesRootOverrides(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".zenloop"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	text := "defaults:\n  compaction: {enabled: true, input_window_tokens: 10000}\nroot:\n  compaction: {enabled: false}\n"
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	callback, err := codeyaml.LoadCompaction(t.Context(), codeyaml.SessionConfig{WorkingDir: dir})
+	if err != nil || callback != nil {
+		t.Fatalf("root compaction disable ignored: %v", err)
+	}
+	if !slices.Contains(code.Providers(), "openai") {
+		return
+	}
+	text = "defaults:\n  model: {client: openai}\nroot:\n  compaction:\n    input_window_tokens: 10000\n    summary_input_window_tokens: 10000\n    model:\n      client: openai\n      id: summary\n      options: {temperature: 0.25}\n"
+	if err := os.WriteFile(filepath.Join(dir, ".zenloop/config.yaml"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	callback, err = codeyaml.LoadCompaction(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: func(_ context.Context, selection code.ModelDefinition) (model.Model, error) {
+		calls++
+		want, err := code.NewModelOptions("openai")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reflect.TypeOf(selection.Options) != reflect.TypeOf(want) {
+			t.Fatalf("summary options were not provider-typed: %T", selection.Options)
+		}
+		value := reflect.ValueOf(selection.Options).Elem().FieldByName("Temperature")
+		if value.IsNil() || value.Elem().Float() != 0.25 {
+			t.Fatal("summary options lost")
+		}
+		return harnessModel(nil), nil
+	}})
+	if err != nil || callback == nil || calls != 1 {
+		t.Fatalf("root summary binding: callback=%v calls=%d error=%v", callback != nil, calls, err)
+	}
+}
+
+type windowModel struct {
+	summaryInput               int64
+	window                     int64
+	count                      int64
+	primaryCalls, summaryCalls int
+}
+
+func (m *windowModel) ModelID() string                                   { return "custom-window-model" }
+func (m *windowModel) InputContextWindow(context.Context) (int64, error) { return m.window, nil }
+func (m *windowModel) CountInputTokens(_ context.Context, r model.Request) (model.TokenCount, error) {
+	if strings.Contains(r.SystemPrompt(), "structured conversation checkpoint") {
+		tokens := int64(8500)
+		if m.summaryInput > 0 {
+			tokens = m.summaryInput
+		}
+		return model.TokenCount{Known: true, Tokens: tokens}, nil
+	}
+	if strings.HasPrefix(r.Messages().At(0).Text(), "[Conversation checkpoint]") {
+		return model.TokenCount{Known: true, Tokens: 4000}, nil
+	}
+	return model.TokenCount{Known: true, Tokens: m.count}, nil
+}
+func (m *windowModel) Generate(_ context.Context, r model.Request) (model.Response, error) {
+	text := "done"
+	if strings.Contains(r.SystemPrompt(), "structured conversation checkpoint") {
+		m.summaryCalls++
+		text = "checkpoint"
+	} else {
+		m.primaryCalls++
+	}
+	return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: text})}, nil
+}
+
+func TestCoderCompactionDefaultsToEightyPercent(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		window, count int64
+		section       string
+		wantSummary   int
+	}{
+		{"at threshold", 10000, 8000, "", 0},
+		{"above threshold", 10000, 8001, "", 1},
+		{"different model window", 20000, 8500, "", 0},
+		{"explicit threshold", 10000, 8500, "compaction: {input_window_tokens: 9000}\n", 0},
+		{"disabled", 10000, 9000, "compaction: {enabled: false}\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\n"+tc.section)
+			m := &windowModel{window: tc.window, count: tc.count}
+			s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close(context.Background()) })
+			err = s.Start(strings.Repeat("input", 6200))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if m.summaryCalls != tc.wantSummary || m.primaryCalls != 1 {
+				t.Fatalf("summary=%d primary=%d", m.summaryCalls, m.primaryCalls)
+			}
+		})
+	}
+}
+
+type unknownWindowModel struct{ windowModel }
+
+func (*unknownWindowModel) InputContextWindow(context.Context) (int64, error) { return 0, nil }
+func TestUnknownModelWindowRequiresOverride(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		wantError    bool
+	}{
+		{"missing", "", true},
+		{"model override", "model: {input_context_window_tokens: 10000}\n", false},
+		{"threshold override", "compaction: {input_window_tokens: 10000}\n", false},
+		{"disabled", "compaction: {enabled: false}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\n"+tc.config)
+			m := &unknownWindowModel{windowModel: windowModel{count: 8500}}
+			s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close(context.Background()) })
+			err = s.Start(strings.Repeat("input", 6000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.Wait(t.Context())
+			if (err != nil) != tc.wantError {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			wantSummaries := 0
+			if tc.name == "model override" {
+				wantSummaries = 1
+			}
+			if m.summaryCalls != wantSummaries {
+				t.Fatalf("override summary calls=%d want %d", m.summaryCalls, wantSummaries)
+			}
+			if tc.wantError && (!strings.Contains(err.Error(), "input_context_window_tokens") || !strings.Contains(err.Error(), m.ModelID()) || m.primaryCalls != 0) {
+				t.Fatalf("missing actionable metadata error: %v", err)
+			}
+		})
+	}
+}
+
+type switchedWindowModel struct{ *windowModel }
+
+func (switchedWindowModel) ModelID() string { return "switched-window-model" }
+
+func TestCoderWindowTracksEffectiveModel(t *testing.T) {
+	dir := t.TempDir()
+	first := &windowModel{window: 10000, count: 8500}
+	second := switchedWindowModel{&windowModel{window: 20000, count: 8500}}
+	loaded, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{
+		WorkingDir: dir, Model: first,
+		RootOverrides: agentrecipe.AgentConfigUpdate{Model: agentrecipe.ModelOverrides{InputContextWindowTokens: new(int64(10000))}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.Root.Callbacks.Configure = func(sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
+		var m model.Model = second
+		return sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{Model: &m}}, nil
+	}
+	s, err := sdk.NewSession(t.Context(), loaded.Root, loaded.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	err = s.Start(strings.Repeat("x", 30000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if first.primaryCalls != 0 || first.summaryCalls != 0 || second.primaryCalls != 1 || second.summaryCalls != 0 {
+		t.Fatal("automatic budget captured baseline model")
+	}
+}
+
+func TestQueuedModelUpdateChangesDefaultSummaryCeiling(t *testing.T) {
+	first := &windowModel{window: 10000, count: 8500}
+	second := &windowModel{window: 20000, count: 17000, summaryInput: 18500}
+	noTools := []string{}
+	s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: first, RootOverrides: agentrecipe.AgentConfigUpdate{Tools: &noTools}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	err = s.Start(strings.Repeat("x", 30000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditContext(t.Context(), func(c sdk.ContextEditContext) error {
+		// Remove the earlier checkpoint so this fixture's native counter can
+		// distinguish an incoming request from a newly verified replacement.
+		window, err := c.Editor.Window()
+		if err != nil {
+			return err
+		}
+		if err := c.Editor.Remove(window.At(0).ID); err != nil {
+			return err
+		}
+		_, err = c.Editor.AppendUser(strings.Repeat("y", 30000))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var selected model.Model = second
+	op, err := s.Update(t.Context(), sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{Model: &selected}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := op.Wait(t.Context())
+	if err == nil && task == nil {
+		err = s.Start("Continue with the updated configuration.")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if first.summaryCalls != 1 || second.summaryCalls != 1 || second.primaryCalls != 1 {
+		t.Fatalf("budget did not follow effective model: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestExplicitThresholdRemainsFixedAfterModelChange(t *testing.T) {
+	first := &windowModel{window: 10000, count: 8500}
+	second := &windowModel{window: 20000, count: 17000}
+	loaded, err := codeyaml.LoadSession(t.Context(), codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: first, RootOverrides: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{InputWindowTokens: new(int64(18000))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.Root.Callbacks.Configure = func(sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
+		var selected model.Model = second
+		return sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{Model: &selected}}, nil
+	}
+	s, err := sdk.NewSession(t.Context(), loaded.Root, loaded.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	err = s.Start(strings.Repeat("x", 80000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if second.summaryCalls != 0 || second.primaryCalls != 1 {
+		t.Fatal("explicit threshold replaced by automatic threshold")
+	}
+}
+
+func TestSeparateSummaryModelUsesItsOwnMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		reported, override int64
+		wantError          bool
+	}{
+		{"known", 12000, 0, false},
+		{"unknown", 0, 0, true},
+		{"explicit", 0, 12000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := &windowModel{window: 10000, count: 8500}
+			summary := &windowModel{window: tc.reported, summaryInput: 11000}
+			cfg := codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: main, ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return summary, nil }, RootOverrides: agentrecipe.AgentConfigUpdate{Compaction: agentrecipe.CompactionOverrides{Model: agentrecipe.ModelOverrides{ID: new("summary")}}}}
+			if tc.override > 0 {
+				cfg.RootOverrides.Compaction.Model.InputContextWindowTokens = &tc.override
+			}
+			s, err := codeyaml.NewSession(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close(context.Background()) })
+			err = s.Start(strings.Repeat("x", 30000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.Wait(t.Context())
+			if (err != nil) != tc.wantError {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantError {
+				if main.primaryCalls != 0 || summary.summaryCalls != 0 {
+					t.Fatal("inference before rejecting unknown summary window")
+				}
+			} else if summary.summaryCalls != 1 || main.primaryCalls != 1 {
+				t.Fatal("separate summary did not use own input ceiling")
+			}
+		})
+	}
+}
+
+func TestTinyAutomaticModelWindowFailsBeforeInference(t *testing.T) {
+	for _, window := range []int64{1, 2, 3} {
+		m := &windowModel{window: window}
+		s, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: t.TempDir(), Model: m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close(context.Background()) })
+		err = s.Start("hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Wait(t.Context()); err == nil || m.primaryCalls != 0 {
+			t.Fatalf("unusable window=%d: %v", window, err)
+		}
+	}
+}
+
+func TestLoadCompactionBindsOnlySummaryModel(t *testing.T) {
+	dir := t.TempDir()
+	calls := 0
+	cfg := codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: func(_ context.Context, d code.ModelDefinition) (model.Model, error) {
+		calls++
+		if d.ID != "summary" || d.MaxOutputTokens != 4096 {
+			return nil, errors.New("wrong model")
+		}
+		return harnessModel(nil), nil
+	}}
+	callback, err := codeyaml.LoadCompaction(t.Context(), cfg)
+	if err != nil || callback == nil || calls != 0 {
+		t.Fatalf("missing: %v %d", err, calls)
+	}
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: primary}\ntools: []\ncompaction:\n  enabled: true\n  input_window_tokens: 96000\n  model: {id: summary}\n  summary_input_window_tokens: 64000\n")
+	callback, err = codeyaml.LoadCompaction(t.Context(), cfg)
+	if err != nil || callback == nil || calls != 1 {
+		t.Fatalf("loaded: %v %d", err, calls)
+	}
+	cfg.RootOverrides.Compaction.Enabled = new(false)
+	callback, err = codeyaml.LoadCompaction(t.Context(), cfg)
+	if err != nil || callback != nil || calls != 1 {
+		t.Fatalf("disabled: %v %d", err, calls)
+	}
+}
+
+func TestCompactionConfigStrictValidationAndInheritance(t *testing.T) {
+	for _, section := range []string{"enabled: true, input_window_tokens: -1", "mystery: 1", "enabled: true, input_window_tokens: 1000, target_tokens: 2000"} {
+		t.Run(section, func(t *testing.T) {
+			dir := t.TempDir()
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "compaction: {"+section+"}\n")
+			if _, err := codeyaml.LoadCompaction(t.Context(), codeyaml.SessionConfig{WorkingDir: dir}); err == nil {
+				t.Fatal("invalid configuration accepted")
+			}
+		})
+	}
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: fake}\ntools: []\nsubagents: [child]\ncompaction: {enabled: true, input_window_tokens: 1000}\n")
+	writeHarnessFile(t, dir, ".zenloop/agents/child.md", "---\nname: child\ndescription: child\nsubagents: []\ncompaction: {enabled: false}\n---\nChild prompt\n")
+	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(nil), ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return harnessModel(nil), nil }}
+	loaded, err := codeyaml.LoadSession(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Root.Callbacks.ManageContext == nil || loaded.Root.Subagents[0].Callbacks.ManageContext != nil {
+		t.Fatal("incorrect inheritance")
+	}
+}
+
+func TestCompactionReloadAndHostOverride(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\ncompaction: {enabled: true, input_window_tokens: 10000}\n")
+	calls := 0
+	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
+	}), ManageContext: func(sdk.ContextManagementContext) error { calls++; return nil }, CompactionLogger: slog.New(slog.DiscardHandler)}
+	loaded, err := codeyaml.LoadSession(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.Root.Callbacks.SystemPrompt = func(sdk.PromptContext) (string, error) { return "custom retained", nil }
+	s, err := sdk.NewSession(t.Context(), loaded.Root, loaded.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	op, err := reloadForTest(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := op.Wait(t.Context())
+	if err == nil && task == nil {
+		err = s.Start("Continue with the updated configuration.")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || s.Definition().Callbacks.SystemPrompt == nil {
+		t.Fatalf("override lost: calls=%d", calls)
+	}
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "tools: []\ncompaction: {enabled: false}\n")
+	cfg.ManageContext = nil
+	op, err = reloadForTest(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = op.Wait(t.Context())
+	if err == nil && task == nil {
+		err = s.Start("Continue with the updated configuration.")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if s.Definition().Callbacks.ManageContext == nil || calls != 2 {
+		t.Fatal("reload did not preserve captured host compaction override")
+	}
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "compaction: {enabled: true, input_window_tokens: 1}\n")
+	if _, err := reloadForTest(t.Context(), s); err == nil || !strings.Contains(err.Error(), "compaction") {
+		t.Fatalf("invalid reload: %v", err)
+	}
+}
+
+func TestProjectLayout(t *testing.T) {
+	t.Run("YAML agent", func(t *testing.T) {
+		dir := t.TempDir()
+		writeHarnessFile(t, dir, ".agent/notes", "unrelated")
+		writeHarnessFile(t, dir, ".zenloop/agents/reviewer.yaml", "version: 1\nkind: Agent\nname: reviewer\nsystem_prompt: Review carefully.\n")
+		cfg, err := codeyaml.Load(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := cfg.Agents["reviewer"].SystemPrompt
+		if got == nil || *got != "Review carefully." {
+			t.Fatalf("reviewer prompt = %v", got)
+		}
+	})
+	for _, tc := range []struct{ old, destination string }{
+		{".agent/config.yaml", ".zenloop/config.yaml"},
+		{".agent/subagent/review.md", ".zenloop/agents"},
+		{".agent/docs/guide.md", ".zenloop/docs"},
+		{".agent/skills/review/SKILL.md", ".agents/skills"},
+	} {
+		t.Run(tc.old, func(t *testing.T) {
+			dir := t.TempDir()
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "root: {}\n")
+			writeHarnessFile(t, dir, tc.old, "legacy")
+			_, err := codeyaml.LoadClientDefinitions(t.Context(), dir)
+			if err == nil || !strings.Contains(err.Error(), ".agent/") || !strings.Contains(err.Error(), tc.destination) {
+				t.Fatalf("expected migration guidance for %s, got %v", tc.old, err)
+			}
+		})
+	}
+}
+
+func TestLoadDeletionPolicy(t *testing.T) {
+	for _, root := range []bool{false, true} {
+		t.Run(fmt.Sprint(root), func(t *testing.T) {
+			dir := t.TempDir()
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", fmt.Sprintf("model: {id: test}\ndelete_on_task_end: %t\nsubagents: [inherited, retained]\n", root))
+			writeHarnessFile(t, dir, ".zenloop/agents/inherited.md", "---\nname: inherited\ndescription: Inherits policy\nsubagents: []\n---\n")
+			writeHarnessFile(t, dir, ".zenloop/agents/retained.md", "---\nname: retained\ndescription: Keeps its history\ndelete_on_task_end: false\nsubagents: []\n---\n")
+			recorder := &modelRecorder{}
+			cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Root.Parameters.DeleteOnTaskEnd != root || cfg.Root.Subagents[0].Parameters.DeleteOnTaskEnd != root || cfg.Root.Subagents[1].Parameters.DeleteOnTaskEnd {
+				t.Fatalf("incorrect inherited policy: %+v", cfg.Root)
+			}
+		})
+	}
+	for _, value := range []string{"null", "[true]", "maybe"} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ndelete_on_task_end: "+value+"\n")
+			if _, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
+				t.Error("invalid policy invoked model")
+				return model.Response{}, nil
+			})}); err == nil {
+				t.Fatal("invalid policy accepted")
+			}
+		})
+	}
+}
+
+func TestReloadCanDisableTaskEndDeletion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "delete_on_task_end: true\ntools: []\n")
+	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
+		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
+	})}
+	s, err := codeyaml.NewSession(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(context.Background())
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "delete_on_task_end: false\ntools: []\n")
+	op, err := reloadForTest(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := op.Wait(ctx)
+	if err == nil && task == nil {
+		err = s.Start("Continue with the updated configuration.")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.Parameters().DeleteOnTaskEnd || s.Snapshot().Status != sdk.AgentIdle {
+		t.Fatal("reload did not retain root")
+	}
+}
+
+func TestReloadUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "workspace")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "name: initial\ntools: []\ncompaction: {enabled: false}\n")
+	calls := 0
+	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
+		calls++
+		if calls != 1 || !strings.Contains(r.SystemPrompt(), "Replacement guidance") || strings.Contains(r.SystemPrompt(), "Retained guidance") {
+			return model.Response{}, fmt.Errorf("unexpected reload request %d: %s", calls, r.SystemPrompt())
+		}
+		return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
+	})}
+	s, err := codeyaml.NewSession(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	moved := filepath.Join(parent, "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessFile(t, moved, ".zenloop/config.yaml", "name: retained\nsystem_prompt: Retained guidance\ntools: []\ncompaction: {enabled: false}\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "name: replacement\nsystem_prompt: Replacement guidance\ntools: []\ncompaction: {enabled: false}\n")
+	op, err := reloadForTest(ctx, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := op.Wait(ctx)
+	if err == nil && task == nil {
+		err = s.Start("Continue with the updated configuration.")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || s.Name() != "replacement" || s.Parameters().SystemPrompt != "Replacement guidance" {
+		t.Fatalf("reload used another root: calls=%d name=%s prompt=%s", calls, s.Name(), s.Parameters().SystemPrompt)
+	}
+}
+
+func TestModelRefreshUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "workspace")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nskills: [conventions]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
+	writeCatalog := func(root, source string) {
+		writeHarnessFile(t, root, ".zenloop/agents/reviewer.md", "---\nname: reviewer\ndescription: "+source+" reviewer\nsubagents: []\nskills: []\ntools: []\n---\n"+source+" guidance")
+		writeHarnessFile(t, root, ".agents/skills/conventions/SKILL.md", "---\nname: conventions\ndescription: "+source+" conventions\n---\nBody")
+	}
+	writeCatalog(dir, "Initial")
+	calls := 0
+	m := harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			return model.Response{StopReason: model.ToolCalls, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "refresh", Name: "reload", Arguments: json.RawMessage(`{}`)})}})}, nil
+		case 2:
+			var reviewerUpdated, skillUpdated bool
+			for _, message := range r.Messages().All() {
+				reviewerUpdated = reviewerUpdated || strings.Contains(message.Text(), `key="agents/definition/reviewer"`)
+				skillUpdated = skillUpdated || strings.Contains(message.Text(), `key="skills/conventions"`)
+			}
+			var reviewerDescription string
+			for _, definition := range r.Tools().All() {
+				if definition.Name() == "spawn_agent" {
+					reviewerDescription = definition.Description()
+				}
+			}
+			if !reviewerUpdated || !skillUpdated || !strings.Contains(reviewerDescription, "Replacement reviewer") || strings.Contains(reviewerDescription, "Retained reviewer") {
+				return model.Response{}, fmt.Errorf("refresh read another root: reviewer=%q, reviewerUpdated=%v, skillUpdated=%v", reviewerDescription, reviewerUpdated, skillUpdated)
+			}
+			results := 0
+			for _, message := range r.Messages().All() {
+				for _, result := range message.ToolResults().All() {
+					var acknowledgment struct{ Status, Urgency string }
+					err := result.Data().Decode(&acknowledgment)
+					if !strings.HasPrefix(result.CallID(), "reload-") || result.Name() != "reload" || result.HasError() || err != nil || acknowledgment.Status != "queued" {
+						return model.Response{}, fmt.Errorf("unexpected tool result: %+v", result)
+					}
+					results++
+				}
+			}
+			if results != 1 {
+				return model.Response{}, fmt.Errorf("got %d refresh results", results)
+			}
+			return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
+		default:
+			return model.Response{}, fmt.Errorf("unexpected request %d", calls)
+		}
+	})
+	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: m, ResolveModel: func(context.Context, code.ModelDefinition) (model.Model, error) { return m, nil }}
+	s, err := codeyaml.NewSession(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	moved := filepath.Join(parent, "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	writeCatalog(moved, "Retained")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ntools: [reload]\nskills: [conventions]\nsubagents: [reviewer]\ncompaction: {enabled: false}\n")
+	writeCatalog(dir, "Replacement")
+	err = s.Start("Refresh the available catalogs.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d := s.EffectiveDefinition()
+	if calls != 2 || len(d.Subagents) != 1 || len(d.Skills) != 1 || d.Subagents[0].Parameters.SystemPrompt != "Replacement guidance" || d.Skills[0].Description != "Replacement conventions" {
+		t.Fatalf("wrong retained catalog: calls=%d subagents=%+v skills=%+v", calls, d.Subagents, d.Skills)
 	}
 }

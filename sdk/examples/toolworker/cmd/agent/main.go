@@ -10,12 +10,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tfukaza/zenloop/sdk/examples/toolworker/internal/identity"
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/examples/toolworker/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/tool/builtin"
+	filetools "github.com/tfukaza/zenloop/sdk/tool/files"
+	"github.com/tfukaza/zenloop/sdk/tool/shell"
 	"github.com/tfukaza/zenloop/sdk/toolworker"
 )
 
@@ -33,7 +34,7 @@ func run() (err error) {
 		endpoint = "tool-worker:8443"
 	}
 	startup, stop := context.WithTimeout(ctx, 20*time.Second)
-	worker, err := toolworker.Dial(startup, toolworker.ClientConfig{Endpoint: endpoint, TLS: tlsConfig, Tools: []tool.Tool{builtin.ReadFile{}, builtin.WriteFile{}, builtin.Shell{}}})
+	worker, err := toolworker.Dial(startup, toolworker.ClientConfig{Endpoint: endpoint, TLS: tlsConfig, Tools: []tool.Tool{filetools.ReadFile{}, filetools.WriteFile{}, shell.Shell{}}})
 	stop()
 	if err != nil {
 		return err
@@ -108,7 +109,7 @@ func (m *demoModel) Generate(ctx context.Context, req model.Request) (model.Resp
 		}
 		switch m.step {
 		case 1:
-			var out builtin.WriteFileOutput
+			var out filetools.WriteFileOutput
 			if err := result.Data().Decode(&out); err != nil {
 				return model.Response{}, err
 			}
@@ -116,7 +117,7 @@ func (m *demoModel) Generate(ctx context.Context, req model.Request) (model.Resp
 				return model.Response{}, fmt.Errorf("unexpected write result")
 			}
 		case 2:
-			var out builtin.ShellOutput
+			var out shell.ShellOutput
 			if err := result.Data().Decode(&out); err != nil {
 				return model.Response{}, err
 			}
@@ -124,7 +125,7 @@ func (m *demoModel) Generate(ctx context.Context, req model.Request) (model.Resp
 				return model.Response{}, fmt.Errorf("worker boundary probe failed")
 			}
 		case 3:
-			var out builtin.ReadFileOutput
+			var out filetools.ReadFileOutput
 			if err := result.Data().Decode(&out); err != nil {
 				return model.Response{}, err
 			}

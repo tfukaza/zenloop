@@ -2,7 +2,6 @@ package embedded
 
 import (
 	"context"
-
 	"errors"
 	"slices"
 	"strings"
@@ -22,39 +21,13 @@ type channel struct {
 	members       map[*agent]struct{}
 }
 
-func (c *channel) info() messaging.QueueInfo {
-	return messaging.QueueInfo{ID: c.id, Name: c.name, OwnerID: c.ownerID, Urgency: c.urgency, Echo: c.echo, Subscribers: len(c.members), Closing: c.closing}
+func (c *channel) info() messaging.ChannelInfo {
+	return messaging.ChannelInfo{ID: c.id, Name: c.name, OwnerID: c.ownerID, Urgency: c.urgency, Echo: c.echo, Subscribers: len(c.members), Closing: c.closing}
 }
 
 func (a *agent) channelOperation(ctx context.Context, kind messaging.Operation, c *channel) messaging.OperationContext {
 	info := c.info()
 	return messaging.OperationContext{Context: ctx, Operation: kind, AgentID: a.id, Queue: c.id, Channel: &info, IsOwner: c.owner == a.queue}
-}
-
-// changedLocked creates a notification only when an operation needs to wait.
-func (b *broker) changedLocked() <-chan struct{} {
-	if b.changed == nil {
-		b.changed = make(chan struct{})
-	}
-	return b.changed
-}
-
-func (b *broker) notifyChanged() {
-	if b.changed != nil {
-		close(b.changed)
-		b.changed = nil
-	}
-}
-
-func (a *agent) wake() {
-	select {
-	case a.ready <- struct{}{}:
-	default:
-	}
-	select {
-	case a.notifications <- struct{}{}:
-	default:
-	}
 }
 
 func (c *channel) wake() {
@@ -68,15 +41,23 @@ func compatible(c *channel, opts messaging.ChannelOptions) bool {
 }
 
 func (a *agent) Subscribe(ctx context.Context, name string, opts messaging.ChannelOptions) (messaging.QueueID, error) {
+	return a.joinChannel(ctx, name, opts, messaging.SubscribeOperation)
+}
+
+func (a *agent) CreateChannel(ctx context.Context, name string, opts messaging.ChannelOptions) (messaging.QueueID, error) {
+	return a.joinChannel(ctx, name, opts, messaging.CreateChannelOperation)
+}
+
+func (a *agent) joinChannel(ctx context.Context, name string, opts messaging.ChannelOptions, kind messaging.Operation) (messaging.QueueID, error) {
 	b := a.broker
 	ctx, finish, err := b.begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer finish()
-	op := messaging.OperationContext{Context: ctx, Operation: messaging.SubscribeOperation, AgentID: a.id}
+	create := kind == messaging.CreateChannelOperation
 	if name == "" || len(name) > messaging.MaxChannelNameBytes || !utf8.ValidString(name) || opts.Urgency > messaging.Normal {
-		return "", b.reject(op, messaging.ErrInvalidArgument)
+		return "", b.reject(messaging.OperationContext{Context: ctx, Operation: kind, AgentID: a.id}, messaging.ErrInvalidArgument)
 	}
 	// Copy the optional value before any callback runs.
 	if opts.Echo != nil {
@@ -84,20 +65,26 @@ func (a *agent) Subscribe(ctx context.Context, name string, opts messaging.Chann
 		opts.Echo = &echo
 	}
 	for {
+		op := messaging.OperationContext{Context: ctx, Operation: kind, AgentID: a.id}
 		b.mu.Lock()
 		err = a.valid(ctx)
 		existing := b.names[name]
 		c := existing
-		if err == nil && c != nil && c.closing {
-			err = messaging.ErrQueueClosing
+		if err == nil {
+			switch {
+			case create && c != nil:
+				err = messaging.ErrConflict
+			case create && len(b.channels) >= b.cfg.Limits.MaxChannels:
+				err = messaging.ErrFull
+			case !create && c == nil:
+				err = messaging.ErrUnknownChannel
+			case !create && c.closing:
+				err = messaging.ErrChannelClosing
+			case !create && !compatible(c, opts):
+				err = messaging.ErrConflict
+			}
 		}
-		if err == nil && c != nil && !compatible(c, opts) {
-			err = messaging.ErrConflict
-		}
-		if err == nil && c == nil && len(b.channels) >= b.cfg.Limits.MaxChannels {
-			err = messaging.ErrFull
-		}
-		if err == nil && c == nil {
+		if err == nil && create {
 			urgency, echo := opts.Urgency, b.cfg.DefaultChannelEcho
 			if urgency == messaging.Unspecified {
 				urgency = b.cfg.DefaultChannelUrgency
@@ -109,44 +96,47 @@ func (a *agent) Subscribe(ctx context.Context, name string, opts messaging.Chann
 			err = allocationErr
 			c = &channel{id: messaging.QueueID(id), name: strings.Clone(name), ownerID: a.id, owner: a.queue, urgency: urgency, echo: echo}
 		}
+		var subscribeOp messaging.OperationContext
 		if c != nil {
-			op = a.channelOperation(ctx, messaging.SubscribeOperation, c)
+			subscribeOp = a.channelOperation(ctx, messaging.SubscribeOperation, c)
+			op = subscribeOp
+			if create {
+				op = a.channelOperation(ctx, kind, c)
+			}
 		}
 		b.mu.Unlock()
 		if err != nil {
 			return "", b.reject(op, err)
 		}
-		if existing == nil {
-			create := op
-			create.Operation = messaging.CreateOperation
-			if err = a.authorize(create); err != nil {
-				return "", b.reject(create, err)
+		if create {
+			if err = a.authorize(op); err != nil {
+				return "", b.reject(op, err)
 			}
-			// Give each callback its own snapshot, including after a mutating callback.
-			info := c.info()
-			op.Channel = &info
 		}
-		if err = a.authorize(op); err != nil {
+		if err = a.authorize(subscribeOp); err != nil {
 			return "", b.reject(op, err)
 		}
 		b.mu.Lock()
 		err = a.valid(ctx)
 		if err == nil && b.names[name] != existing {
-			b.mu.Unlock()
-			continue // Reauthorize the winner of a concurrent creation/deletion.
+			if create {
+				err = messaging.ErrConflict
+			} else {
+				b.mu.Unlock()
+				continue // Reauthorize a replacement channel by name.
+			}
 		}
 		if err == nil && c.closing {
-			err = messaging.ErrQueueClosing
+			err = messaging.ErrChannelClosing
 		}
-		if err == nil && existing == nil && len(b.channels) >= b.cfg.Limits.MaxChannels {
+		if err == nil && create && len(b.channels) >= b.cfg.Limits.MaxChannels {
 			err = messaging.ErrFull
 		}
 		if err != nil {
 			b.mu.Unlock()
 			return "", b.reject(op, err)
 		}
-		created := existing == nil
-		if created {
+		if create {
 			c.members = make(map[*agent]struct{})
 			b.names[c.name], b.channels[c.id] = c, c
 		}
@@ -160,11 +150,11 @@ func (a *agent) Subscribe(ctx context.Context, name string, opts messaging.Chann
 			b.notifyChanged()
 		}
 		b.mu.Unlock()
-		if created {
-			b.emit(ctx, event(op, messaging.QueueCreated))
+		if create {
+			b.emit(ctx, event(op, messaging.ChannelCreated))
 		}
 		if !joined {
-			e := event(op, messaging.Subscribed)
+			e := event(subscribeOp, messaging.Subscribed)
 			e.Count = 1
 			b.emit(ctx, e)
 		}
@@ -192,13 +182,13 @@ func (a *agent) Unsubscribe(ctx context.Context, id messaging.QueueID) error {
 		b.mu.Lock()
 		err = a.valid(ctx)
 		if err == nil && waited && c.fenceVersion != fenceVersion {
-			err = messaging.ErrQueueClosing
+			err = messaging.ErrChannelClosing
 		}
 		if err == nil && b.channels[id] != c {
-			err = messaging.ErrUnknownQueue
+			err = messaging.ErrUnknownChannel
 		}
 		if err == nil && c.closing {
-			err = messaging.ErrQueueClosing
+			err = messaging.ErrChannelClosing
 		}
 		if err != nil {
 			b.mu.Unlock()
@@ -241,7 +231,7 @@ func (b *broker) validateChannel(ctx context.Context, a *agent, c *channel) erro
 		return err
 	}
 	if b.channels[c.id] != c {
-		return messaging.ErrUnknownQueue
+		return messaging.ErrUnknownChannel
 	}
 	return nil
 }
@@ -260,10 +250,10 @@ func (b *broker) channelAccess(ctx context.Context, a *agent, kind messaging.Ope
 	}
 	c := b.channels[id]
 	if err == nil && c == nil {
-		if b.queues[id] != nil {
+		if b.inboxes[id] != nil {
 			err = messaging.ErrDenied
 		} else {
-			err = messaging.ErrUnknownQueue
+			err = messaging.ErrUnknownChannel
 		}
 	}
 	if c != nil {
@@ -274,20 +264,20 @@ func (b *broker) channelAccess(ctx context.Context, a *agent, kind messaging.Ope
 			op.Channel = &info
 		}
 		if err == nil && c.closing {
-			err = messaging.ErrQueueClosing
+			err = messaging.ErrChannelClosing
 		}
 	}
 	return op, c, err
 }
 
-func (b *broker) Queues(ctx context.Context) ([]messaging.QueueInfo, error) {
-	return b.listQueues(ctx, nil)
+func (b *broker) Channels(ctx context.Context) ([]messaging.ChannelInfo, error) {
+	return b.listChannels(ctx, nil)
 }
-func (a *agent) Queues(ctx context.Context) ([]messaging.QueueInfo, error) {
-	return a.broker.listQueues(ctx, a)
+func (a *agent) Channels(ctx context.Context) ([]messaging.ChannelInfo, error) {
+	return a.broker.listChannels(ctx, a)
 }
 
-func (b *broker) listQueues(ctx context.Context, a *agent) ([]messaging.QueueInfo, error) {
+func (b *broker) listChannels(ctx context.Context, a *agent) ([]messaging.ChannelInfo, error) {
 	ctx, finish, err := b.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -302,10 +292,10 @@ func (b *broker) listQueues(ctx context.Context, a *agent) ([]messaging.QueueInf
 	if err == nil {
 		for _, c := range b.channels {
 			if a != nil {
-				ops = append(ops, a.channelOperation(ctx, messaging.QueuesOperation, c))
+				ops = append(ops, a.channelOperation(ctx, messaging.ListChannelsOperation, c))
 			} else {
 				info := c.info()
-				ops = append(ops, messaging.OperationContext{Context: ctx, Operation: messaging.QueuesOperation, Queue: c.id, Channel: &info})
+				ops = append(ops, messaging.OperationContext{Context: ctx, Operation: messaging.ListChannelsOperation, Queue: c.id, Channel: &info})
 			}
 		}
 	}
@@ -313,7 +303,7 @@ func (b *broker) listQueues(ctx context.Context, a *agent) ([]messaging.QueueInf
 	if err != nil {
 		return nil, err
 	}
-	infos := make([]messaging.QueueInfo, 0, len(ops))
+	infos := make([]messaging.ChannelInfo, 0, len(ops))
 	for _, op := range ops {
 		info := *op.Channel
 		if a != nil {
@@ -334,24 +324,24 @@ func (b *broker) listQueues(ctx context.Context, a *agent) ([]messaging.QueueInf
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(infos, func(a, b messaging.QueueInfo) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(infos, func(a, b messaging.ChannelInfo) int { return strings.Compare(a.Name, b.Name) })
 	return infos, nil
 }
 
-func (b *broker) DeleteQueue(ctx context.Context, id messaging.QueueID, opts messaging.DeleteOptions) error {
-	return b.deleteQueue(ctx, nil, id, opts)
+func (b *broker) DeleteChannel(ctx context.Context, id messaging.QueueID, opts messaging.DeleteChannelOptions) error {
+	return b.deleteChannel(ctx, nil, id, opts)
 }
-func (a *agent) DeleteQueue(ctx context.Context, id messaging.QueueID, opts messaging.DeleteOptions) error {
-	return a.broker.deleteQueue(ctx, a, id, opts)
+func (a *agent) DeleteChannel(ctx context.Context, id messaging.QueueID, opts messaging.DeleteChannelOptions) error {
+	return a.broker.deleteChannel(ctx, a, id, opts)
 }
 
-func (b *broker) deleteQueue(ctx context.Context, a *agent, id messaging.QueueID, opts messaging.DeleteOptions) error {
+func (b *broker) deleteChannel(ctx context.Context, a *agent, id messaging.QueueID, opts messaging.DeleteChannelOptions) error {
 	ctx, finish, err := b.begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer finish()
-	op, c, err := b.channelAccess(ctx, a, messaging.DeleteQueueOperation, id)
+	op, c, err := b.channelAccess(ctx, a, messaging.DeleteChannelOperation, id)
 	if err != nil {
 		return b.reject(op, err)
 	}
@@ -363,7 +353,7 @@ func (b *broker) deleteQueue(ctx context.Context, a *agent, id messaging.QueueID
 	b.mu.Lock()
 	err = b.validateChannel(ctx, a, c)
 	if err == nil && c.closing {
-		err = messaging.ErrQueueClosing
+		err = messaging.ErrChannelClosing
 	}
 	if err != nil {
 		b.mu.Unlock()
@@ -385,10 +375,10 @@ func (b *broker) deleteQueue(ctx context.Context, a *agent, id messaging.QueueID
 		}
 		b.mu.Unlock()
 		if reopen {
-			b.emit(ctx, event(op, messaging.QueueReopened))
+			b.emit(ctx, event(op, messaging.ChannelReopened))
 		}
 	}()
-	b.emit(ctx, event(op, messaging.QueueClosing))
+	b.emit(ctx, event(op, messaging.ChannelClosing))
 	for {
 		b.mu.Lock()
 		err = b.validateChannel(ctx, a, c)
@@ -440,7 +430,7 @@ func (b *broker) deleteQueue(ctx context.Context, a *agent, id messaging.QueueID
 		c.members = nil
 		b.notifyChanged()
 		b.mu.Unlock()
-		e := event(op, messaging.QueueDeleted)
+		e := event(op, messaging.ChannelDeleted)
 		e.Count = count
 		e.Bytes = bytes
 		b.emit(ctx, e)

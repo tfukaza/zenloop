@@ -1,6 +1,6 @@
 ---
 name: maintain-tests
-description: Design, review, and simplify Zenloop's Go tests around durable behavior, deterministic fake LLMs, small fixtures, and reliable execution. Use for test coverage and maintenance; new tests are unnecessary for unrelated low-impact edits.
+description: Design, review, and simplify ZenLoop's Go tests around durable behavior, deterministic fake LLMs, small fixtures, and reliable execution. Use for test coverage and maintenance; new tests are unnecessary for unrelated low-impact edits.
 ---
 
 # Maintain Tests
@@ -8,7 +8,7 @@ description: Design, review, and simplify Zenloop's Go tests around durable beha
 Test observable contracts with independent expectations. Read relevant code,
 public contracts, existing tests, and CI before changing coverage. Keep package
 cases beside their implementation and cross-component scenarios in
-`code/internal/integration`. See the [development checks](../../../docs/code/usage.md#development).
+`code/internal/integration`. See the [development checks](../../../code/README.md#development).
 
 ## Review test design before coding
 
@@ -67,7 +67,7 @@ can protect meaningful internal algorithms. Derive expected answers independentl
 of the operation under test. Avoid assertions on private collections, helper calls,
 exact generated IDs, or source spelling.
 
-For relevant changes, protect these Zenloop contracts:
+For relevant changes, protect these ZenLoop contracts:
 
 - Conversations survive tool rounds and follow-ups. Native signatures, opaque
   blocks, unknown fields, ordering, and precise arguments survive wire replay;

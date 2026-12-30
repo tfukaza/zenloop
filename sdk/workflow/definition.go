@@ -2,6 +2,8 @@
 package workflow
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,10 +16,12 @@ import (
 
 var definitionName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]*$`)
 
+// ValidName reports whether name can identify a team, workflow, role, step, or
+// reuse slot: an ASCII letter followed by letters, digits, underscores, or hyphens.
+func ValidName(name string) bool { return definitionName.MatchString(name) }
+
 // Team declares a lead and the ordered roles that participate in a run.
 type Team struct {
-	Version     int        `yaml:"version"`
-	Kind        string     `yaml:"kind"`
 	Name        string     `yaml:"name"`
 	Description string     `yaml:"description"`
 	Lead        string     `yaml:"lead"`
@@ -31,10 +35,9 @@ type TeamRole struct {
 	Instruction string `yaml:"instruction"`
 }
 
-// Workflow declares an ordered program over named inputs and results.
+// Workflow declares an ordered program over named inputs and results. Inputs
+// maps each input name to its default; a nil default makes the input required.
 type Workflow struct {
-	Version     int               `yaml:"version"`
-	Kind        string            `yaml:"kind"`
 	Name        string            `yaml:"name"`
 	Description string            `yaml:"description"`
 	Inputs      map[string]any    `yaml:"inputs"`
@@ -42,8 +45,7 @@ type Workflow struct {
 	Output      map[string]string `yaml:"output"`
 }
 
-// Step has exactly one operation. References use agent:, team:, workflow:, or
-// a file path relative to the definition containing the step.
+// Step has exactly one of Invoke, Sequence, Parallel, If, or Repeat.
 type Step struct {
 	Name     string  `yaml:"name"`
 	Invoke   *Invoke `yaml:"invoke"`
@@ -53,7 +55,9 @@ type Step struct {
 	Repeat   *Repeat `yaml:"repeat"`
 }
 
-// Invoke invokes a reusable definition with explicit input bindings.
+// Invoke runs the definition that the host's resolver selects for Definition,
+// with explicit input bindings. Invocations that name the same Reuse slot share
+// one agent.
 type Invoke struct {
 	Definition  string            `yaml:"definition"`
 	Instruction string            `yaml:"instruction"`
@@ -119,12 +123,12 @@ func (p *Program) Validate() error {
 			return nil
 		}
 		active[id] = true
-		if err := ValidateSteps(target.Workflow.Steps, func(child, kind string) error {
+		if err := ValidateSteps(target.Workflow.Steps, func(child string, agentOnly bool) error {
 			linked, found := p.Targets[child]
 			if !found {
 				return fmt.Errorf("unknown definition %q", child)
 			}
-			if kind == "Agent" && (linked.Workflow != nil || linked.Agent == "" || linked.Members != nil) {
+			if agentOnly && (linked.Workflow != nil || linked.Agent == "" || linked.Members != nil) {
 				return fmt.Errorf("%q must resolve to Agent", child)
 			}
 			return visit(child)
@@ -146,15 +150,8 @@ func (p *Program) Validate() error {
 			if call.Instruction != "" {
 				return fmt.Errorf("step %s must use named inputs for a workflow", step.Name)
 			}
-			for name := range call.Inputs {
-				if _, exists := linked.Inputs[name]; !exists {
-					return fmt.Errorf("step %s supplies undeclared input %q", step.Name, name)
-				}
-			}
-			for name, value := range linked.Inputs {
-				if _, exists := call.Inputs[name]; !exists && value == nil {
-					return fmt.Errorf("step %s lacks required input %q", step.Name, name)
-				}
+			if err := validateInputNames(linked.Inputs, call.Inputs); err != nil {
+				return fmt.Errorf("step %s: %w", step.Name, err)
 			}
 			return nil
 		}); err != nil {
@@ -168,18 +165,37 @@ func (p *Program) Validate() error {
 	return visit(p.Root)
 }
 
+func validateInputNames[V any](declared map[string]any, supplied map[string]V) error {
+	for name := range supplied {
+		if _, ok := declared[name]; !ok {
+			return fmt.Errorf("undeclared input %q", name)
+		}
+	}
+	for name, fallback := range declared {
+		if _, ok := supplied[name]; !ok && fallback == nil {
+			return fmt.Errorf("required input %q is missing", name)
+		}
+	}
+	return nil
+}
+
+// CheckReference reports whether a definition reference can be used where it
+// appears. agentOnly is set where only an agent is valid: a team role, and a
+// step that reuses one agent across invocations.
+type CheckReference func(reference string, agentOnly bool) error
+
 // ValidateTeam checks role names, assignments, and references.
-func ValidateTeam(team *Team, resolve func(string, string) error) error {
+func ValidateTeam(team *Team, check CheckReference) error {
 	seen := make(map[string]bool)
 	for _, role := range team.Roles {
-		if !definitionName.MatchString(role.Name) || seen[role.Name] {
+		if !ValidName(role.Name) || seen[role.Name] {
 			return fmt.Errorf("invalid or duplicate role %q", role.Name)
 		}
 		seen[role.Name] = true
 		if strings.TrimSpace(role.Instruction) == "" {
 			return fmt.Errorf("role %q requires an instruction", role.Name)
 		}
-		if err := resolve(role.Agent, "Agent"); err != nil {
+		if err := check(role.Agent, true); err != nil {
 			return fmt.Errorf("role %q: %w", role.Name, err)
 		}
 	}
@@ -189,25 +205,25 @@ func ValidateTeam(team *Team, resolve func(string, string) error) error {
 	return nil
 }
 
-// ValidateSteps checks a step tree and passes each reference to resolve.
-func ValidateSteps(steps []Step, resolve func(string, string) error) error {
+// ValidateSteps checks a step tree and passes each reference to check.
+func ValidateSteps(steps []Step, check CheckReference) error {
 	if len(steps) == 0 {
 		return fmt.Errorf("step list is empty")
 	}
 	seen := make(map[string]bool)
 	for _, step := range steps {
-		if !definitionName.MatchString(step.Name) || seen[step.Name] {
+		if !ValidName(step.Name) || seen[step.Name] {
 			return fmt.Errorf("invalid or duplicate step %q", step.Name)
 		}
 		seen[step.Name] = true
-		if err := validateStep(step, resolve); err != nil {
+		if err := validateStep(step, check); err != nil {
 			return fmt.Errorf("step %q: %w", step.Name, err)
 		}
 	}
 	return nil
 }
 
-func validateStep(step Step, resolve func(string, string) error) error {
+func validateStep(step Step, check CheckReference) error {
 	n := 0
 	for _, set := range []bool{step.Invoke != nil, step.Sequence != nil, step.Parallel != nil, step.If != nil, step.Repeat != nil} {
 		if set {
@@ -219,27 +235,24 @@ func validateStep(step Step, resolve func(string, string) error) error {
 	}
 	switch {
 	case step.Invoke != nil:
-		kind := ""
-		if step.Invoke.Reuse != "" {
-			kind = "Agent"
-			if !definitionName.MatchString(step.Invoke.Reuse) {
-				return fmt.Errorf("invalid reuse name %q", step.Invoke.Reuse)
-			}
+		reused := step.Invoke.Reuse != ""
+		if reused && !ValidName(step.Invoke.Reuse) {
+			return fmt.Errorf("invalid reuse name %q", step.Invoke.Reuse)
 		}
-		return resolve(step.Invoke.Definition, kind)
+		return check(step.Invoke.Definition, reused)
 	case step.Sequence != nil:
-		return ValidateSteps(step.Sequence, resolve)
+		return ValidateSteps(step.Sequence, check)
 	case step.Parallel != nil:
-		return ValidateSteps(step.Parallel, resolve)
+		return ValidateSteps(step.Parallel, check)
 	case step.If != nil:
 		if err := validateCondition(step.If.Condition); err != nil {
 			return err
 		}
-		if err := ValidateSteps(step.If.Then, resolve); err != nil {
+		if err := ValidateSteps(step.If.Then, check); err != nil {
 			return err
 		}
 		if step.If.Else != nil {
-			return ValidateSteps(step.If.Else, resolve)
+			return ValidateSteps(step.If.Else, check)
 		}
 	case step.Repeat != nil:
 		if step.Repeat.Limit < 1 {
@@ -248,7 +261,7 @@ func validateStep(step Step, resolve func(string, string) error) error {
 		if err := validateCondition(step.Repeat.Until); err != nil {
 			return err
 		}
-		return ValidateSteps(step.Repeat.Steps, resolve)
+		return ValidateSteps(step.Repeat.Steps, check)
 	}
 	return nil
 }
@@ -423,4 +436,59 @@ func ValidateBindings(flow *Workflow) error {
 		}
 	}
 	return nil
+}
+
+// ResolveTarget resolves a source-relative reference to an opaque ID and definition.
+type ResolveTarget func(ctx context.Context, source, reference string) (string, RunTarget, error)
+
+// Compile resolves a workflow graph supplied by the host and validates the program.
+func Compile(ctx context.Context, root string, flow Workflow, resolve ResolveTarget) (*Program, error) {
+	if ctx == nil || root == "" || resolve == nil {
+		return nil, fmt.Errorf("workflow context, root, and resolver are required")
+	}
+	program := &Program{Root: root, Targets: map[string]RunTarget{}}
+	var add func(string, RunTarget) error
+	add = func(id string, target RunTarget) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, known := program.Targets[id]; known {
+			return nil
+		}
+		raw, err := json.Marshal(target)
+		if err != nil {
+			return fmt.Errorf("%s: %w", id, err)
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var owned RunTarget
+		if err := dec.Decode(&owned); err != nil {
+			return err
+		}
+		program.Targets[id] = owned
+		if owned.Workflow == nil {
+			return nil
+		}
+		return WalkSteps(owned.Workflow.Steps, func(step Step) error {
+			if step.Invoke == nil {
+				return nil
+			}
+			child, definition, err := resolve(ctx, id, step.Invoke.Definition)
+			if err != nil {
+				return err
+			}
+			if child == "" {
+				return fmt.Errorf("target %q has no ID", step.Invoke.Definition)
+			}
+			step.Invoke.Definition = child
+			return add(child, definition)
+		})
+	}
+	if err := add(root, RunTarget{Workflow: &flow}); err != nil {
+		return nil, err
+	}
+	if err := program.Validate(); err != nil {
+		return nil, err
+	}
+	return program, nil
 }
