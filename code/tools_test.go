@@ -17,6 +17,7 @@ import (
 	mcpcatalog "github.com/tfukaza/zenloop/sdk/mcp/catalog"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 type hiddenCatalogTool struct{}
@@ -61,7 +62,7 @@ func TestDeferredConfigSnapshotsAndSelections(t *testing.T) {
 
 func TestDeferredBindingAndAtomicClassificationUpdates(t *testing.T) {
 	m := &apiModel{}
-	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Tools: new([]string{"write"}), DeferredTools: new([]agentrecipe.DeferredTool{{Name: "hidden"}}), Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}, Execution: map[string]agentrecipe.ExecutionOverrides{"hidden": {Timeout: new(time.Second)}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m, Tools: []tool.Tool{hiddenCatalogTool{}}})
+	setup, err := code.BindSession(t.Context(), code.Config{Root: agentrecipe.AgentConfigUpdate{Tools: new([]string{"write", "tool_search"}), DeferredTools: new([]agentrecipe.DeferredTool{{Name: "hidden"}}), Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}, Execution: map[string]agentrecipe.ExecutionOverrides{"hidden": {Timeout: new(time.Second)}}}}, code.Bindings{WorkingDir: t.TempDir(), Model: m, Tools: []tool.Tool{hiddenCatalogTool{}, tooltest.Search("hidden")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,16 +104,16 @@ func TestDeferredBindingAndAtomicClassificationUpdates(t *testing.T) {
 		}
 	}
 	check(false)
-	apply(agentrecipe.AgentConfigUpdate{Tools: new([]string{"write", "hidden"}), DeferredTools: new([]agentrecipe.DeferredTool{})})
+	apply(agentrecipe.AgentConfigUpdate{Tools: new([]string{"write", "hidden", "tool_search"}), DeferredTools: new([]agentrecipe.DeferredTool{})})
 	check(true)
-	apply(agentrecipe.AgentConfigUpdate{Tools: new([]string{"write"}), DeferredTools: new([]agentrecipe.DeferredTool{{Name: "hidden"}})})
+	apply(agentrecipe.AgentConfigUpdate{Tools: new([]string{"write", "tool_search"}), DeferredTools: new([]agentrecipe.DeferredTool{{Name: "hidden"}})})
 	check(false)
 	if _, err = code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Tools: new([]string{"hidden"}), DeferredTools: new([]agentrecipe.DeferredTool{{Name: "hidden"}})}, code.Bindings{}); err == nil {
 		t.Fatal("overlap accepted")
 	}
 	check(false)
-	apply(agentrecipe.AgentConfigUpdate{DeferredTools: new([]agentrecipe.DeferredTool{{Name: "hidden"}}), Capabilities: capability.Update{Tools: map[string]bool{"hidden": false, "load_tools": false, "search_tools": false}}})
-	for _, name := range []string{"hidden", "load_tools", "search_tools"} {
+	apply(agentrecipe.AgentConfigUpdate{DeferredTools: new([]agentrecipe.DeferredTool{{Name: "hidden"}}), Capabilities: capability.Update{Tools: map[string]bool{"hidden": false, "load_tools": false}}})
+	for _, name := range []string{"hidden", "load_tools"} {
 		if s.Capabilities().Tools[name] {
 			t.Fatalf("explicit disabling of %s lost during selection patch", name)
 		}
@@ -221,7 +222,7 @@ func (m mcpSelectionModel) Generate(_ context.Context, r model.Request) (model.R
 	return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 }
 
-func TestMCPExplicitConditionalDiscoverySelectorsConstructAndRespectDisable(t *testing.T) {
+func TestMCPClientDiscoveryRequiresEnabledSearch(t *testing.T) {
 	for _, disableSearch := range []bool{false, true} {
 		t.Run(map[bool]string{false: "selected", true: "search disabled"}[disableSearch], func(t *testing.T) {
 			modelCalls := 0
@@ -231,27 +232,29 @@ func TestMCPExplicitConditionalDiscoverySelectorsConstructAndRespectDisable(t *t
 				for _, definition := range r.Tools().All() {
 					names[definition.Name()] = true
 				}
-				if names["hidden"] || !names["load_tools"] || names["search_tools"] == disableSearch {
+				if names["hidden"] || !names["load_tools"] || !names["tool_search"] {
 					return fmt.Errorf("conditional selectors exposed wrong tools: %v", names)
 				}
-				want := 2
-				if disableSearch {
-					want = 1
-				}
-				if len(names) != want {
+				if len(names) != 2 {
 					return fmt.Errorf("unexpected immediate tools: %v", names)
 				}
 				return nil
 			})
-			root := agentrecipe.AgentConfigUpdate{MCPServers: new([]agentrecipe.MCPServer{{Name: "fixture"}}), Tools: new([]string{"search_tools", "load_tools"}), Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}
+			root := agentrecipe.AgentConfigUpdate{MCPServers: new([]agentrecipe.MCPServer{{Name: "fixture"}}), Tools: new([]string{"tool_search", "load_tools"}), Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)}}
 			if disableSearch {
-				root.Capabilities.Tools = map[string]bool{"search_tools": false}
+				root.Capabilities.Tools = map[string]bool{"tool_search": false}
 			}
-			setup, err := code.BindSession(t.Context(), code.Config{Root: root}, code.Bindings{Model: m, WorkingDir: t.TempDir(), MCP: mcpCatalog{}})
+			setup, err := code.BindSession(t.Context(), code.Config{Root: root}, code.Bindings{Model: m, WorkingDir: t.TempDir(), MCP: mcpCatalog{}, Tools: []tool.Tool{tooltest.Search("hidden")}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			session, err := sdk.NewSession(t.Context(), setup.Root, setup.Config)
+			if disableSearch {
+				if err == nil || !strings.Contains(err.Error(), "tool_search must be enabled") {
+					t.Fatalf("disabled search returned %v", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -367,9 +370,12 @@ func TestMCPToolExposureFollowsModelDiscovery(t *testing.T) {
 					}
 					return response, nil
 				}}
-				setup, err := code.BindSession(t.Context(), code.Config{Root: root}, code.Bindings{
-					Model: m, WorkingDir: t.TempDir(), MCP: mcpCatalog{},
-				})
+				bindings := code.Bindings{Model: m, WorkingDir: t.TempDir(), MCP: mcpCatalog{}}
+				if !hosted && mode == "default" {
+					root.Tools = new([]string{"tool_search"})
+					bindings.Tools = []tool.Tool{tooltest.Search("hidden")}
+				}
+				setup, err := code.BindSession(t.Context(), code.Config{Root: root}, bindings)
 				if err != nil {
 					t.Fatal(err)
 				}

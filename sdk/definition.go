@@ -17,6 +17,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
+	"github.com/tfukaza/zenloop/sdk/internal/tools"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/resource"
 	"github.com/tfukaza/zenloop/sdk/skill"
@@ -152,6 +153,47 @@ func prepareDefinitions(ctx context.Context, root *Agent, ceiling capability.Pol
 	return visit(root, nil)
 }
 
+func validateDiscovery(m model.Model, search tool.Tool, deferred, selected map[string]bool) error {
+	mode := model.ToolHooksOf(m).Discovery
+	if err := mode.Validate(); err != nil {
+		return err
+	}
+	if model.HostedDeferredSearch(m) {
+		if search != nil {
+			return fmt.Errorf("provider discovery rejects a tool_search registration; remove it or select client or hybrid discovery")
+		}
+		return nil
+	}
+	if mode == model.ToolDiscoveryProvider {
+		return fmt.Errorf("model does not support provider tool discovery")
+	}
+	hybrid := model.ToolLoadingCapabilitiesOf(m).HybridSearch
+	if mode == model.ToolDiscoveryHybrid && !hybrid {
+		return fmt.Errorf("model does not support hybrid tool discovery")
+	}
+	if search == nil {
+		if hybrid {
+			return fmt.Errorf("hybrid discovery requires an enabled direct tool_search registration")
+		}
+		if mode == model.ToolDiscoveryClient {
+			return fmt.Errorf("client discovery requires an enabled direct tool_search registration")
+		}
+		for name := range deferred {
+			if selected[name] {
+				return fmt.Errorf("deferred tools require an enabled direct tool_search registration or provider discovery")
+			}
+		}
+		return nil
+	}
+	if deferred[model.ToolSearchName] || !selected[model.ToolSearchName] {
+		return fmt.Errorf("tool_search must be enabled and direct")
+	}
+	if tool.Execution(search).Mode != tool.ForegroundOnly {
+		return fmt.Errorf("tool_search must run in the foreground")
+	}
+	return nil
+}
+
 func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinition, error) {
 	if err := setup.Callbacks.validate(); err != nil {
 		return nil, err
@@ -217,10 +259,8 @@ func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinit
 		subagents:     len(setup.Subagents) > 0,
 	}
 	if offered.deferredTools {
-		for _, name := range discoveryToolNames {
-			if _, exists := registeredTools.Lookup(name); exists {
-				return nil, fmt.Errorf("%s is reserved for deferred discovery", name)
-			}
+		if _, exists := registeredTools.Lookup(tools.LoadName); exists {
+			return nil, fmt.Errorf("%s is reserved for deferred discovery", tools.LoadName)
 		}
 	}
 	toolNames := registeredTools.Names()
@@ -240,6 +280,13 @@ func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinit
 	}
 	selectedTools, err := capability.Select(toolNames, setup.Capabilities.Tools, setup.Policy.Tools, ceiling.Tools)
 	if err != nil {
+		return nil, err
+	}
+	if mcpNames[model.ToolSearchName] {
+		return nil, fmt.Errorf("tool_search must be registered directly by the agent")
+	}
+	search, _ := registeredTools.Lookup(model.ToolSearchName)
+	if err := validateDiscovery(cfg.Model, search, deferredNames, selectedTools); err != nil {
 		return nil, err
 	}
 	providerMCP, err := providerbinding.FilterMCP(provider, selectedTools, setup.Policy.Tools, ceiling.Tools)

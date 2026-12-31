@@ -22,6 +22,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/compaction"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
+	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
@@ -65,13 +66,13 @@ func counter(r model.Request) (model.TokenCount, error) {
 	}
 	return model.TokenCount{Known: true, Tokens: tokens, Source: "native", Accuracy: "exact"}, nil
 }
-func session(t *testing.T, p model.Model, c *compaction.Compactor, extra sdk.ManageContextCallback) *sdk.Session {
+func session(t *testing.T, p model.Model, c *compaction.Compactor, extra sdk.ManageContextCallback, tools ...tool.Tool) *sdk.Session {
 	t.Helper()
 	callback := c.Compact
 	if extra != nil {
 		callback = extra
 	}
-	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: p}, Callbacks: sdk.AgentCallbacks{ManageContext: callback}}, sdk.SessionConfig{})
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: p}, Tools: tools, Callbacks: sdk.AgentCallbacks{ManageContext: callback}}, sdk.SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -170,6 +170,17 @@ func register(t Tool) (*registeredTool, error) {
 	if d.Parameters["type"] != "object" {
 		return nil, fmt.Errorf("tool %q parameters must be an object schema", d.Name)
 	}
+	if d.Name == model.ToolSearchName {
+		d.OutputSchema = map[string]any{
+			"type": "object",
+			"properties": map[string]any{"tools": map[string]any{
+				"type": "array", "maxItems": MaxSearchMatches, "uniqueItems": true,
+				"items": map[string]any{"type": "string", "minLength": 1},
+			}},
+			"required":             []string{"tools"},
+			"additionalProperties": false,
+		}
+	}
 	if d.OutputSchema["type"] != "object" {
 		return nil, fmt.Errorf("tool %q output schema must be an object schema", d.Name)
 	}

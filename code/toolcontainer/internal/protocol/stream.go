@@ -173,7 +173,7 @@ var ScriptTools = []string{"read", "write", "edit", "search", "glob"}
 
 func Reserved(name string) bool {
 	return slices.Contains(code.ToolNames(), name) || strings.HasPrefix(name, "zlc_skill_") ||
-		slices.Contains([]string{"search_tools", "load_tools", "reload", "reload_docs", "reload_skills", "reload_config", "run_definition", "run_status", "run_skill_script", "load_skill", "spawn_agent"}, name)
+		slices.Contains([]string{"tool_search", "load_tools", "reload", "reload_docs", "reload_skills", "reload_config", "run_definition", "run_status", "run_skill_script", "load_skill", "spawn_agent"}, name)
 }
 
 type NamedTool struct {

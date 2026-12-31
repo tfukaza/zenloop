@@ -683,7 +683,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch agentrecipe
 		children = append(children, c.Name)
 	}
 	if patch.Tools != nil || patch.DeferredTools != nil {
-		if err := patchToolSelections(current, agent.Capabilities().Tools, patch, &update); err != nil {
+		if err := patchToolSelections(current, agent.Capabilities().Tools, patch, &update, bindings); err != nil {
 			return nil, err
 		}
 	}
@@ -758,10 +758,12 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch agentrecipe
 
 func validateAgentBindings(settings AgentConfig, cfg Bindings) error {
 	for _, name := range configuredToolNames(settings) {
-		if isDiscoveryTool(name) {
+		if isBuiltinLoader(name) || name == model.ToolSearchName {
 			if slices.ContainsFunc(settings.DeferredTools, func(entry agentrecipe.DeferredTool) bool { return entry.Name == name }) {
 				return fmt.Errorf("%s cannot be deferred", name)
 			}
+		}
+		if isBuiltinLoader(name) {
 			continue
 		}
 		if _, err := BuildTool(name, cfg); err != nil {
@@ -940,7 +942,7 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 		}
 	}
 	for _, name := range configuredToolNames(settings) {
-		if isDiscoveryTool(name) {
+		if isBuiltinLoader(name) {
 			continue
 		}
 		if _, err := BuildTool(name, bindings); err != nil {
@@ -951,7 +953,7 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 		definition.Capabilities.Tools = make(map[string]bool)
 	}
 	for _, name := range settings.Tools {
-		if isDiscoveryTool(name) {
+		if isBuiltinLoader(name) {
 			if _, set := definition.Capabilities.Tools[name]; !set {
 				definition.Capabilities.Tools[name] = capability.Permits(name, settings.Policy.Tools, b.config.sessionPolicy.Tools)
 			}
@@ -964,6 +966,9 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 	}
 	for _, name := range toolNames {
 		mode, deferred := deferredModes[name]
+		if name == model.ToolSearchName && !deferred && !slices.Contains(settings.Tools, name) && !settings.Capabilities.Tools[name] {
+			continue
+		}
 		if name == "execute_code" && b.config.Sandbox == nil && !slices.ContainsFunc(b.config.Tools, func(t tool.Tool) bool { return t.Definition().Name == name }) && !slices.Contains(settings.Tools, name) && !deferred {
 			continue
 		}
@@ -1119,6 +1124,12 @@ func (d ModelDefinition) validateReasoningFor(selected string) error {
 func (d ModelDefinition) requireDiscovery(resolved model.Model) error {
 	if d.Discovery == model.ToolDiscoveryProvider && !model.HostedDeferredSearch(resolved) {
 		return fmt.Errorf("model %q does not support provider tool discovery", d.ID)
+	}
+	if d.Discovery == model.ToolDiscoveryHybrid && !model.ToolLoadingCapabilitiesOf(resolved).HybridSearch {
+		return fmt.Errorf("model %q does not support hybrid tool discovery", d.ID)
+	}
+	if d.Discovery == model.ToolDiscoveryClient && model.ToolHooksOf(resolved).Discovery != model.ToolDiscoveryClient {
+		return fmt.Errorf("model %q is not configured for client tool discovery", d.ID)
 	}
 	return nil
 }

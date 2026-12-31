@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -43,7 +42,7 @@ func TestHostedToolEvidenceIgnoresLocalMode(t *testing.T) {
 		found := map[string]bool{}
 		for _, def := range req.Tools().All() {
 			switch def.Name() {
-			case "search_tools", "load_tools":
+			case "tool_search", "load_tools":
 				return model.Response{}, fmt.Errorf("local discovery tool enabled: %s", def.Name())
 			case "native_lookup", "private_lookup":
 				found[def.Name()] = def.Deferred()
@@ -142,7 +141,7 @@ func TestPortableDeferredDirectory(t *testing.T) {
 			})
 			session, err := NewSession(t.Context(), &Agent{
 				Parameters: agentctx.AgentParameters{Model: m},
-				Tools:      []tool.Tool{deferredFixture("direct_lookup")},
+				Tools:      []tool.Tool{tooltest.Search(), deferredFixture("direct_lookup")},
 				DeferredTools: []DeferredTool{
 					{Tool: fixture, Mode: mode},
 					{Tool: deferredFixture("blocked_lookup"), Mode: DeferredToolSuggested},
@@ -186,7 +185,7 @@ func (geminiLoadingModel) ToolHooks() model.ToolHooks {
 
 func TestGoogleClientReloadsAfterRevocation(t *testing.T) {
 	step := 0
-	m := geminiLoadingModel{loadingModel{capabilities: model.ToolLoadingCapabilities{ClientSearch: true}}}
+	m := geminiLoadingModel{loadingModel{capabilities: model.ToolLoadingCapabilities{HybridSearch: true}}}
 	m.deferredModel = func(_ context.Context, req model.Request) (model.Response, error) {
 		step++
 		if hasDeferred(req, "private_lookup") || hasDeferred(req, "load_tools") {
@@ -194,9 +193,9 @@ func TestGoogleClientReloadsAfterRevocation(t *testing.T) {
 		}
 		switch step {
 		case 1:
-			reply := deferredBatch(deferredCall("native-search", "search_tools", `{"filter":"private_lookup"}`))
+			reply := deferredBatch(deferredCall("native-search", "tool_search", `{"filter":"private_lookup"}`))
 			reply.Message = reply.Message.WithReplay(model.NewReplay("google", "deferred-test", "test", []model.JSON{
-				model.NewJSON([]byte(`{"type":"function_call","id":"native-search","name":"search_tools","arguments":{"filter":"private_lookup"},"signature":"fixture"}`)),
+				model.NewJSON([]byte(`{"type":"function_call","id":"native-search","name":"tool_search","arguments":{"filter":"private_lookup"},"signature":"fixture"}`)),
 			}))
 			return reply, nil
 		case 2:
@@ -216,7 +215,7 @@ func TestGoogleClientReloadsAfterRevocation(t *testing.T) {
 			return model.Response{}, fmt.Errorf("unexpected generation")
 		}
 	}
-	session, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m}, DeferredTools: []DeferredTool{{Tool: deferredFixture("private_lookup"), Mode: DeferredToolHidden}}}, SessionConfig{})
+	session, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Search("private_lookup")}, DeferredTools: []DeferredTool{{Tool: deferredFixture("private_lookup"), Mode: DeferredToolHidden}}}, SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,6 +489,7 @@ func TestDeferredCheckpointMatchesDefinition(t *testing.T) {
 		t.Helper()
 		s, err := NewSession(t.Context(), &Agent{
 			Parameters:    agentctx.AgentParameters{Model: m},
+			Tools:         []tool.Tool{tooltest.Search()},
 			DeferredTools: []DeferredTool{{Tool: fixture}},
 		}, SessionConfig{})
 		if err != nil {
@@ -554,6 +554,7 @@ func TestDeferredModeUpdateKeepsStartupPromptStable(t *testing.T) {
 	fixture := deferredFixture(name)
 	session, err := NewSession(t.Context(), &Agent{
 		Parameters:    agentctx.AgentParameters{Model: m},
+		Tools:         []tool.Tool{tooltest.Search()},
 		DeferredTools: []DeferredTool{{Tool: fixture, Mode: DeferredToolSuggested}},
 	}, SessionConfig{})
 	if err != nil {
@@ -620,73 +621,6 @@ func TestDeferredToolRegistrationValidation(t *testing.T) {
 	}
 }
 
-func TestPortableNamespaceSearchFiltersPermittedMembers(t *testing.T) {
-	calls := 0
-	m := deferredModel(func(_ context.Context, req model.Request) (model.Response, error) {
-		calls++
-		if calls == 1 {
-			return deferredBatch(
-				deferredCall("group", "search_tools", `{"filter":"customer records","namespace":"crm"}`),
-				deferredCall("mismatch", "search_tools", `{"filter":"public_lookup","namespace":"billing"}`),
-			), nil
-		}
-		results := make(map[string][]string)
-		groups := make(map[string]string)
-		for _, message := range req.Messages().All() {
-			for _, call := range message.ToolCalls().All() {
-				var input struct{ Namespace string }
-				if err := call.Arguments().Decode(&input); err != nil {
-					return model.Response{}, err
-				}
-				groups[call.ID()] = input.Namespace
-			}
-			for _, result := range message.ToolResults().All() {
-				var output struct {
-					Tools []struct{ Name, Namespace string }
-				}
-				if result.HasError() {
-					return model.Response{}, fmt.Errorf("search failed: %v", result.Error())
-				}
-				if err := result.Data().Decode(&output); err != nil {
-					return model.Response{}, err
-				}
-				group := groups[result.CallID()]
-				results[group] = nil
-				for _, entry := range output.Tools {
-					results[group] = append(results[group], entry.Name+"/"+entry.Namespace)
-				}
-			}
-		}
-		if len(results) != 2 || !slices.Equal(results["crm"], []string{"public_lookup/crm"}) || len(results["billing"]) != 0 ||
-			hasDeferred(req, "public_lookup") {
-			return model.Response{}, fmt.Errorf("unexpected namespace search results: %+v", results)
-		}
-		return deferredComplete(), nil
-	})
-	session, err := NewSession(t.Context(), &Agent{
-		Parameters: agentctx.AgentParameters{Model: m},
-		DeferredTools: []DeferredTool{
-			{Tool: deferredFixture("public_lookup")},
-			{Tool: deferredFixture("blocked_lookup")},
-		},
-		ToolNamespaces: []model.ToolNamespace{{Name: "crm", Description: "Customer records", Tools: []string{"public_lookup", "blocked_lookup"}}},
-		Policy:         capability.Policy{Tools: capability.Rules{Deny: []string{"blocked_lookup"}}},
-	}, SessionConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	if err := session.Start("Search the catalog"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := session.Wait(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 2 {
-		t.Fatalf("model calls = %d, want 2", calls)
-	}
-}
-
 func TestMCPHelperCannotReachUnattachedServer(t *testing.T) {
 	dispatches := 0
 	helper := deferredFixture("read_mcp_resource").(tooltest.Fixture)
@@ -743,4 +677,99 @@ type recordingMCPHelper struct {
 func (h recordingMCPHelper) Execute(tool.Context, json.RawMessage) (tool.Result, error) {
 	(*h.dispatches)++
 	return tool.Result{}, fmt.Errorf("unexpected MCP helper dispatch")
+}
+
+func TestToolSearchConfigurationAndResultContract(t *testing.T) {
+	lookup := deferredFixture("lookup")
+	background, err := tool.WithExecution(tooltest.Search(), tool.ExecutionOptions{Mode: tool.BackgroundOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, want               string
+		hosted                   bool
+		search                   tool.Tool
+		deferredSearch, disabled bool
+	}{
+		{name: "portable requires search", want: "require an enabled direct tool_search"},
+		{name: "hosted rejects a search registration", hosted: true, search: tooltest.Search(), want: "rejects a tool_search"},
+		{name: "hosted rejects a disabled search registration", hosted: true, search: tooltest.Search(), disabled: true, want: "rejects a tool_search"},
+		{name: "deferred search is rejected", search: tooltest.Search(), deferredSearch: true, want: "enabled and direct"},
+		{name: "disabled search is rejected", search: tooltest.Search(), disabled: true, want: "enabled and direct"},
+		{name: "search must be foreground", search: background, want: "foreground"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recipe := Agent{Parameters: agentctx.AgentParameters{Model: loadingModel{hosted: tc.hosted}}, DeferredTools: []DeferredTool{{Tool: lookup}}}
+			if tc.deferredSearch {
+				recipe.DeferredTools = append(recipe.DeferredTools, DeferredTool{Tool: tc.search})
+			} else if tc.search != nil {
+				recipe.Tools = []tool.Tool{tc.search}
+			}
+			if tc.disabled {
+				recipe.Capabilities.Tools = map[string]bool{model.ToolSearchName: false}
+			}
+			if _, err := prepareDefinition(recipe, capability.Policy{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validation: %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct{ body, want string }{
+		{`{"tools":[]}`, ""},
+		{`{"tools":["lookup"]}`, ""},
+		{`{"tools":["lookup","lookup"]}`, "output"},
+		{`{"tools":[{}]}`, "output"},
+		{`{"tools":null}`, "output"},
+		{`{}`, "output"},
+		{`{"tools":["lookup"],"extra":true}`, "output"},
+		{`{"tools":["unknown"]}`, "unavailable deferred tool"},
+		{`{"tools":["eager"]}`, "unavailable deferred tool"},
+		{`{"tools":["denied"]}`, "unavailable deferred tool"},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			search := tooltest.Search()
+			search.Fn = func(tool.Context, json.RawMessage) (json.RawMessage, error) { return json.RawMessage(tc.body), nil }
+			round := 0
+			m := deferredModel(func(_ context.Context, r model.Request) (model.Response, error) {
+				round++
+				if round == 1 {
+					return deferredBatch(deferredCall("search", model.ToolSearchName, "{}")), nil
+				}
+				result := latestDeferredToolResult(r)
+				if result.HasError() != (tc.want != "") || (result.HasError() && !strings.Contains(result.Error().Message, tc.want)) ||
+					result.SchemaTools().Len() != 0 || hasDeferred(r, "lookup") {
+					return model.Response{}, fmt.Errorf("unexpected portable search result: %s", result.Envelope())
+				}
+				return deferredComplete(), nil
+			})
+			session, err := NewSession(t.Context(), &Agent{
+				Parameters:    agentctx.AgentParameters{Model: m},
+				Tools:         []tool.Tool{search, deferredFixture("eager")},
+				DeferredTools: []DeferredTool{{Tool: lookup}, {Tool: deferredFixture("denied")}},
+				Capabilities:  capability.Update{Tools: map[string]bool{"denied": false}},
+			}, SessionConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = session.Close(context.Background()) })
+			if err := session.Start("Search"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := session.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	base, err := prepareDefinition(Agent{
+		Parameters: agentctx.AgentParameters{Model: loadingModel{}},
+		Tools:      []tool.Tool{tooltest.Search()}, DeferredTools: []DeferredTool{{Tool: lookup}},
+	}, capability.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosted := model.Model(loadingModel{hosted: true})
+	if _, err := prepareUpdate(t.Context(), base, AgentUpdate{Parameters: AgentParametersUpdate{Model: &hosted}}); err == nil || !strings.Contains(err.Error(), "rejects a tool_search") {
+		t.Fatalf("model-only update missed discovery validation: %v", err)
+	}
 }

@@ -19,33 +19,50 @@ Register each name once. Capability policies apply to discovery and invocation. 
 
 In Go, assign a slice of `sdk.DeferredTool` values to `Agent.DeferredTools`. Each value pairs a `Tool` with a `Mode` such as `sdk.DeferredToolSuggested` or `sdk.DeferredToolHidden`.
 
-## Provider retrieval
+## Select a discovery mode
 
-OpenAI Responses, Anthropic Messages, and Google Interactions can search declared deferred tools on selected direct models. The API can retrieve a schema and ask ZenLoop to execute the tool in the same response. ZenLoop retains the provider's search records at their original positions so later stateless requests can replay them. Managed gateways and unsupported model selections use the portable path.
+| `model.discovery` | Go value | Who searches and loads |
+| --- | --- | --- |
+| `provider` | `model.ToolDiscoveryProvider` | The provider searches its catalog and loads matches. |
+| `client` | `model.ToolDiscoveryClient` | The developer’s tool searches. ZenLoop’s `load_tools` loads the names selected by the model. |
+| `hybrid` | `model.ToolDiscoveryHybrid` | The developer’s tool searches. The provider loads the returned matches. |
 
-The default selects provider search on supported direct OpenAI, Anthropic, and Google models. Other bindings use ZenLoop search. Set `model.discovery: provider` (Go `model.ToolDiscoveryProvider`) to require hosted search, or `model.discovery: zenloop` (Go `model.ToolDiscoveryZenLoop`) to require ZenLoop search. An explicit unsupported provider selection fails at binding.
+With the setting omitted, eligible direct OpenAI, Anthropic, and Google
+bindings use hosted retrieval. Other bindings use client discovery when the
+agent registers `tool_search`. Configuration fails if there are enabled
+deferred tools and neither discovery path is available. Server mode rejects a
+`tool_search` registration, including when server mode was selected by default.
+Explicit client and hybrid require an enabled, direct, foreground `tool_search`.
+Unsupported modes fail during configuration. See the
+[provider matrix](../../02-architecture/02-tools/01-tool-discovery.md#provider-overview).
 
-With ZenLoop discovery, `model.options.native_tool_loading: true` enables supported OpenAI or Anthropic inline updates or Google client retrieval.
+In client mode, `model.options.native_tool_loading: true` allows eligible
+OpenAI and Anthropic models to receive inline definition updates.
 
-Google's native client search returns a bounded set of schemas. Narrow a broad
-search or use the exact canonical name to find a later match. Metadata paging is
-available through portable `search_tools`.
+## Register `tool_search`
 
-When hosted search is active, the provider controls startup visibility and both ZenLoop modes use its catalog.
+Register the tool with `Agent.Tools`, or provide it in Code's Go host bindings
+and select it in YAML. The host owns the description, argument schema, and
+lookup implementation. A lookup can query an internal catalog or a proxy.
+ZenLoop owns the result schema. Return an object with a required `tools` array
+of up to 20 distinct canonical names, ordered from most to least relevant.
+Use `{"tools":[]}` when there are no matches. Go implementations can marshal
+`tool.SearchResult`. The names must resolve to enabled deferred tools for the
+agent. ZenLoop rejects unknown, disabled, and direct names. Provider rules for
+schema declaration apply when the adapter sends the matches.
 
-| Hosted retrieval | Initial model context |
+| Hybrid provider | Result sent to the provider |
 | --- | --- |
-| OpenAI Responses | Standalone functions expose names and descriptions. Namespaces and MCP servers expose a group summary. [OpenAI tool search](https://developers.openai.com/api/docs/guides/tools-tool-search#use-namespaces-where-possible) |
-| Anthropic Messages | Individual deferred definitions enter the model context when retrieved. [Anthropic tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool) |
-| Google Interactions | Deferred functions expose names and short descriptions. [Gemini tool retrieval](https://aistudio.google.com/docs/tool-retrieval#server-side) |
-
-With Google client search and OpenAI inline loading without hosted search, ZenLoop manages discovery and applies the configured modes.
+| OpenAI Responses | Full definitions in `tool_search_output`. |
+| Anthropic Messages | `tool_reference` blocks. Matching definitions are declared in the top-level `tools`. |
+| Google Interactions | Full function definitions in `function_result.result`. |
+| OpenRouter Responses | Full definitions in a client `tool_search_output` item on eligible routes. Availability depends on the account and route. |
 
 ## Namespaces
 
 Set `Agent.ToolNamespaces` in Go or `tool_namespaces` in Code. Each entry names a group, describes its purpose, and lists canonical tool names already assigned to the agent. A tool can belong to one namespace. MCP tools automatically group by their attached server.
 
-ZenLoop search matches namespace names and descriptions. Pass the optional `namespace` argument to limit results to a group. Search still returns individual tools, and loading uses their canonical names.
+A developer’s search may accept a namespace argument or use group descriptions for ranking. The result always contains individual canonical tool names.
 
 ```yaml
 deferred_tools:
@@ -84,34 +101,16 @@ enabled, those images follow the result's text as user input. An undiscovered
 tool remains available through its configured search when its catalog entry
 changes.
 
-## Portable discovery
+## Client discovery
 
-ZenLoop supplies `search_tools` and `load_tools` when applicable, subject to selection and policy. Reserve both names for SDK use. The portable path lets the model search by description or request a known name directly. Loading takes effect on the next model request, after the current tool batch ends. A retained load requires the same enabled tool registration in the baseline configuration.
+The model can pass names returned by `tool_search` to `load_tools`, or pass
+names it already knows. ZenLoop validates the entire list before loading.
+Duplicates and already-loaded names are safe. Tools become callable on the
+next model request after the current tool batch ends.
 
-```mermaid
-flowchart LR
-accDescr: The agent can search for a tool name or use one it already knows. Loading adds the tool schema to the next model request.
-    Search[Search by name or description] --> Load[Load the exact name]
-    Known[Use a known name] --> Load
-    Load --> Request[Tool schema on the next request]
+```json
+{"names":["lookup_product","estimate_shipping"]}
 ```
-
-Search returns names, descriptions, source and loading state through bounded
-pagination. Empty filters list entries; names and descriptions support literal
-case-insensitive substring searches. Even exact-name search never loads anything.
-Current host registrations use `host` provenance; server identity must come from
-explicit adapter metadata rather than guessing from names.
-
-Call `load_tools({"names":["lookup_product","estimate_shipping"]})` to request
-native exposure. The complete list is validated first; unknown or forbidden names
-reject it without partial loading. Duplicates and already loaded names are safe.
-The acknowledgement contains names and next-request availability, not schemas.
-Native calls can use the tools only after the current tool batch completes.
-Batch related loads together to avoid unnecessary tool-list changes.
-
-Portable search and load results contain metadata only. Loading exposes the schema
-for a later native call and does not execute the tool. In Google client mode, the
-native search result itself carries the schemas.
 
 Loaded names belong to the invoking agent and persist across follow-up tasks.
 Children and siblings have independent state. Updates preserve still-permitted
@@ -127,10 +126,8 @@ defaults:
   model:
     client: google
     id: gemini-4-neon
-    discovery: zenloop
-    options:
-      native_tool_loading: true
-  tools: [read, write, edit, bash, search, glob]
+    discovery: hybrid
+  tools: [read, tool_search]
   deferred_tools:
     - name: lookup_product
       mode: suggested
@@ -140,5 +137,41 @@ defaults:
       mode: hidden
 ```
 
-The host supplies the example catalog tools. MCP adapters register discovered tools in
-the same catalog. Configure their connections separately. [MCP configuration](../../../code/03-reference/03-tools/02-mcp-configuration.md)
+The host supplies `tool_search` and the example catalog tools. For example, a
+Go host can register a tool that searches its directory by the supplied query.
+
+```go
+type directorySearch struct {
+    find func(context.Context, string) ([]string, error)
+}
+
+func (s directorySearch) Definition() tool.Definition {
+    return tool.Definition{
+        Name: model.ToolSearchName,
+        Description: "Find product and shipping tools by capability.",
+        Parameters: map[string]any{
+            "type": "object",
+            "properties": map[string]any{"query": map[string]any{"type": "string"}},
+            "required": []string{"query"},
+            "additionalProperties": false,
+        },
+    }
+}
+
+func (s directorySearch) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
+    var args struct { Query string `json:"query"` }
+    if err := tool.DecodeArguments(raw, &args); err != nil {
+        return tool.Result{}, err
+    }
+    names, err := s.find(ctx.Context, args.Query)
+    if err != nil {
+        return tool.Result{}, err
+    }
+    data, err := json.Marshal(tool.SearchResult{Tools: append([]string{}, names...)})
+    return tool.Result{Data: data}, err
+}
+```
+
+Pass the tool through `code.Bindings.Tools` when loading the YAML with Code.
+In the Go SDK, register it directly in `Agent.Tools`. MCP adapters supply
+additional deferred tools through their configured connections. [MCP configuration](../../../code/03-reference/03-tools/02-mcp-configuration.md)

@@ -258,7 +258,7 @@ func bindToolLoadingModel(t *testing.T, vendor, mode string, direct bool, httpCl
 			URL: "https://gateway.invalid/route", Credential: connection.Credential,
 		}}
 	}
-	discovery := model.ToolDiscoveryZenLoop
+	discovery := model.ToolDiscoveryClient
 	if mode == "server" {
 		discovery = ""
 	}
@@ -273,7 +273,7 @@ func bindToolLoadingModel(t *testing.T, vendor, mode string, direct bool, httpCl
 			anthropic.ModelConfig{Discovery: discovery, Model: "claude-sonnet-5-5", Options: anthropic.Options{NativeToolLoading: true, DisablePromptCaching: true}})
 	case "google":
 		bound, err = bindGoogleModel(google.ClientConfig{Connection: connection, HTTPClient: httpClient},
-			google.ModelConfig{Discovery: discovery, Model: "gemini-4-neon", Options: google.Options{NativeToolLoading: mode == "client"}})
+			google.ModelConfig{Discovery: discovery, Model: "gemini-4-neon"})
 	}
 	if err != nil {
 		t.Fatal(err)

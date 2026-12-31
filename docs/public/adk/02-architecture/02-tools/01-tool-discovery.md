@@ -24,32 +24,31 @@ Tool discovery is all about which one of these to provide to the agent, and when
 
 ### Modes
 
-There are several ways tools can be searched and loaded.
+- **Server mode** (`provider`) sends the provider a catalog of deferred tools. The provider searches the catalog and loads matching definitions.
+- **Client mode** (`client`) uses a developer-registered `tool_search` to find names. The model calls ZenLoop’s `load_tools` to load selected definitions.
+- **Hybrid mode** (`hybrid`) uses the same developer-registered search. ZenLoop returns the matches through the provider’s loading protocol.
 
-- **Client mode** uses harness tools to search and load. The harness adds the selected definitions to later API requests.
-- **Server mode** gives the provider a catalog upfront. The provider searches it and loads the matches for the model.
-- **Hybrid mode** uses the provider's search and loading protocol, with the harness performing the lookup.
-
-ZenLoop defaults to server mode on eligible direct models and uses client mode when hosted search is unavailable. The table shows ZenLoop support and calls out additional modes available through provider APIs.
+ZenLoop defaults to server mode on eligible direct models. On other bindings, it uses client mode when the agent registers `tool_search`. An agent with enabled deferred tools needs one of these discovery paths. Explicit client and hybrid modes require an enabled, direct, foreground `tool_search`. Server mode rejects that registration.
 
 ### Namespaces
 
-A namespace groups related tools under one name and description. When a tool it put in a namespace, it is not shown to the agent even if the tool within it is set to direct mode. Only when ZenLoop's search tool explicitly searches or loads the tool will the agent see its name and details. This is somewhat analogous to browsing a filesystem; you don't know whats in a folder until you open it.
+A namespace groups related tools under a name and description. Direct tools remain callable. Deferred tools follow the selected provider’s disclosure rules. MCP tools are grouped by server. Developers can use groups in their own search implementation.
 
-On a related note, MCP tools are in some sense automatically grouped into namespaces by default, more specifically by their _MCP server_.
+### Search results
 
-### ZenLoop Tool Load
+`tool_search` returns an ordered array of canonical deferred-tool names, for example `{"tools":["lookup_customer"]}`. The search can query local or remote catalogs. ZenLoop validates the matches against the agent’s tool registry. In client mode, `load_tools` exposes the selected schemas on the next model request, after the current tool batch. The model can start with `load_tools` when it already knows the names. In hybrid mode, the provider receives the matched definitions or references as part of the search result.
 
-For tools marked as deferred, ZenLoop provides a `search_tools` tool to find matches by name or description. The result contains metadata such as the name, short description, and whether the tool is already loaded. `load_tools` acknowledges the names, and after the current turn finishes, ZenLoop includes the full schema in the next model request. The model can also start at `load_tools` when it already knows the name.
+### Provider overview
 
-### Provider Overview
+| Provider | Server mode | Hybrid mode | Client mode | Namespaces |
+| --- | --- | --- | --- | --- |
+| [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-tool-search) | **Recommended** on eligible direct models. | **Supported** on eligible direct models through client-executed tool search. | **Supported.** Eligible models can use inline `additional_tools`. | Native groups with hosted search. |
+| [Anthropic Messages](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool) | **Recommended** on eligible direct models. | **Supported** on eligible direct models through `tool_reference` results. | **Supported.** Eligible models can use inline `tool_addition`. | Hosted search receives group metadata in deferred descriptions. |
+| [Google Interactions](https://aistudio.google.com/docs/tool-retrieval) | **Recommended** on eligible direct models. | **Supported** on eligible direct models through client-side retrieval. | **Supported.** | Hosted search receives group metadata in deferred descriptions. |
+| [OpenRouter Responses](https://openrouter.ai/docs/guides/features/server-tools/tool-search#client-side-tool-search) | **Not supported** in ZenLoop. | **Preview.** Requires a route and account with client-side deferral. | **Recommended.** Uses ordinary Responses function calls. | Developer-managed grouping in client and hybrid modes. |
+| Inception Mercury | **Not supported.** | **Not supported.** | **Recommended.** | Developer-managed grouping in client mode. |
 
-| Provider                                                                                             | Server mode                                                                                                      | Hybrid mode                                                                                                                    | Client mode                                                                                                                                                                         | Namespaces                                                                                                              |
-| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-tool-search)                  | **Recommended.** Hosted tool search on eligible direct models.                                                   | **Not supported in ZenLoop.** The API supports client-executed `tool_search`.                                                  | **Supported.** Eligible models can load definitions mid-session with `additional_tools`.                                                                                            | **Native.** With hosted search, the model initially sees the namespace name and description for grouped deferred tools. |
-| [Anthropic Messages](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool) | **Recommended.** Anthropic searches deferred definitions on eligible direct models.                              | **Not supported in ZenLoop.** The API resolves `tool_reference` blocks returned by your search tool.                           | **Supported.** Eligible models can load definitions mid-conversation via [`tool_addition`](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages). | Group metadata is included in individual tool descriptions for hosted search.                                           |
-| [Google Interactions](https://aistudio.google.com/docs/tool-retrieval)                               | **Recommended.** Google searches deferred definitions on eligible direct models.                                 | **Supported.** When configured, ZenLoop uses Google's client-side retrieval and returns full definitions in `function_result`. | **Supported.** ZenLoop search and loading work without native retrieval.                                                                                                            | Group metadata is included in individual tool descriptions for hosted search.                                           |
-| [OpenRouter](https://openrouter.ai/tool/tool-search/)                                                | **Not supported in ZenLoop.** OpenRouter offers hosted search on its Responses and Anthropic Messages endpoints. | **Not supported.**                                                                                                             | **Recommended.** ZenLoop uses Chat Completions and includes callable definitions in `tools` on each request.                                                                        | ZenLoop search groups and filters tools by namespace.                                                                   |
+See the [deferred discovery reference](../../03-reference/01-capabilities/02-deferred-tool-discovery.md) for the search contract and configuration examples.
 
 ## Permissions
 

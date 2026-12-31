@@ -68,7 +68,7 @@ def summarize(trials):
         requests = [e for t in group for e in t['events'] if e.get('kind') == 'request']
         tools = [e for t in group for e in t['events'] if e.get('kind') == 'tool']
         result[name]['describe_calls'] = sum(e.get('name') == 'describe_tool' for e in tools)
-        result[name]['search_calls'] = sum(e.get('name') == 'search_tools' for e in tools)
+        result[name]['search_calls'] = sum(e.get('name') in ('search_tools', 'tool_search') for e in tools)
         result[name]['model_requests'] = len(requests)
         result[name]['admission_seconds'] = sum(e.get('admission_seconds', 0) for e in requests)
         result[name]['cost_statuses'] = {status: sum(e.get('cost_status') == status for e in requests)

@@ -28,7 +28,7 @@ specifies the client and the model ID, such as `claude-haiku-4-5`.
 
 For runnable examples, see [Configure a model](01-provider-models.md).
 
-ZenLoop owns conversation history and tool execution. OpenAI uses Responses with
+ZenLoop owns conversation history and tool execution. OpenAI and OpenRouter use Responses with
 `store=false`; Google uses Interactions with `store=false`, full step replay and
 no `previous_interaction_id`; Anthropic uses Messages with full content replay. Inception
 uses Chat Completions with complete native assistant-message replay.
@@ -405,22 +405,23 @@ URLs follow the other adapters' contracts. OpenAI environment settings are not
 inherited. Run `go run ./sdk/examples/providers/openrouter` with a prompt on stdin and
 `ZENLOOP_MODEL` set to an OpenRouter model ID.
 
-The adapter uses non-streaming Chat Completions with text, tools, structured
-output, reasoning replay, and usage. It retains complete native assistant messages,
-including `reasoning_details`, separately from readable reasoning. Model
-construction makes no network request. Input context capacity needs an explicit
-`InputContextWindowTokens` override; it is otherwise unknown.
+The adapter uses non-streaming Responses with full stateless replay of native
+output items. It supports text, image input, function tools, structured
+output, and reasoning replay. Use `Options.Text.Format` in Go or
+`model.options.text.format` in YAML for structured output. Official routes use
+published model limits unless the agent sets `InputContextWindowTokens`.
+Custom routes need an explicit override.
 
 `Options.Provider` exposes optional `Order`, `Only`, `Ignore`, `AllowFallbacks`,
 `RequireParameters`, `DataCollection`, `ZDR`, and `Sort` fields. OpenRouter applies
-these preferences upstream. Omitted options retain OpenRouter defaults; pointer
+these preferences upstream. Omitted options retain OpenRouter defaults. Pointer
 booleans distinguish omission from explicit false. `Sort` supports `price`,
 `latency`, and `throughput`. Additional native options can use `ExtraBody`, subject
 to the adapter's extension conflict and protected-field rules.
 
 Routing preferences do not add local retries or model-discovery requests.
-Streaming, multimodal content, and hosted tools are unsupported. See the
-[OpenRouter API reference](https://openrouter.ai/docs/api_reference/overview),
+See the
+[OpenRouter Responses API reference](https://openrouter.ai/docs/api/api-reference/responses/create-a-response),
 [reasoning documentation](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
 and [routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection).
 

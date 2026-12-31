@@ -152,7 +152,7 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 	}
 	var exposures toolExposures
 	caps := model.ToolLoadingCapabilitiesOf(ctx.Agent.Parameters.Model)
-	if caps.ClientSearch || caps.RetainToolExposures {
+	if caps.HybridSearch || caps.RetainToolExposures {
 		exposures, keep, err = foldToolExposures(ctx.Window, keep, protected, ctx.Agent.BackgroundWork, ctx.CurrentToolExposure)
 		if err != nil {
 			return err

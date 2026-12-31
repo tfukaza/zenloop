@@ -71,13 +71,13 @@ func TestDeferredNativeBatchBoundaryAndPersistence(t *testing.T) {
 		}
 		switch step {
 		case 1:
-			if hasDeferred(r, "alpha") || hasDeferred(r, "beta") || !hasDeferred(r, "search_tools") {
+			if hasDeferred(r, "alpha") || hasDeferred(r, "beta") || !hasDeferred(r, "tool_search") {
 				return model.Response{}, fmt.Errorf("initial exposure wrong")
 			}
-			return deferredBatch(deferredCall("search", "search_tools", `{"filter":"alpha"}`)), nil
+			return deferredBatch(deferredCall("search", "tool_search", `{"filter":"alpha"}`)), nil
 		case 2:
 			data := latestDeferredToolResult(r).Data().String()
-			if !strings.Contains(data, `"name":"alpha"`) || strings.Contains(data, "input_secret") || hasDeferred(r, "alpha") {
+			if !strings.Contains(data, `"tools":["alpha"]`) || strings.Contains(data, "input_secret") || hasDeferred(r, "alpha") {
 				return model.Response{}, fmt.Errorf("search loaded or leaked schema: %s", data)
 			}
 			return deferredBatch(deferredCall("load-a", "load_tools", `{"names":["alpha"]}`), deferredCall("hidden", "alpha", `{}`), deferredCall("load-b", "load_tools", `{"names":["beta","beta"]}`)), nil
@@ -104,7 +104,7 @@ func TestDeferredNativeBatchBoundaryAndPersistence(t *testing.T) {
 			return model.Response{}, fmt.Errorf("extra request")
 		}
 	})
-	a, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 1}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}, {Tool: deferredFixture("beta")}}}, SessionConfig{})
+	a, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 1}, Tools: []tool.Tool{tooltest.Search("alpha")}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}, {Tool: deferredFixture("beta")}}}, SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,54 +137,30 @@ func TestDeferredNativeBatchBoundaryAndPersistence(t *testing.T) {
 	}
 }
 
-func TestDeferredSearchPaginationAtomicLoadingAndPolicy(t *testing.T) {
-	var tools []DeferredTool
-	for i := 0; i < 23; i++ {
-		tools = append(tools, DeferredTool{Tool: deferredFixture(fmt.Sprintf("lookup_%02d", i))})
-	}
-	a, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}, DeferredTools: tools, Policy: capability.Policy{Tools: capability.Rules{Deny: []string{"lookup_22"}}}}, SessionConfig{})
+func TestDeferredAtomicLoadingAndPolicy(t *testing.T) {
+	candidates := []DeferredTool{{Tool: deferredFixture("lookup_00")}, {Tool: deferredFixture("lookup_22")}}
+	a, err := NewSession(t.Context(), &Agent{
+		Parameters:    agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })},
+		Tools:         []tool.Tool{tooltest.Search()},
+		DeferredTools: candidates,
+		Policy:        capability.Policy{Tools: capability.Rules{Deny: []string{"lookup_22"}}},
+	}, SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close(context.Background())
-	execute := func(name, args string) (json.RawMessage, error) {
-		value, err := (discoveryTool{kind: name, agent: a}).Execute(tool.Context{Context: t.Context()}, json.RawMessage(args))
+	execute := func(args string) (json.RawMessage, error) {
+		value, err := (loadTools{agent: a}).Execute(tool.Context{Context: t.Context()}, json.RawMessage(args))
 		return value.Data, err
 	}
-	raw, err := execute("search_tools", `{}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var page struct {
-		Tools      []struct{ Name string }
-		NextCursor *string `json:"next_cursor"`
-	}
-	if err = json.Unmarshal(raw, &page); err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Tools) != 20 || page.NextCursor == nil || strings.Contains(string(raw), "input_secret") {
-		t.Fatalf("page %s", raw)
-	}
-	cursor, _ := json.Marshal(map[string]string{"cursor": *page.NextCursor})
-	raw, err = execute("search_tools", string(cursor))
-	if err != nil {
-		t.Fatal(err)
-	}
-	json.Unmarshal(raw, &page)
-	if len(page.Tools) != 2 || page.NextCursor != nil {
-		t.Fatalf("last page %s", raw)
-	}
-	if _, err = execute("search_tools", `{"cursor":"bad"}`); err == nil {
-		t.Fatal("invalid cursor accepted")
-	}
-	if _, err = execute("load_tools", `{"names":["lookup_00","lookup_22"]}`); err == nil {
+	if _, err = execute(`{"names":["lookup_00","lookup_22"]}`); err == nil {
 		t.Fatal("forbidden load accepted")
 	}
 	a.commitDeferred(a.configuration())
 	if a.definition.loadedTools["lookup_00"] {
 		t.Fatal("atomic load partially applied")
 	}
-	if _, err = execute("load_tools", `{"names":["lookup_00"]}`); err != nil {
+	if _, err = execute(`{"names":["lookup_00"]}`); err != nil {
 		t.Fatal(err)
 	}
 	a.commitDeferred(a.configuration())
@@ -213,7 +189,7 @@ func TestDeferredSearchPaginationAtomicLoadingAndPolicy(t *testing.T) {
 	a.mu.Lock()
 	a.definition.turnPrepared = next
 	a.mu.Unlock()
-	if _, err := execute("load_tools", `{"names":["lookup_00"]}`); err == nil || !strings.Contains(err.Error(), "baseline configuration") {
+	if _, err := execute(`{"names":["lookup_00"]}`); err == nil || !strings.Contains(err.Error(), "baseline configuration") {
 		t.Fatalf("load of a tool enabled only for this turn returned %v", err)
 	}
 }
@@ -222,7 +198,7 @@ func TestDeferredCatalogSnapshotAndIsolation(t *testing.T) {
 	fixture := deferredFixture("alpha").(tooltest.Fixture)
 	tools := []DeferredTool{{Tool: fixture}}
 	calls := 0
-	recipe := &Agent{DeferredTools: tools, Parameters: agentctx.AgentParameters{Model: deferredModel(func(_ context.Context, r model.Request) (model.Response, error) {
+	recipe := &Agent{Tools: []tool.Tool{tooltest.Search()}, DeferredTools: tools, Parameters: agentctx.AgentParameters{Model: deferredModel(func(_ context.Context, r model.Request) (model.Response, error) {
 		calls++
 		if calls == 1 {
 			return deferredBatch(deferredCall("load", "load_tools", `{"names":["alpha"]}`)), nil
@@ -267,11 +243,11 @@ func TestDeferredCatalogSnapshotAndIsolation(t *testing.T) {
 	}
 }
 func TestDeferredUpdatePreservesUntouchedSelections(t *testing.T) {
-	base, err := prepareDefinition(Agent{Tools: []tool.Tool{deferredFixture("immediate")}, DeferredTools: []DeferredTool{{Tool: deferredFixture("hidden")}}, Capabilities: capability.Update{Tools: map[string]bool{"immediate": false, "hidden": false, "load_tools": false}}, Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}}, capability.Policy{})
+	base, err := prepareDefinition(Agent{Tools: []tool.Tool{tooltest.Search(), deferredFixture("immediate")}, DeferredTools: []DeferredTool{{Tool: deferredFixture("hidden")}}, Capabilities: capability.Update{Tools: map[string]bool{"immediate": false, "hidden": false, "load_tools": false}}, Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}}, capability.Policy{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	replacement := []tool.Tool{deferredFixture("replacement")}
+	replacement := []tool.Tool{deferredFixture("replacement"), tooltest.Search()}
 	for _, patch := range []AgentUpdate{{Tools: &replacement}, {DeferredTools: new([]DeferredTool{{Tool: replacement[0]}})}} {
 		next, err := prepareUpdate(t.Context(), base, patch)
 		if err != nil {
@@ -303,7 +279,7 @@ func TestDeferredConcurrentLoadsCombine(t *testing.T) {
 		}
 		return deferredComplete(), nil
 	})
-	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 2}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}, {Tool: deferredFixture("beta")}}, Callbacks: AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
+	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 2}, Tools: []tool.Tool{tooltest.Search()}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}, {Tool: deferredFixture("beta")}}, Callbacks: AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 		if c.ToolName != "load_tools" {
 			return nil
 		}
@@ -333,7 +309,7 @@ func TestDeferredConcurrentLoadsCombine(t *testing.T) {
 	}
 }
 func TestDeferredRemovalPreservesDisabledHostControl(t *testing.T) {
-	base, err := prepareDefinition(Agent{DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}}, Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}}, capability.Policy{})
+	base, err := prepareDefinition(Agent{Tools: []tool.Tool{tooltest.Search()}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}}, Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}}, capability.Policy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +356,7 @@ func TestDeferredCancellationAdmissionBoundary(t *testing.T) {
 				}}
 			}
 			var err error
-			session, err = NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m}, Callbacks: callbacks, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}}}, SessionConfig{})
+			session, err = NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m}, Callbacks: callbacks, Tools: []tool.Tool{tooltest.Search()}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}}}, SessionConfig{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -402,26 +378,6 @@ func TestDeferredCancellationAdmissionBoundary(t *testing.T) {
 	}
 }
 
-func TestDeferredSearchDescriptionRetainsBridgePolicy(t *testing.T) {
-	spec := deferredFixture("bridge").Definition()
-	spec.Callbacks.Describe = func(c tool.DescriptionContext) (string, error) {
-		if c.AllowTool == nil || c.AllowTool("blocked") {
-			return "forbidden_catalog_entry", nil
-		}
-		return "permitted summary", nil
-	}
-	implementation := tooltest.Fixture{Spec: spec, Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return json.RawMessage(`{}`), nil }}
-	a, err := NewSession(t.Context(), &Agent{DeferredTools: []DeferredTool{{Tool: implementation}}, Policy: capability.Policy{Tools: capability.Rules{Deny: []string{"blocked"}}}, Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}}, SessionConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Close(context.Background())
-	raw, err := (discoveryTool{kind: "search_tools", agent: a}).Execute(tool.Context{Context: t.Context()}, json.RawMessage(`{"filter":"bridge"}`))
-	if err != nil || strings.Contains(string(raw.Data), "forbidden_catalog_entry") || !strings.Contains(string(raw.Data), "permitted summary") {
-		t.Fatalf("bridge description policy lost: %v %v", raw, err)
-	}
-}
-
 func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) {
 	modelClient := deferredModel(func(_ context.Context, _ model.Request) (model.Response, error) {
 		return deferredComplete(), nil
@@ -429,6 +385,7 @@ func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) 
 	compiled := skill.Definition{Name: "compiled", Description: "Compiled", Instructions: "Instructions", Scripts: []tool.Tool{deferredFixture("check")}}
 	a, err := NewSession(t.Context(), &Agent{
 		Parameters:    agentctx.AgentParameters{Model: modelClient},
+		Tools:         []tool.Tool{tooltest.Search()},
 		DeferredTools: []DeferredTool{{Tool: skill.Dispatcher{}}, {Tool: deferredFixture("other")}},
 		Skills:        []skill.Definition{compiled},
 	}, SessionConfig{})
@@ -436,11 +393,8 @@ func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = a.Close(context.Background()) })
-	search := discoveryTool{kind: "search_tools", agent: a}
-	c := tool.Context{Context: t.Context()}
-	result, err := search.executeObject(c, json.RawMessage(`{"filter":"run_skill_script"}`))
-	if err != nil || !strings.Contains(string(result), skill.RunSkillScriptName) {
-		t.Fatalf("assigned dispatcher was not discoverable: %s, %v", result, err)
+	if !a.configuration().selected.Tools[skill.RunSkillScriptName] {
+		t.Fatal("assigned dispatcher was not selected")
 	}
 	h, err := a.Update(t.Context(), AgentUpdate{Skills: new([]skill.Definition)})
 	if err != nil {
@@ -449,9 +403,8 @@ func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) 
 	if err := h.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	result, err = search.executeObject(c, json.RawMessage(`{"filter":"run_skill_script"}`))
-	if err != nil || strings.Contains(string(result), skill.RunSkillScriptName) {
-		t.Fatalf("revoked dispatcher was discoverable: %s, %v", result, err)
+	if a.configuration().selected.Tools[skill.RunSkillScriptName] {
+		t.Fatal("revoked dispatcher remained selected")
 	}
 	catalog, err := skill.NewCatalog([]skill.Definition{compiled})
 	if err != nil {
@@ -518,7 +471,7 @@ func TestLoadToolsAcceptsImmediateNamesAndKeepsMixedFailuresAtomic(t *testing.T)
 			return model.Response{}, fmt.Errorf("unexpected model request %d", rounds)
 		}
 	})
-	session, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{implementation("immediate")}, DeferredTools: []DeferredTool{{Tool: implementation("alpha")}, {Tool: implementation("beta")}}}, SessionConfig{WorkingDir: t.TempDir()})
+	session, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Search(), implementation("immediate")}, DeferredTools: []DeferredTool{{Tool: implementation("alpha")}, {Tool: implementation("beta")}}}, SessionConfig{WorkingDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -104,7 +104,7 @@ func TestOpenRouterRoutingReachesProvider(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "router-key")
 	var received map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/chat/completions" {
+		if r.Method != http.MethodPost || r.URL.Path != "/responses" {
 			t.Errorf("request: %s %s", r.Method, r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "Bearer router-key" {
@@ -113,7 +113,7 @@ func TestOpenRouterRoutingReachesProvider(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Error(err)
 		}
-		fmt.Fprint(w, `{"id":"routing-test","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
+		fmt.Fprint(w, `{"id":"routing-test","status":"completed","output":[]}`)
 	}))
 	defer server.Close()
 	dir := t.TempDir()
@@ -198,7 +198,7 @@ func TestPromptCacheConfigurationReachesProvider(t *testing.T) {
 					switch name {
 					case "anthropic":
 						fmt.Fprint(w, `{"content":[],"stop_reason":"end_turn"}`)
-					case "openai":
+					case "openai", "openrouter":
 						if string(body["store"]) != "false" {
 							t.Error("Responses must remain stateless")
 						}
@@ -208,7 +208,7 @@ func TestPromptCacheConfigurationReachesProvider(t *testing.T) {
 							t.Error("Interactions must remain stateless")
 						}
 						fmt.Fprint(w, `{"steps":[],"status":"completed"}`)
-					case "inception", "openrouter":
+					case "inception":
 						fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`)
 					}
 				}))

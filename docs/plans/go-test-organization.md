@@ -369,7 +369,7 @@ private implementation files.
 | `sdk/model/image.go` | Defines `MaxImageBytes`, `ImageFormats`, `Image` plus 10 more. | Public package |
 | `sdk/model/image_test.go` | Cases `TestImageOwnershipAndMessageRoundTrip`, `BenchmarkImageSnapshots`, `TestImageRejectsAnimationAndTruncation` plus 1 more. | Test with owner |
 | `sdk/model/immutable.go` | Defines `List`, `NewList`, `List.Len` plus 15 more. | Public package |
-| `sdk/model/mcp.go` | Defines `ToolDiscoveryMode`, `ToolDiscoveryZenLoop`, `ToolDiscoveryProvider` plus 6 more. | Public package |
+| `sdk/model/mcp.go` | Defines `ToolDiscoveryMode`, `ToolDiscoveryClient`, `ToolDiscoveryHybrid`, `ToolDiscoveryProvider` plus 6 more. | Public package |
 | `sdk/model/mcp_test.go` | Cases `TestProviderMCPRequestSnapshotsAndOmitsResolver`. | Test with owner |
 | `sdk/model/message.go` | Defines `Replay`, `NewReplay`, `Replay.Provider` plus 25 more. | Public package |
 | `sdk/model/model.go` | Defines `Model`, `Role`, `Developer` plus 16 more. | Public package |

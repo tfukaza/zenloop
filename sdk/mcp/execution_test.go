@@ -23,6 +23,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/background"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
@@ -295,7 +296,7 @@ func TestUnloadedMCPCodeInvocationUsesSharedPolicyAndHooks(t *testing.T) {
 				}
 				return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
 			})
-			recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name}}, DeferredTools: []sdk.DeferredTool{{Tool: remote}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
+			recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Search(), catalogBridge{registry: registry, remote: name}}, DeferredTools: []sdk.DeferredTool{{Tool: remote}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 				if c.ToolName == name {
 					hooks.Add(1)
 				}
@@ -405,7 +406,7 @@ func TestCodeMCPModelChoiceReturnsHandleUsableByWaitTool(t *testing.T) {
 		}
 		return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
 	})
-	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name, arguments: json.RawMessage(`{"arguments":{},"background":true}`)}, background.WaitTool{}}, DeferredTools: []sdk.DeferredTool{{Tool: wrapped}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
+	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Search(), catalogBridge{registry: registry, remote: name, arguments: json.RawMessage(`{"arguments":{},"background":true}`)}, background.WaitTool{}}, DeferredTools: []sdk.DeferredTool{{Tool: wrapped}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 		if c.ToolName == name {
 			before.Add(1)
 			if c.WorkID == "" || string(c.Arguments) != `{}` {

@@ -29,10 +29,12 @@ type ModelConfig struct {
 	Model                    string
 	MaxOutputTokens          int
 	Options                  Options
+	Discovery                model.ToolDiscoveryMode
 }
 
 // Model generates complete responses and permits concurrent calls.
 type Model struct {
+	discovery   model.ToolDiscoveryMode
 	inputWindow *conversation.InputWindow
 	client      wire.HTTP
 	name        string
@@ -55,6 +57,12 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inception: %w", err)
 	}
+	if err := cfg.Discovery.Validate(); err != nil {
+		return nil, fmt.Errorf("inception: %w", err)
+	}
+	if cfg.Discovery == model.ToolDiscoveryProvider || cfg.Discovery == model.ToolDiscoveryHybrid {
+		return nil, fmt.Errorf("inception: %s tool discovery is unsupported", cfg.Discovery)
+	}
 	options, err := cfg.Options.freeze()
 	if err != nil {
 		return nil, fmt.Errorf("inception: %w", err)
@@ -64,7 +72,7 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 	}
 	transport := c.transport()
 	window := conversation.NewInputWindow(cfg.InputContextWindowTokens, maxTokens, transport.BaseURL, officialBaseURL, transport.Connection.Gateway != nil, cfg.Model, c.ModelInfo)
-	return &Model{inputWindow: window,
+	return &Model{inputWindow: window, discovery: cfg.Discovery,
 		client: transport,
 		name:   cfg.Model, maxTokens: maxTokens, options: options,
 		strictTools: cfg.Options.StrictTools != nil && *cfg.Options.StrictTools,
@@ -81,6 +89,9 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 	}
 	return chatcompletions.Request(req, compatible, providerID, m.name, m.maxTokens, m.strictTools)
 }
+
+// ToolHooks reports the selected discovery mode.
+func (m *Model) ToolHooks() model.ToolHooks { return model.ToolHooks{Discovery: m.discovery} }
 
 // ModelID returns the configured model identifier without performing I/O.
 func (m *Model) ModelID() string { return m.name }

@@ -17,6 +17,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 type contentTool struct {
@@ -131,7 +132,7 @@ func TestBridgeUsesRegisteredExecutionPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}, DeferredTools: []DeferredTool{{Tool: scheduled}}}, SessionConfig{})
+	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: deferredModel(func(context.Context, model.Request) (model.Response, error) { return deferredComplete(), nil })}, Tools: []tool.Tool{tooltest.Search()}, DeferredTools: []DeferredTool{{Tool: scheduled}}}, SessionConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

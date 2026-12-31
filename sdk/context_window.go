@@ -1,7 +1,6 @@
 package sdk
 
 import (
- "github.com/tfukaza/zenloop/sdk/internal/tools"
 	"iter"
 	"slices"
 
@@ -152,7 +151,7 @@ func clientToolExposures(callMessage, resultMessage ContextMessage) []ToolExposu
 	}
 	var exposures []ToolExposure
 	for _, call := range callMessage.Message.ToolCalls().All() {
-		if call.Name() != tools.SearchName {
+		if call.Name() != model.ToolSearchName {
 			continue
 		}
 		for _, result := range resultMessage.Message.ToolResults().All() {

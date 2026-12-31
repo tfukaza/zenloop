@@ -7,6 +7,8 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk/credential"
 	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/provider/internal/conversation"
+	"github.com/tfukaza/zenloop/sdk/provider/internal/responses"
 )
 
 var mcpLabel = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,127}$`)
@@ -69,10 +71,10 @@ func (m *Model) namespaces(req model.Request) map[string]string {
 }
 
 type namespaceTool struct {
-	Type        string         `json:"type"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Tools       []functionTool `json:"tools"`
+	Type        string                   `json:"type"`
+	Name        string                   `json:"name"`
+	Description string                   `json:"description"`
+	Tools       []responses.FunctionTool `json:"tools"`
 }
 
 func (m *Model) leadingTools(req model.Request, definitions model.List[model.ToolDefinition]) ([]any, error) {
@@ -81,9 +83,25 @@ func (m *Model) leadingTools(req model.Request, definitions model.List[model.Too
 		return nil, err
 	}
 	namespaces := m.namespaces(req)
-	grouped := make(map[string][]functionTool)
+	grouped := make(map[string][]responses.FunctionTool)
+	var baseline map[string]bool
+	if m.hybridSearch {
+		baseline = conversation.BaselineSearchMatches(req, conversation.ToolCatalog(req))
+	}
 	tools := make([]any, 0, definitions.Len()+servers.Len()+1)
 	for _, definition := range definitions.All() {
+		if m.hybridSearch {
+			if definition.Name() == model.ToolSearchName {
+				tools = append(tools, responses.SearchDeclaration(definition, m.strictTools))
+				continue
+			}
+			if definition.Deferred() {
+				if !baseline[definition.Name()] {
+					continue
+				}
+				definition = definition.WithDeferred(false)
+			}
+		}
 		if !m.nativeToolLoading || m.hostedToolSearch && definition.Deferred() {
 			function := m.function(definition)
 			if namespace := namespaces[definition.Name()]; namespace != "" {

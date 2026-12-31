@@ -18,12 +18,12 @@ import (
 
 func retrievalModel(t *testing.T, mode string, httpClient *http.Client) model.Model {
 	t.Helper()
-	discovery := model.ToolDiscoveryZenLoop
+	discovery := model.ToolDiscoveryHybrid
 	if mode == "server" {
 		discovery = model.ToolDiscoveryProvider
 	}
 	m, err := bindGoogleModel(google.ClientConfig{Connection: providertest.Connection(t, "test"), HTTPClient: httpClient},
-		google.ModelConfig{Model: "gemini-4-neon", Discovery: discovery, Options: google.Options{NativeToolLoading: mode == "client"}})
+		google.ModelConfig{Model: "gemini-4-neon", Discovery: discovery})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,16 +40,16 @@ func TestGoogleClientRetrievalReturnsTypedSchemas(t *testing.T) {
 		requests = append(requests, body)
 		reply := `{"status":"completed","steps":[]}`
 		if len(requests) == 1 {
-			reply = `{"status":"requires_action","steps":[{"type":"function_call","id":"wire_search","name":"search_tools","arguments":{"query":"lookup"},"signature":"opaque"}]}`
+			reply = `{"status":"requires_action","steps":[{"type":"function_call","id":"wire_search","name":"tool_search","arguments":{"query":"lookup"},"signature":"opaque"}]}`
 		}
 		return providertest.JSONResponse(r, http.StatusOK, reply), nil
 	})}
 	m := retrievalModel(t, "client", httpClient)
-	if caps := model.ToolLoadingCapabilitiesOf(m); !caps.ClientSearch || model.HostedDeferredSearch(m) {
+	if caps := model.ToolLoadingCapabilitiesOf(m); !caps.HybridSearch || model.HostedDeferredSearch(m) {
 		t.Fatalf("client capability = %+v", caps)
 	}
 	user := model.NewMessage(model.MessageInput{Role: model.User, Text: "Find the case"})
-	req := model.RequestInput{Messages: []model.Message{user}, Tools: []model.ToolDefinition{providertest.LookupTool("search_tools", false)}}
+	req := model.RequestInput{Messages: []model.Message{user}, Tools: []model.ToolDefinition{providertest.LookupTool("tool_search", false)}}
 	out, err := m.Generate(t.Context(), model.NewRequest(req))
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestGoogleClientRetrievalReturnsTypedSchemas(t *testing.T) {
 	if tools := requests[0].Tools; len(tools) != 1 || tools[0]["type"] != "tool_search" || tools[0]["execution"] != "client" {
 		t.Fatalf("wrong client selector %v", tools)
 	}
-	result := model.NewToolResult(model.ToolResultInput{CallID: "wire_search", Name: "search_tools", SchemaTools: []model.ToolDefinition{providertest.LookupTool("lookup", false)}})
+	result := model.NewToolResult(model.ToolResultInput{CallID: "wire_search", Name: "tool_search", SchemaTools: []model.ToolDefinition{providertest.LookupTool("lookup", false)}})
 	req.Messages = append(req.Messages, out.Message, model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{result}}))
 	if _, err := m.Generate(t.Context(), model.NewRequest(req)); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestGoogleToolReplacementRestartsCompletedPrefix(t *testing.T) {
 			updated := providertest.RequireRegion(first)
 			name, defs := "lookup", []model.ToolDefinition(nil)
 			if mode == "client" {
-				name, defs = "search_tools", []model.ToolDefinition{first.WithDeferred(false)}
+				name, defs = "tool_search", []model.ToolDefinition{first.WithDeferred(false)}
 			}
 			exchange := func(id, toolName, signature string, schemas []model.ToolDefinition) []model.Message {
 				raw := `{"type":"function_call","id":"` + id + `","name":"` + toolName + `","arguments":{},"signature":"` + signature + `"}`
@@ -118,7 +118,7 @@ func TestGoogleToolReplacementRestartsCompletedPrefix(t *testing.T) {
 			}
 			original := old[0].Replay()
 			user := model.NewMessage(model.MessageInput{Role: model.User, Text: "Look up the newer record"})
-			search := providertest.LookupTool("search_tools", false)
+			search := providertest.LookupTool("tool_search", false)
 			input := model.RequestInput{
 				Messages: append(old, user), Tools: []model.ToolDefinition{first, search},
 				ActiveTools:   []model.ToolDefinition{updated, search},

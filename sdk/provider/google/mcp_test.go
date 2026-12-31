@@ -50,7 +50,7 @@ func TestProviderMCPRequestAndReplay(t *testing.T) {
 				}
 				return providertest.JSONResponse(r, http.StatusOK, `{"status":"completed","steps":[]}`), nil
 			})
-			discovery := model.ToolDiscoveryZenLoop
+			discovery := model.ToolDiscoveryClient
 			if deferred {
 				discovery = model.ToolDiscoveryProvider
 			}
@@ -82,7 +82,7 @@ func TestProviderMCPFailsClosedBeforeDispatch(t *testing.T) {
 		return nil, errors.New("unexpected request")
 	})
 	m, err := bindGoogleModel(google.ClientConfig{Connection: providertest.Connection(t, "test"), HTTPClient: &http.Client{Transport: transport}},
-		google.ModelConfig{Model: "gemini-4-neon", Discovery: model.ToolDiscoveryZenLoop})
+		google.ModelConfig{Model: "gemini-4-neon", Discovery: model.ToolDiscoveryClient})
 	if err != nil {
 		t.Fatal(err)
 	}

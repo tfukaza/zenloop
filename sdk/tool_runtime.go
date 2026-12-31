@@ -2,14 +2,10 @@ package sdk
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
@@ -21,185 +17,61 @@ import (
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
-// The discovery names must not take the form <Type>Name of a struct in this
-// package: zenloop-toolgen would then treat that hand-written tool as generated.
+type loadTools struct{ agent *Session }
 
-var discoveryToolNames = []string{tools.SearchName, tools.LoadName}
+func (t loadTools) BindAgent(a *Session) tool.Tool { return loadTools{agent: a} }
+func (t loadTools) Definition() tool.Definition    { return tools.LoadDefinition() }
 
-type discoveryTool struct {
-	kind  string
-	agent *Session
-}
-
-func (t discoveryTool) BindAgent(a *Session) tool.Tool { t.agent = a; return t }
-
-func (t discoveryTool) Definition() tool.Definition { return tools.DiscoveryDefinition(t.kind) }
-
-func (t discoveryTool) Execute(c tool.Context, raw json.RawMessage) (tool.Result, error) {
-	data, err := t.executeObject(c, raw)
-	return tool.Result{Data: data}, err
-}
-
-func (t discoveryTool) executeObject(c tool.Context, raw json.RawMessage) (json.RawMessage, error) {
+func (t loadTools) Execute(c tool.Context, raw json.RawMessage) (tool.Result, error) {
 	if err := c.Err(); err != nil {
-		return nil, err
+		return tool.Result{}, err
 	}
 	if t.agent == nil {
-		return nil, fmt.Errorf("discovery tool requires agent binding")
+		return tool.Result{}, fmt.Errorf("load_tools requires agent binding")
+	}
+	var in struct {
+		Names []string `json:"names"`
+	}
+	if err := tool.DecodeArguments(raw, &in); err != nil {
+		return tool.Result{}, err
 	}
 	a := t.agent
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	d := a.definition.turnPrepared
 	if d == nil {
 		d = a.definition.baseline
 	}
-	a.mu.Unlock()
-	if t.kind == tools.LoadName {
-		var in struct {
-			Names []string `json:"names"`
-		}
-		if err := tool.DecodeArguments(raw, &in); err != nil {
-			return nil, err
-		}
-		if len(in.Names) == 0 {
-			return nil, fmt.Errorf("names must not be empty")
-		}
-		if model.ToolLoadingCapabilitiesOf(d.parameters.Model).ClientSearch {
-			return nil, fmt.Errorf("use %s to load tools on this model", tools.SearchName)
-		}
-		names := slices.Clone(in.Names)
-		sort.Strings(names)
-		names = slices.Compact(names)
-		for _, n := range names {
-			if model.HostedDeferredSearch(d.parameters.Model) && d.deferredNames[n] {
-				return nil, fmt.Errorf("use provider tool search for %q", n)
-			}
-			if _, exists := d.tools.Lookup(n); !exists || !d.selected.Tools[n] {
-				return nil, fmt.Errorf("tool %q is unavailable for loading", n)
-			}
-		}
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		if err := c.Err(); err != nil {
-			return nil, err
-		}
-		for _, n := range names {
-			if d.deferredNames[n] && !a.canRetainDeferredLocked(d, n) {
-				return nil, fmt.Errorf("tool %q must be enabled in the baseline configuration to retain a load", n)
-			}
-		}
-		if a.definition.pendingLoads == nil {
-			a.definition.pendingLoads = map[string]bool{}
-		}
-		for _, n := range names {
-			if d.deferredNames[n] {
-				a.definition.pendingLoads[n] = true
-			}
-		}
-		return json.Marshal(map[string]any{"names": names, "available_from": "next_model_request"})
+	if model.HostedDeferredSearch(d.parameters.Model) || model.ToolLoadingCapabilitiesOf(d.parameters.Model).HybridSearch {
+		return tool.Result{}, fmt.Errorf("load_tools requires client discovery")
 	}
-	var in struct {
-		Filter    string `json:"filter"`
-		Namespace string `json:"namespace"`
-		Cursor    string `json:"cursor"`
-	}
-	if err := tool.DecodeArguments(raw, &in); err != nil {
-		return nil, err
-	}
-	names := []string{}
-	for n := range d.deferredNames {
-		if d.selected.Tools[n] && !model.HostedDeferredSearch(d.parameters.Model) && (in.Namespace == "" || d.namespaceOf[n].Name == in.Namespace) {
-			names = append(names, n)
-		}
-	}
+	names := slices.Clone(in.Names)
 	sort.Strings(names)
-	loaded := a.deferredExposure(d)
-	type entry struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Source      string `json:"source"`
-		Namespace   string `json:"namespace,omitempty"`
-		Loaded      bool   `json:"loaded"`
-	}
-	entries := []entry{}
-	exact := slices.Contains(names, in.Filter)
-	for _, n := range names {
-		if err := c.Err(); err != nil {
-			return nil, err
+	names = slices.Compact(names)
+	for _, name := range names {
+		if _, exists := d.tools.Lookup(name); !exists || !d.selected.Tools[name] {
+			return tool.Result{}, fmt.Errorf("tool %q is unavailable for loading", name)
 		}
-		implementation, _ := d.tools.Lookup(n)
-		def := implementation.Definition()
-		description := def.Description
-		if def.Callbacks.Describe != nil {
-			var err error
-			description, err = def.Callbacks.Describe(tool.DescriptionContext{Context: c.Context, Agent: c.Agent.Clone(), AllowTool: func(name string) bool { return allowsBridgeTool(d, name) }})
-			if err != nil {
-				return nil, err
-			}
-		}
-		if exact && n != in.Filter {
-			continue
-		}
-		if in.Filter != "" && n != in.Filter && !strings.Contains(strings.ToLower(n+" "+description+" "+d.namespaceOf[n].Name+" "+d.namespaceOf[n].Description), strings.ToLower(in.Filter)) {
-			continue
-		}
-		source := "host"
-		if group := d.namespaceOf[n]; d.mcpToolNames[n] && group.Name != "" {
-			source = group.Name
-		} else if v, ok := tool.Implementation(implementation).(interface{ Source() string }); ok {
-			source = v.Source()
-		}
-		entries = append(entries, entry{n, description, source, d.namespaceOf[n].Name, loaded[n]})
-	}
-	identityEntries := slices.Clone(entries)
-	for i := range identityEntries {
-		identityEntries[i].Loaded = false
-	}
-	identity, _ := json.Marshal(struct {
-		Filter    string
-		Namespace string
-		Names     []entry
-	}{in.Filter, in.Namespace, identityEntries})
-	sum := sha256.Sum256(identity)
-	prefix := fmt.Sprintf("%x", sum[:12])
-	offset := 0
-	if in.Cursor != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(in.Cursor)
-		if err != nil {
-			return nil, fmt.Errorf("invalid search cursor")
-		}
-		parts := strings.Split(string(decoded), ":")
-		if len(parts) != 2 || parts[0] != prefix {
-			return nil, fmt.Errorf("invalid search cursor")
-		}
-		offset, err = strconv.Atoi(parts[1])
-		if err != nil || offset < 0 || offset >= len(entries) {
-			return nil, fmt.Errorf("invalid search cursor")
+		if d.deferredNames[name] && !a.canRetainDeferredLocked(d, name) {
+			return tool.Result{}, fmt.Errorf("tool %q must be enabled in the baseline configuration to retain a load", name)
 		}
 	}
-	end := offset
-	for end < len(entries) && end < offset+20 {
-		candidate, err := json.Marshal(entries[offset : end+1])
-		if err != nil {
-			return nil, err
-		}
-		if len(candidate) > 60<<10 {
-			if end == offset {
-				return nil, fmt.Errorf("tool metadata exceeds search result size limit")
-			}
-			break
-		}
-		end++
+	if err := c.Err(); err != nil {
+		return tool.Result{}, err
 	}
-	var next *string
-	if end < len(entries) {
-		cursor := base64.RawURLEncoding.EncodeToString([]byte(prefix + ":" + strconv.Itoa(end)))
-		next = &cursor
+	if a.definition.pendingLoads == nil {
+		a.definition.pendingLoads = make(map[string]bool)
 	}
-	return json.Marshal(map[string]any{"tools": entries[offset:end], "next_cursor": next})
+	for _, name := range names {
+		if d.deferredNames[name] {
+			a.definition.pendingLoads[name] = true
+		}
+	}
+	data, err := json.Marshal(map[string]any{"names": names, "available_from": "next_model_request"})
+	return tool.Result{Data: data}, err
 }
 
-var _ AgentTool = discoveryTool{}
+var _ AgentTool = loadTools{}
 
 func sameDeferredAssignment(previous, next *preparedDefinition, name string) bool {
 	return previous != nil && previous.deferredNames[name] && next.deferredNames[name] && next.selected.Tools[name]
@@ -268,7 +140,7 @@ type toolExecutor struct {
 func (e toolExecutor) execute(ctx context.Context, calls model.List[model.ToolCall]) ([]model.ToolResult, int) {
 	defer e.agent.beginActivity(AgentActivityCallingTools)()
 	e.exposed = e.agent.deferredExposure(e.definition)
-	if model.ToolLoadingCapabilitiesOf(e.definition.parameters.Model).ClientSearch || model.HostedDeferredSearch(e.definition.parameters.Model) {
+	if model.ToolLoadingCapabilitiesOf(e.definition.parameters.Model).HybridSearch || model.HostedDeferredSearch(e.definition.parameters.Model) {
 		clear(e.exposed)
 	}
 	for name := range e.nativeExposed {
@@ -319,8 +191,8 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 		m := e.definition.parameters.Model
 		if model.HostedDeferredSearch(m) {
 			discovery = "provider tool search"
-		} else if model.ToolLoadingCapabilitiesOf(m).ClientSearch {
-			discovery = tools.SearchName
+		} else if model.ToolLoadingCapabilitiesOf(m).HybridSearch {
+			discovery = model.ToolSearchName
 		}
 		err = fmt.Errorf("tool %q is not loaded; use %s first", call.Name(), discovery)
 		return result
@@ -329,6 +201,10 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 	if prepareErr != nil {
 		e.emit(diagnosticEvent{Kind: tracing.EventToolRejected, Stage: "prepare", CallID: call.ID(), ToolName: call.Name(), Err: prepareErr})
 		err = prepareErr
+		return result
+	}
+	if prepared.Background && call.Name() == model.ToolSearchName {
+		err = fmt.Errorf("tool_search requires foreground execution")
 		return result
 	}
 	if prepared.Background {
@@ -356,19 +232,41 @@ func (e toolExecutor) invoke(ctx context.Context, call model.ToolCall) (result m
 	var value tool.Result
 	value, err, _ = e.agent.executeTool(toolCtx, e.definition, e.taskID, "", call, prepared)
 	output.Data, output.Content = value.Data, value.Content
-	if err == nil && call.Name() == tools.SearchName && model.ToolLoadingCapabilitiesOf(e.definition.parameters.Model).ClientSearch {
-		var found struct{ Tools []struct{ Name string } }
-		if err = json.Unmarshal(value.Data, &found); err == nil {
-			definitions := toolreplay.DefinitionsByName(model.NewList(e.requestTools))
-			for _, entry := range found.Tools {
-				if definition, known := definitions[entry.Name]; known && definition.Deferred() {
-					output.SchemaTools = append(output.SchemaTools, definition.WithDeferred(false))
-				}
-			}
+	if err == nil && call.Name() == model.ToolSearchName {
+		output.SchemaTools, err = e.searchMatches(value)
+		if err != nil {
+			output.Data, output.Content = nil, nil
 		}
 	}
 	finishedExecution = true
 	return result
+}
+
+// searchMatches resolves a successful search using the effective selection.
+func (e toolExecutor) searchMatches(value tool.Result) ([]model.ToolDefinition, error) {
+	if len(value.Content) != 0 {
+		return nil, fmt.Errorf("tool_search must return a tools object without content")
+	}
+	var found tool.SearchResult
+	if err := json.Unmarshal(value.Data, &found); err != nil {
+		return nil, err
+	}
+	hybrid := model.ToolLoadingCapabilitiesOf(e.definition.parameters.Model).HybridSearch
+	var definitions map[string]model.ToolDefinition
+	if hybrid {
+		definitions = toolreplay.DefinitionsByName(model.NewList(e.requestTools))
+	}
+	var matches []model.ToolDefinition
+	for _, name := range found.Tools {
+		definition := definitions[name]
+		if !e.definition.selected.Tools[name] || !e.definition.deferredNames[name] || hybrid && !definition.Deferred() {
+			return nil, fmt.Errorf("tool_search matched unavailable deferred tool %q", name)
+		}
+		if hybrid {
+			matches = append(matches, definition.WithDeferred(false))
+		}
+	}
+	return matches, nil
 }
 
 func (a *Session) executeTool(ctx context.Context, d *preparedDefinition, taskID, workID string, call model.ToolCall, prepared tool.PreparedCall) (data tool.Result, err error, canceled bool) {

@@ -23,6 +23,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/sandbox"
 	"github.com/tfukaza/zenloop/sdk/tool/shell"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
@@ -124,13 +125,13 @@ func TestDeferredToolsReloadChangesExposureWithoutInference(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("defaults:\n  compaction: {enabled: false}\nroot:\n  tools: [write]\n  deferred_tools: [{name: read}]\n")
+	write("defaults:\n  compaction: {enabled: false}\nroot:\n  tools: [write, tool_search]\n  deferred_tools: [{name: read}]\n")
 	var requests []model.Request
 	m := harnessModel(func(_ context.Context, r model.Request) (model.Response, error) {
 		requests = append(requests, r)
 		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 	})
-	session, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m})
+	session, err := codeyaml.NewSession(t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: m, Tools: []tool.Tool{tooltest.Search("read")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +167,9 @@ func TestDeferredToolsReloadChangesExposureWithoutInference(t *testing.T) {
 		read bool
 		mode sdk.DeferredToolMode
 	}{
-		{"tools: [write]\n  deferred_tools: [{name: read, mode: suggested}]", false, sdk.DeferredToolSuggested},
+		{"tools: [write, tool_search]\n  deferred_tools: [{name: read, mode: suggested}]", false, sdk.DeferredToolSuggested},
 		{"tools: [read]\n  deferred_tools: []", true, ""},
-		{"tools: [write]\n  deferred_tools: [{name: read}]", false, sdk.DeferredToolHidden},
+		{"tools: [write, tool_search]\n  deferred_tools: [{name: read}]", false, sdk.DeferredToolHidden},
 	} {
 		write("defaults:\n  compaction: {enabled: false}\nroot:\n  " + target.text + "\n")
 		before := len(requests)

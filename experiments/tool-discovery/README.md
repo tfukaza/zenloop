@@ -156,8 +156,8 @@ in jobs and included in grouping/pair keys. Describe remains optional.
 
 Pass `--production-load` to the controller to compare inline search with the real
 SDK deferred-tool flow (`--variant load` in the worker). Business tools register
-in `Agent.DeferredTools`; SDK `search_tools` and `load_tools` own discovery and
-exposure. The model wrapper leaves production definitions/system metadata intact
+in `Agent.DeferredTools`. The experiment registers `tool_search` to return
+matching names, then the SDK’s `load_tools` exposes the selected schemas. The model wrapper leaves production definitions/system metadata intact
 so qualification can detect schema leaks. Legacy inline/describe variants retain
 their experiment-local filtering and activation. Keep these experiments separate:
 the production load result acknowledges exposure without duplicating schemas,

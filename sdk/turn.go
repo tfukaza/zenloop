@@ -170,7 +170,7 @@ func (a *Session) execute(ctx context.Context, task *sessionTask, delivered bool
 		}
 		var state *toolreplay.State
 		var nativeExposed map[string]bool
-		if caps := model.ToolLoadingCapabilitiesOf(cfg.Model); model.HostedDeferredSearch(cfg.Model) || caps.InlineUpdates || caps.ClientSearch {
+		if caps := model.ToolLoadingCapabilitiesOf(cfg.Model); model.HostedDeferredSearch(cfg.Model) || caps.InlineUpdates || caps.HybridSearch {
 			identity := model.IdentityOf(cfg.Model)
 			var timeline toolreplay.Timeline
 			for i, entry := range a.ContextWindow().All() {
@@ -359,7 +359,7 @@ func (a *Session) manageContext(ctx context.Context, task *sessionTask, call int
 	notices := request.Request().RequestOnlyMessages()
 	var currentToolExposure func(ToolExposure) bool
 	caps := model.ToolLoadingCapabilitiesOf(d.parameters.Model)
-	if caps.ClientSearch || caps.RetainToolExposures {
+	if caps.HybridSearch || caps.RetainToolExposures {
 		current := toolreplay.DefinitionsByName(model.NewList(tools))
 		identity := model.IdentityOf(d.parameters.Model)
 		currentToolExposure = func(exposure ToolExposure) bool {

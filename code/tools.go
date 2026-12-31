@@ -341,7 +341,7 @@ func configureMCP(document Config, cfg Bindings) (Bindings, error) {
 	return cfg, nil
 }
 
-func isDiscoveryTool(name string) bool { return name == "search_tools" || name == "load_tools" }
+func isBuiltinLoader(name string) bool { return name == "load_tools" }
 
 func configuredToolNames(settings AgentConfig) []string {
 	names := slices.Clone(settings.Tools)
@@ -375,8 +375,21 @@ func deferredToolModes(entries []agentrecipe.DeferredTool) (map[string]sdk.Defer
 
 // patchToolSelections retains the registered catalog while changing permission
 // selections and immediate/deferred classification in one SDK update.
-func patchToolSelections(current *sdk.Agent, selected map[string]bool, patch agentrecipe.AgentConfigUpdate, update *sdk.AgentUpdate) error {
+func patchToolSelections(current *sdk.Agent, selected map[string]bool, patch agentrecipe.AgentConfigUpdate, update *sdk.AgentUpdate, bindings Bindings) error {
 	catalog := slices.Clone(current.Tools)
+	if patch.Tools != nil {
+		if slices.Contains(*patch.Tools, model.ToolSearchName) {
+			if !slices.ContainsFunc(catalog, func(t tool.Tool) bool { return t.Definition().Name == model.ToolSearchName }) {
+				search, err := BuildTool(model.ToolSearchName, bindings)
+				if err != nil {
+					return err
+				}
+				catalog = append(catalog, search)
+			}
+		} else {
+			catalog = slices.DeleteFunc(catalog, func(t tool.Tool) bool { return t.Definition().Name == model.ToolSearchName })
+		}
+	}
 	modes := make(map[string]sdk.DeferredToolMode, len(current.DeferredTools))
 	for _, entry := range current.DeferredTools {
 		catalog = append(catalog, entry.Tool)
@@ -385,6 +398,9 @@ func patchToolSelections(current *sdk.Agent, selected map[string]bool, patch age
 	next := maps.Clone(selected)
 	if next == nil {
 		next = map[string]bool{}
+	}
+	if patch.Tools != nil && !slices.Contains(*patch.Tools, model.ToolSearchName) {
+		delete(next, model.ToolSearchName)
 	}
 	for _, entry := range catalog {
 		name := entry.Definition().Name
@@ -415,6 +431,9 @@ func patchToolSelections(current *sdk.Agent, selected map[string]bool, patch age
 			return err
 		}
 		for _, entry := range *patch.DeferredTools {
+			if entry.Name == model.ToolSearchName || isBuiltinLoader(entry.Name) {
+				return fmt.Errorf("%s cannot be deferred", entry.Name)
+			}
 			if err := choose(entry.Name); err != nil {
 				return err
 			}

@@ -45,7 +45,7 @@ func (h *HTTP) Post(ctx context.Context, path string, fields map[string]any, opt
 	if err != nil {
 		return nil, fmt.Errorf("%s: encode request: %w", h.Provider, err)
 	}
-	endpoint := h.endpoint(path)
+	endpoint := h.Endpoint(path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body.Reader())
 	if err != nil {
 		return nil, fmt.Errorf("%s: create request: %w", h.Provider, err)
@@ -61,7 +61,7 @@ func (h *HTTP) Get(ctx context.Context, path string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.endpoint(path), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.Endpoint(path), nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: create request: %w", h.Provider, err)
 	}
@@ -77,7 +77,8 @@ func ModelLookupError(err error) error {
 	return err
 }
 
-func (h *HTTP) endpoint(path string) string {
+// Endpoint returns the effective URL for a provider API path.
+func (h *HTTP) Endpoint(path string) string {
 	return strings.TrimRight(h.BaseURL, "/") + "/" + strings.TrimLeft(path, "/")
 }
 

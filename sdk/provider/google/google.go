@@ -39,6 +39,7 @@ type ModelConfig struct {
 
 // Model is safe for concurrent calls and retains no conversation state.
 type Model struct {
+	discovery     model.ToolDiscoveryMode
 	inputWindow   *conversation.InputWindow
 	client        wire.HTTP
 	name          string
@@ -86,10 +87,12 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 		if supportsDiscovery {
 			retrieval = "server"
 		}
-	case model.ToolDiscoveryZenLoop:
-		if cfg.Options.NativeToolLoading && supportsDiscovery {
-			retrieval = "client"
+	case model.ToolDiscoveryClient:
+	case model.ToolDiscoveryHybrid:
+		if !supportsDiscovery {
+			return nil, fmt.Errorf("google: hybrid tool discovery requires direct gemini-4-neon")
 		}
+		retrieval = "client"
 	case model.ToolDiscoveryProvider:
 		if !supportsDiscovery {
 			return nil, fmt.Errorf("google: provider tool discovery requires direct gemini-4-neon")
@@ -99,7 +102,7 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 		return nil, fmt.Errorf("google: unknown discovery mode %q", cfg.Discovery)
 	}
 	window := conversation.NewInputWindow(cfg.InputContextWindowTokens, maxTokens, transport.BaseURL, officialBaseURL, transport.Connection.Gateway != nil, cfg.Model, c.ModelInfo)
-	return &Model{inputWindow: window,
+	return &Model{discovery: cfg.Discovery, inputWindow: window,
 		client: transport,
 		name:   cfg.Model, options: fields, toolRetrieval: retrieval, direct: direct,
 	}, nil
@@ -110,7 +113,7 @@ func (m *Model) ModelID() string { return m.name }
 
 // ToolHooks binds Interactions tool retrieval and projection to this model.
 func (m *Model) ToolHooks() model.ToolHooks {
-	return model.ToolHooks{
+	return model.ToolHooks{Discovery: m.discovery,
 		HostedDeferredSearch: func() bool { return m.toolRetrieval == "server" },
 		ValidateProviderMCP:  m.validateProviderMCP,
 		ValidateToolSession:  m.validateToolSession,
@@ -261,7 +264,7 @@ func imageParts(parts []model.ContentPart) []model.ContentPart {
 // ToolLoadingCapabilities describes the selected Interactions tool protocol.
 func (m *Model) ToolLoadingCapabilities() model.ToolLoadingCapabilities {
 	return model.ToolLoadingCapabilities{
-		ClientSearch:        m.toolRetrieval == "client",
+		HybridSearch:        m.toolRetrieval == "client",
 		RetainToolExposures: m.toolRetrieval != "",
 	}
 }
@@ -356,8 +359,6 @@ type Options struct {
 	ResponseFormat    *TextFormat                `json:"-" yaml:"response_format,omitempty"`
 	ServiceTier       string                     `json:"-" yaml:"service_tier,omitempty"`
 	ExtraBody         map[string]json.RawMessage `json:"-" yaml:"-"`
-	// NativeToolLoading uses typed search results for ZenLoop-managed discovery.
-	NativeToolLoading bool `json:"-" yaml:"native_tool_loading,omitempty"`
 }
 
 // ToolChoice selects a mode, optionally restricted to named functions.
@@ -490,7 +491,7 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 		case model.Tool:
 			for _, result := range msg.ToolResults().All() {
 				var content any
-				if m.toolRetrieval == "client" && result.Name() == model.ClientSearchToolName && !result.HasError() {
+				if m.toolRetrieval == "client" && result.Name() == model.ToolSearchName && !result.HasError() {
 					schemaTools := result.SchemaTools()
 					declarations := make([]functionTool, schemaTools.Len())
 					for i, definition := range schemaTools.All() {
@@ -525,7 +526,7 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 				d.Description += descriptions[d.Name]
 			}
 		case "client":
-			if d.Name == model.ClientSearchToolName {
+			if d.Name == model.ToolSearchName {
 				d.Type, d.Execution = "tool_search", "client"
 			}
 		}
@@ -705,7 +706,7 @@ func (m *Model) ResetContext(ctx context.Context, messages []model.Message) ([]m
 	}
 	for _, message := range messages {
 		for _, result := range message.ToolResults().All() {
-			if result.SchemaTools().Len() > 0 || m.toolRetrieval == "client" && result.Name() == model.ClientSearchToolName {
+			if result.SchemaTools().Len() > 0 || m.toolRetrieval == "client" && result.Name() == model.ToolSearchName {
 				return nil, fmt.Errorf("google: retained client tool schemas: %w", model.ErrToolExposureResetUnsafe)
 			}
 		}
@@ -722,7 +723,7 @@ func (m *Model) ResetContext(ctx context.Context, messages []model.Message) ([]m
 			}
 			if kind.Type == "mcp_server_tool_call" || kind.Type == "mcp_server_tool_result" ||
 				kind.Type == "tool_search_call" || kind.Type == "tool_search_result" ||
-				m.toolRetrieval == "client" && kind.Type == "function_call" && kind.Name == model.ClientSearchToolName ||
+				m.toolRetrieval == "client" && kind.Type == "function_call" && kind.Name == model.ToolSearchName ||
 				m.toolRetrieval != "" && (kind.Type == "thought" || kind.Type == "function_call" && kind.Signature != "") {
 				return nil, fmt.Errorf("google: retained tool retrieval replay: %w", model.ErrToolExposureResetUnsafe)
 			}

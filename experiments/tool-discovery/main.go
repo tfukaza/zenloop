@@ -176,6 +176,25 @@ func (t experimentTool) executeObject(c tool.Context, raw json.RawMessage) (out 
 		return nil, err
 	}
 	name := t.spec.Name
+	if name == model.ToolSearchName {
+		var query string
+		if err = json.Unmarshal(args["filter"], &query); err != nil {
+			return nil, err
+		}
+		var matches []string
+		for _, d := range s.catalog {
+			if d.Name == query {
+				return json.Marshal(map[string]any{"tools": []string{d.Name}})
+			}
+			if len(matches) < 20 && strings.Contains(strings.ToLower(d.Name+" "+d.Description), strings.ToLower(query)) {
+				matches = append(matches, d.Name)
+			}
+		}
+		if matches == nil {
+			matches = []string{}
+		}
+		return json.Marshal(map[string]any{"tools": matches})
+	}
 	if name == "search_tools" || name == "describe_tool" {
 		var query string
 		key := "filter"
@@ -258,6 +277,10 @@ func errorText(err error) string {
 	}
 	return err.Error()
 }
+func (s *state) productionSearch() tool.Tool {
+	return experimentTool{tool.Definition{Name: model.ToolSearchName, Description: "Find matching tool names in the store catalog.", Parameters: object(map[string]any{"filter": str()}, "filter")}, s}
+}
+
 func (s *state) tools() []tool.Tool {
 	result := []tool.Tool{experimentTool{tool.Definition{Name: "search_tools", Description: "Search catalog by substring of name/description. Exact canonical name activates the native tool for the next request; broad search does not activate. Empty filter lists all. Results are sorted and complete (at most 100).", Parameters: object(map[string]any{"filter": str()}, "filter"), OutputSchema: map[string]any{"type": "object"}}, s}}
 	if s.variant == "describe" {
@@ -493,7 +516,7 @@ func run() error {
 	defer os.RemoveAll(dir)
 	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: measured, SystemPrompt: prompt, MaxModelCalls: 12, MaxConcurrentTools: 4}, Tools: s.tools()}
 	if s.variant == "load" {
-		recipe.Tools = nil
+		recipe.Tools = []tool.Tool{s.productionSearch()}
 		for _, t := range s.tools() {
 			if t.Definition().Name != "search_tools" && t.Definition().Name != "describe_tool" {
 				recipe.DeferredTools = append(recipe.DeferredTools, sdk.DeferredTool{Tool: t})

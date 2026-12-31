@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -41,6 +42,8 @@ type ModelConfig struct {
 
 // Model is a stateless, concurrent-safe Claude adapter.
 type Model struct {
+	discovery             model.ToolDiscoveryMode
+	hybridSearch          bool
 	inputWindow           *conversation.InputWindow
 	client                wire.HTTP
 	name                  string
@@ -81,7 +84,11 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 	supportsDiscovery := direct && cfg.Model == "claude-sonnet-5-5"
 	hostedDiscovery := cfg.Discovery == model.ToolDiscoveryProvider || cfg.Discovery == "" && supportsDiscovery
 	switch cfg.Discovery {
-	case "", model.ToolDiscoveryZenLoop:
+	case "", model.ToolDiscoveryClient:
+	case model.ToolDiscoveryHybrid:
+		if !direct || !supportsHybridSearch(cfg.Model) {
+			return nil, fmt.Errorf("anthropic: hybrid tool discovery requires a supported direct Claude model")
+		}
 	case model.ToolDiscoveryProvider:
 		if !supportsDiscovery {
 			return nil, fmt.Errorf("anthropic: provider tool discovery requires direct claude-sonnet-5-5")
@@ -89,7 +96,8 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 	default:
 		return nil, fmt.Errorf("anthropic: unknown discovery mode %q", cfg.Discovery)
 	}
-	nativeToolLoading := cfg.Options.NativeToolLoading && supportsDiscovery
+	hybridSearch := cfg.Discovery == model.ToolDiscoveryHybrid
+	nativeToolLoading := cfg.Options.NativeToolLoading && supportsDiscovery && !hybridSearch
 	betas := append([]string(nil), cfg.Options.Betas...)
 	if nativeToolLoading && !slices.Contains(betas, "inline-tools-2026-09-15") {
 		betas = append(betas, "inline-tools-2026-09-15")
@@ -116,7 +124,7 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 		}
 	}
 	window := conversation.NewInputWindow(cfg.InputContextWindowTokens, maxTokens, transport.BaseURL, officialBaseURL, transport.Connection.Gateway != nil, cfg.Model, c.ModelInfo)
-	return &Model{
+	return &Model{discovery: cfg.Discovery, hybridSearch: hybridSearch,
 		inputWindow:           window,
 		client:                transport,
 		name:                  cfg.Model,
@@ -132,6 +140,20 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 	}, nil
 }
 
+func supportsHybridSearch(id string) bool {
+	for _, family := range []string{"claude-opus-", "claude-sonnet-", "claude-haiku-"} {
+		version, ok := strings.CutPrefix(id, family)
+		if ok {
+			major, rest, _ := strings.Cut(version, "-")
+			minor, _, _ := strings.Cut(rest, "-")
+			generation, _ := strconv.Atoi(major)
+			revision, _ := strconv.Atoi(minor)
+			return generation >= 5 || generation == 4 && revision >= 5
+		}
+	}
+	return strings.HasPrefix(id, "claude-fable-5") || strings.HasPrefix(id, "claude-mythos-5")
+}
+
 // ModelID returns the configured model identifier without performing I/O.
 func (m *Model) ModelID() string { return m.name }
 
@@ -139,14 +161,22 @@ func (m *Model) ModelID() string { return m.name }
 func (m *Model) ToolLoadingCapabilities() model.ToolLoadingCapabilities {
 	return model.ToolLoadingCapabilities{
 		InlineUpdates: m.nativeToolLoading,
+		HybridSearch:  m.hybridSearch,
 	}
 }
 
 // ToolHooks supplies placement rules for the selected Messages tool protocol.
 func (m *Model) ToolHooks() model.ToolHooks {
 	hooks := model.ToolHooks{
+		Discovery: m.discovery,
+		ValidateToolSession: func() (model.ToolSessionBinding, error) {
+			return model.ToolSessionBinding{Key: "anthropic client tool search", Value: fmt.Sprint(m.hybridSearch)}, nil
+		},
 		HostedDeferredSearch: func() bool { return m.hostedDiscovery },
 		ValidateProviderMCP:  m.validateProviderMCP,
+	}
+	if m.hybridSearch {
+		hooks.ProjectToolRequest = conversation.HybridTools
 	}
 	if m.nativeToolLoading || m.hostedDiscovery {
 		hooks.ProjectToolRequest = m.projectToolRequest
@@ -455,7 +485,7 @@ func (m *Model) function(d model.ToolDefinition) functionTool {
 	}
 	return functionTool{Name: d.Name(), Description: d.Description(),
 		InputSchema: parameters, Strict: m.strictTools,
-		Deferred: m.hostedDiscovery && d.Deferred()}
+		Deferred: (m.hostedDiscovery || m.hybridSearch) && d.Deferred()}
 }
 
 // input builds generation and counting input without intermediate JSON encoding.
@@ -472,6 +502,12 @@ func (m *Model) input(req model.Request) (map[string]any, int, error) {
 		return nil, 0, fmt.Errorf("anthropic: %w", err)
 	}
 
+	var catalog map[string]model.ToolDefinition
+	var baseline map[string]bool
+	if m.hybridSearch {
+		catalog = conversation.ToolCatalog(req)
+		baseline = conversation.BaselineSearchMatches(req, catalog)
+	}
 	fields := map[string]any{"model": m.name}
 	if !req.PreparedSystemPrompt().Empty() {
 		fields["system"] = []any{map[string]any{"type": "text", "text": req.PreparedSystemPrompt()}}
@@ -540,7 +576,17 @@ func (m *Model) input(req model.Request) (map[string]any, int, error) {
 			blocks := make([]any, 0, msg.ToolResults().Len())
 			for _, r := range msg.ToolResults().All() {
 				content := []any{map[string]any{"type": "text", "text": r.PreparedEnvelope()}}
-				if conversation.HasImages(r.Content()) {
+				if m.hybridSearch && r.Name() == model.ToolSearchName && !r.HasError() {
+					matches := conversation.SearchMatches(r, catalog)
+					if len(matches) > 0 {
+						content = make([]any, 0, len(matches))
+						for _, match := range matches {
+							content = append(content, map[string]any{"type": "tool_reference", "tool_name": match.Name()})
+						}
+					} else {
+						content = []any{map[string]any{"type": "text", "text": "No matching tools."}}
+					}
+				} else if conversation.HasImages(r.Content()) {
 					content = nativeContent.ToolResultParts(r)
 				}
 				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": conversation.ResultID(r), "content": content, "is_error": r.HasError()})
@@ -575,6 +621,9 @@ func (m *Model) input(req model.Request) (map[string]any, int, error) {
 	}
 	for _, d := range definitions.All() {
 		entry := m.function(d)
+		if baseline[d.Name()] {
+			entry.Deferred = false
+		}
 		if d.Deferred() {
 			entry.Description += descriptions[d.Name()]
 		}

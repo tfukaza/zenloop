@@ -41,6 +41,15 @@ type Context struct {
 	ResolveTool func(string) (Tool, bool)
 }
 
+// SearchResult is the required data returned by a tool registered as tool_search.
+// Tools contains up to MaxSearchMatches distinct, ordered canonical names.
+// Return an empty slice to represent no matches.
+type SearchResult struct {
+	Tools []string `json:"tools"`
+}
+
+const MaxSearchMatches = 20
+
 // Definition describes an executable tool. Schemas are snapshotted at registration;
 // callback captures remain application-owned and shared across agents.
 type Definition struct {

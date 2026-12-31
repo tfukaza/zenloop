@@ -34,7 +34,7 @@ Google hosted retrieval can defer the entire remote catalog. When ZenLoop owns t
 
 ### OpenRouter
 
-ZenLoop uses OpenRouter's Chat Completions endpoint and handles the MCP connection, authentication, and deferred discovery itself. Any MCP token goes directly from ZenLoop to the MCP endpoint. OpenRouter's hosted tool search on its Responses and Anthropic Messages endpoints searches function definitions supplied by the application. The application still runs those functions. [OpenRouter tool search](https://openrouter.ai/tool/tool-search/)
+ZenLoop uses OpenRouter’s Responses API and manages local MCP connections and authentication. MCP credentials go directly to the MCP server. Deferred MCP function definitions can be loaded by the client or through hybrid discovery on eligible OpenRouter routes. [OpenRouter client-side tool search](https://openrouter.ai/docs/guides/features/server-tools/tool-search#client-side-tool-search)
 
 ### Other providers
 

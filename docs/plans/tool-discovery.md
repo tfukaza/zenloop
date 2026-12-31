@@ -1,10 +1,9 @@
 # OpenRouter Responses and hybrid tool discovery
 
-Replace ZenLoop’s OpenRouter Chat Completions adapter with Responses, then add
-hybrid discovery for OpenAI, Anthropic, Google Gemini, and OpenRouter. Both
-phases are open. OpenRouter still calls Chat Completions. Gemini already has
-native client retrieval behind `discovery: zenloop` and `native_tool_loading`,
-using the SDK’s built-in `search_tools`.
+OpenRouter now uses Responses. Developer-defined client discovery and all four
+hybrid adapters are implemented and covered by local HTTP fixtures. Live
+OpenRouter route and account qualification remains pending. The adapter keeps
+hybrid as an explicit preview selection. See [live OpenRouter follow-up](#live-openrouter-follow-up).
 
 Both phases follow the [greenfield cutover rule](../../AGENTS.md).
 
@@ -31,15 +30,19 @@ Both phases follow the [greenfield cutover rule](../../AGENTS.md).
    OpenRouter routes. Run a separate live probe for the complete client-search
    exchange. Verify the search declaration, emitted call type and ID, schema
    loading with `tool_search_output`, and continuation after SDK compaction.
-   The docs describe the result item. The probe must establish which
-   declaration and call sequence works on each tested route and account before
-   phase 2 enables hybrid mode for OpenRouter.
+   The adapter follows the documented OpenRouter Responses path with a loaded
+   `tool_search` function, its normal result, and a client
+   `tool_search_output` carrying the matched schemas. The paid probe pins one
+   upstream route. An OpenRouter API credential and a model/route pair are
+   required to run it. Verify account admission separately. An upstream route
+   can return a successful exchange even when OpenRouter sends deferred
+   definitions up front.
    [OpenRouter client-side search](https://openrouter.ai/docs/guides/features/server-tools/tool-search#client-side-tool-search)
 
 **Acceptance.** Generation, image input, structured output, ordinary tool
 calls, and portable deferred loading work through `/responses`. A new Responses
 session can resume from its own checkpoint. The old OpenRouter wire path and
-fixtures are removed. The probe records which routes qualify for phase 2.
+fixtures are removed. The live probe is checked in. No account or route has been qualified in this workspace.
 Update the Go and YAML examples and the public provider, tool discovery, and
 MCP docs with the endpoint cutover.
 
@@ -102,7 +105,7 @@ Update recipes and fixtures that relied on the injected implementation.
 | Gemini Interactions | Adapt the existing client retrieval path to the registered tool. Return full function definitions in `function_result.result`. [Gemini tool retrieval](https://aistudio.google.com/docs/tool-retrieval#client-side) |
 | OpenAI Responses | Declare client-executed `tool_search`, dispatch `tool_search_call` to the registered tool, and return full definitions in `tool_search_output` under the original call ID. [OpenAI tool search](https://developers.openai.com/api/docs/guides/tools-tool-search#client-executed-tool-search) |
 | Anthropic Messages | Declare `tool_search` as a direct function. Include eligible deferred definitions in `tools` and return `tool_reference` blocks in the search tool’s result. [Anthropic custom tool search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool#custom-tool-search-implementation) |
-| OpenRouter Responses | Use the client search exchange qualified in phase 1. Return full definitions in `tool_search_output` on qualified routes. [OpenRouter client-side search](https://openrouter.ai/docs/guides/features/server-tools/tool-search#client-side-tool-search) |
+| OpenRouter Responses | Use the Responses client-side preview exchange. Return full definitions in `tool_search_output` on qualified routes. [OpenRouter client-side search](https://openrouter.ai/docs/guides/features/server-tools/tool-search#client-side-tool-search) |
 
 Extend the existing [tool replay timeline](../../sdk/internal/toolreplay/replay.go)
 and [compaction exposure handling](../../sdk/compaction/tool_exposures.go).
@@ -119,4 +122,23 @@ client discovery and rejection of explicit `hybrid` on an unsupported
 binding. Update the Go and YAML examples, the public provider table, and the
 deferred-discovery reference in the same change.
 
-Run the relevant checks before closing each phase.
+## Verification
+
+The SDK, Code, and experiment tests cover the cutover and local hybrid
+exchanges. The cross-provider fixture tests search, invocation, checkpoint
+restore, compacted exposures, and revocation.
+
+### Live OpenRouter follow-up
+
+- [ ] Run the live Responses smoke test for ordinary generation and a multi-turn tool exchange.
+- [ ] Run the hybrid probe below for each target route. Confirm the account is enrolled in client-side deferral, verify that deferred schemas are withheld and then loaded through `tool_search_output`, and check continuation after compaction.
+- [ ] Record the tested model IDs, upstream routes, and results here before promoting hybrid discovery beyond preview.
+
+```sh
+ZENLOOP_LIVE_TESTS=1 \
+ZENLOOP_OPENROUTER_MODEL='model-id' \
+ZENLOOP_OPENROUTER_ROUTE='upstream-route' \
+go test ./code/internal/integration -run TestLiveOpenRouterHybridSearch -v
+```
+
+Supply `OPENROUTER_API_KEY` through the environment before running the probe.

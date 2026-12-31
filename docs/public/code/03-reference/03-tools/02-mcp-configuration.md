@@ -46,10 +46,15 @@ mcp:
 root:
   mcp_servers:
     - name: notes
+      exposure: direct
     - name: reference
       exposure: direct
   tools: [read, write, edit, bash, search, glob]
 ```
+
+This CLI example exposes both servers directly. For deferred MCP tools, use a
+model with provider discovery or supply `tool_search` through Code’s Go host
+bindings. [Deferred tool discovery](../../../adk/03-reference/01-capabilities/02-deferred-tool-discovery.md)
 
 ## Remote credentials
 

@@ -17,6 +17,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
 	"github.com/tfukaza/zenloop/sdk/internal/prompt"
+	"github.com/tfukaza/zenloop/sdk/internal/tools"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -301,14 +302,8 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 			hasDeferred = hasDeferred || base.deferredNames[name]
 		}
 		if !hasDeferred && len(base.deferredNames) > 0 {
-			for _, name := range discoveryToolNames {
-				registered := false
-				for _, candidate := range recipe.Tools {
-					registered = registered || candidate.Definition().Name == name
-				}
-				if !registered {
-					delete(recipe.Capabilities.Tools, name)
-				}
+			if !slices.ContainsFunc(recipe.Tools, func(t tool.Tool) bool { return t.Definition().Name == tools.LoadName }) {
+				delete(recipe.Capabilities.Tools, tools.LoadName)
 			}
 		}
 		if err := applyExecutionUpdates(recipe, patch.Execution); err != nil {
@@ -386,6 +381,19 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 	}
 	next := *base
 	if patch.Parameters.Model != nil {
+		var search tool.Tool
+		for _, candidate := range base.catalogTools {
+			if candidate.Definition().Name == model.ToolSearchName {
+				search = candidate
+				break
+			}
+		}
+		if err := validateDiscovery(parameters.Model, search, base.deferredNames, base.selected.Tools); err != nil {
+			return nil, err
+		}
+		if err := providerbinding.ValidateMCP(parameters.Model, base.providerMCP); err != nil {
+			return nil, err
+		}
 		next.toolBinding, err = providerbinding.ValidateToolSession(parameters.Model)
 		if err != nil {
 			return nil, err

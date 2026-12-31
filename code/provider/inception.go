@@ -16,6 +16,7 @@ func init() {
 		func(settings ModelSettings, options inception.Options) inception.ModelConfig {
 			return inception.ModelConfig{
 				Options:                  options,
+				Discovery:                settings.Discovery,
 				ReasoningEffort:          settings.ReasoningEffort,
 				Model:                    settings.ID,
 				MaxOutputTokens:          settings.MaxOutputTokens,

@@ -9,13 +9,12 @@ import (
 // ToolLoadingCapabilities describes the tool protocols enabled on a selected model.
 type ToolLoadingCapabilities struct {
 	InlineUpdates       bool
-	ClientSearch        bool
+	HybridSearch        bool
 	RetainToolExposures bool
 }
 
-// ClientSearchToolName is the SDK-declared search tool that a ClientSearch model
-// runs as client-side retrieval. Its results return definitions in SchemaTools.
-const ClientSearchToolName = "search_tools"
+// ToolSearchName is the reserved name for the developer's discovery tool.
+const ToolSearchName = "tool_search"
 
 // ToolSessionBinding is an adapter's immutable tool protocol for one session.
 // An empty key leaves the session unbound. The SDK compares values for the same
@@ -27,6 +26,7 @@ type ToolSessionBinding struct {
 // ToolHooks describes optional, model-scoped tool protocol callbacks. Hooks
 // must be safe for concurrent use and must not perform I/O or change history.
 type ToolHooks struct {
+	Discovery           ToolDiscoveryMode
 	ValidateProviderMCP func([]ProviderMCP) error
 	// HostedDeferredSearch reports whether the provider owns deferred discovery.
 	HostedDeferredSearch func() bool

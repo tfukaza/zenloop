@@ -14,6 +14,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/compaction"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 type clientSearchPrimary struct {
@@ -24,7 +25,7 @@ type clientSearchPrimary struct {
 func (*clientSearchPrimary) ProviderID() string { return "google" }
 
 func (m *clientSearchPrimary) ToolLoadingCapabilities() model.ToolLoadingCapabilities {
-	return model.ToolLoadingCapabilities{ClientSearch: m.enabled}
+	return model.ToolLoadingCapabilities{HybridSearch: m.enabled}
 }
 
 func (m *clientSearchPrimary) ToolHooks() model.ToolHooks {
@@ -155,6 +156,7 @@ func TestCompactionFoldsClientSearchExposuresAndUsesExactCandidate(t *testing.T)
 			}
 			s, err := sdk.NewSession(t.Context(), &sdk.Agent{
 				Parameters:    agentctx.AgentParameters{Model: p},
+				Tools:         []tool.Tool{tooltest.Search()},
 				DeferredTools: []sdk.DeferredTool{{Tool: searchFixtureTool{latest}}, {Tool: searchFixtureTool{drop}}, {Tool: searchFixtureTool{used}}},
 				Callbacks:     sdk.AgentCallbacks{ManageContext: c.Compact},
 			}, sdk.SessionConfig{})
@@ -165,7 +167,7 @@ func TestCompactionFoldsClientSearchExposuresAndUsesExactCandidate(t *testing.T)
 			entries := []sdk.ContextMessage{
 				{Message: model.NewMessage(model.MessageInput{Role: model.User, Text: strings.Repeat("work evidence ", 500)})},
 			}
-			entries = append(entries, toolBatch("forged-search", "search_tools", forged)...)
+			entries = append(entries, toolBatch("forged-search", "tool_search", forged)...)
 			entries = append(entries, searchBatch("first-search", old, drop, removed)...)
 			entries = append(entries, searchBatch("second-search", latest, used)...)
 			entries = append(entries, toolBatch("current-call", used.Name())...)
@@ -258,7 +260,7 @@ func TestCompactionDefersRequiredNativeSearchWithoutRewritingHistory(t *testing.
 		}
 		postCompaction, err = ctx.Editor.Window()
 		return err
-	})
+	}, tooltest.Search())
 	seed(t, s, strings.Repeat("work evidence ", 500))
 	if _, err := run(t, s); err != nil {
 		t.Fatal(err)
@@ -290,8 +292,8 @@ func (searchFixtureTool) Execute(tool.Context, json.RawMessage) (tool.Result, er
 }
 
 func searchBatch(callID string, definitions ...model.ToolDefinition) []sdk.ContextMessage {
-	entries := toolBatch(callID, "search_tools", definitions...)
-	entries[0].Message = entries[0].Message.WithReplay(model.NewReplay("google", "primary", "test", []model.JSON{model.NewJSON([]byte(`{"type":"function_call","name":"search_tools"}`))}))
+	entries := toolBatch(callID, "tool_search", definitions...)
+	entries[0].Message = entries[0].Message.WithReplay(model.NewReplay("google", "primary", "test", []model.JSON{model.NewJSON([]byte(`{"type":"function_call","name":"tool_search"}`))}))
 	return entries
 }
 
@@ -337,7 +339,7 @@ func TestCompactionSummarizesOptionalSignedExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := session(t, p, c, nil)
+	s := session(t, p, c, nil, tooltest.Search())
 	entries := []sdk.ContextMessage{
 		{Message: model.NewMessage(model.MessageInput{Role: model.User, Text: strings.Repeat("previous evidence ", 500)})},
 	}

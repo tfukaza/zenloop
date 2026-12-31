@@ -275,7 +275,7 @@ func TestCLIConfigAndRootOnlyOverrides(t *testing.T) {
 
 func TestCLISystemPromptSectionsReplaceConfiguredSections(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\nname: catalog-fixture-agent\nsystem_prompt: Fixture guidance\nsystem_prompt_sections: [skills]\ntools: []\ndeferred_tools: [{name: read, mode: suggested}]\nskills: [fixture-catalog-skill]\n")
+	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\nname: catalog-fixture-agent\nsystem_prompt: Fixture guidance\nsystem_prompt_sections: [skills]\ntools: []\nskills: [fixture-catalog-skill]\n")
 	writeHarnessFile(t, dir, "skills/fixture-catalog-skill/SKILL.md", "---\nname: fixture-catalog-skill\ndescription: Fixture skill\n---\nPRIVATE")
 	for _, tc := range []struct {
 		name      string
@@ -300,7 +300,6 @@ func TestCLISystemPromptSectionsReplaceConfiguredSections(t *testing.T) {
 					}
 					value := text.String()
 					if strings.Contains(value, "catalog-fixture-agent") != tc.identity ||
-						!strings.Contains(value, "read") ||
 						strings.Contains(value, "fixture-catalog-skill") != tc.skill ||
 						strings.Contains(value, "PRIVATE") {
 						t.Errorf("unexpected startup context: %s", value)

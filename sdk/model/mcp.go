@@ -13,8 +13,10 @@ import (
 type ToolDiscoveryMode string
 
 const (
-	// ToolDiscoveryZenLoop keeps search in ZenLoop.
-	ToolDiscoveryZenLoop ToolDiscoveryMode = "zenloop"
+	// ToolDiscoveryClient searches and loads tools through the agent.
+	ToolDiscoveryClient ToolDiscoveryMode = "client"
+	// ToolDiscoveryHybrid searches through the agent and loads through the provider.
+	ToolDiscoveryHybrid ToolDiscoveryMode = "hybrid"
 	// ToolDiscoveryProvider delegates search to the provider.
 	ToolDiscoveryProvider ToolDiscoveryMode = "provider"
 )
@@ -22,7 +24,7 @@ const (
 // Validate checks a discovery mode. Empty uses hosted search when supported.
 func (m ToolDiscoveryMode) Validate() error {
 	switch m {
-	case "", ToolDiscoveryZenLoop, ToolDiscoveryProvider:
+	case "", ToolDiscoveryClient, ToolDiscoveryHybrid, ToolDiscoveryProvider:
 		return nil
 	default:
 		return fmt.Errorf("unknown tool discovery mode %q", m)

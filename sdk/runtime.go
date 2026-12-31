@@ -163,7 +163,7 @@ func (a *Session) definitionFacts(d *preparedDefinition, loaded map[string]bool)
 func (a *Session) runtimeFacts(d *preparedDefinition) map[string]RuntimeCatalogFact {
 	a.mu.Lock()
 	loaded := a.loadedToolsForLocked(d)
-	if len(d.suggestedNames) != 0 && model.ToolLoadingCapabilitiesOf(d.parameters.Model).ClientSearch {
+	if len(d.suggestedNames) != 0 && model.ToolLoadingCapabilitiesOf(d.parameters.Model).HybridSearch {
 		if loaded == nil {
 			loaded = make(map[string]bool)
 		}

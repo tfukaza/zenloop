@@ -9,14 +9,15 @@ defaults apply to root agents, subagents, and provider-native proxy connections.
 | Provider | Default behavior |
 | --- | --- |
 | Anthropic | Explicit `cache_control: {type: ephemeral}` with the service's five-minute TTL. |
-| OpenAI | Automatic implicit caching; no extra request fields required. |
+| OpenAI | Automatic implicit caching with Responses. |
+| OpenRouter | Caching follows the selected upstream route on Responses. |
 | Google | Automatic implicit caching on supported stateless Interactions requests. |
 | Inception | Automatic prefix caching; no extra request fields required. |
 
 Caching requires a matching prefix, a supported model, sufficient input length,
 and an unexpired service-side entry. Enabling caching does not guarantee a hit.
-OpenAI Responses and Google Interactions retain `store=false`: storing a
-server-managed conversation is separate from caching its input prefix.
+OpenAI Responses, OpenRouter Responses, and Google Interactions use `store=false`.
+The provider can still cache the input prefix.
 
 ### Anthropic overrides
 

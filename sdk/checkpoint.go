@@ -143,14 +143,15 @@ type checkpointReplay struct {
 }
 
 type checkpointMessageJSON struct {
-	ID            MessageID            `json:"id"`
-	Kind          string               `json:"kind,omitempty"`
-	Message       model.Message        `json:"message"`
-	Replay        *checkpointReplay    `json:"replay,omitempty"`
-	Runtime       RuntimeContextRecord `json:"runtime,omitzero"`
-	RunScope      string               `json:"run_scope,omitempty"`
-	ToolState     *toolreplay.State    `json:"tool_state,omitempty"`
-	ToolExposures []ToolExposure       `json:"tool_exposures,omitempty"`
+	ID              MessageID            `json:"id"`
+	Kind            string               `json:"kind,omitempty"`
+	Message         model.Message        `json:"message"`
+	Replay          *checkpointReplay    `json:"replay,omitempty"`
+	ProviderCallIDs map[string]string    `json:"provider_call_ids,omitempty"`
+	Runtime         RuntimeContextRecord `json:"runtime,omitzero"`
+	RunScope        string               `json:"run_scope,omitempty"`
+	ToolState       *toolreplay.State    `json:"tool_state,omitempty"`
+	ToolExposures   []ToolExposure       `json:"tool_exposures,omitempty"`
 }
 
 // MarshalJSON encodes the replay independently of the display message.
@@ -162,6 +163,14 @@ func (m CheckpointMessage) MarshalJSON() ([]byte, error) {
 			blocks = append(blocks, block)
 		}
 		out.Replay = &checkpointReplay{replay.Provider(), replay.Model(), replay.Endpoint(), blocks}
+	}
+	for _, call := range m.Message.ToolCalls().All() {
+		if id := call.ProviderID(); id != "" {
+			if out.ProviderCallIDs == nil {
+				out.ProviderCallIDs = make(map[string]string)
+			}
+			out.ProviderCallIDs[call.ID()] = id
+		}
 	}
 	return json.Marshal(out)
 }
@@ -177,6 +186,13 @@ func (m *CheckpointMessage) UnmarshalJSON(data []byte) error {
 			return errors.New("checkpoint replay provider is required")
 		}
 		in.Message = in.Message.WithReplay(model.NewReplay(r.Provider, r.Model, r.Endpoint, r.Blocks))
+	}
+	if len(in.ProviderCallIDs) > 0 {
+		calls := make([]model.ToolCall, in.Message.ToolCalls().Len())
+		for i, call := range in.Message.ToolCalls().All() {
+			calls[i] = call.WithIdentity(call.ID(), in.ProviderCallIDs[call.ID()])
+		}
+		in.Message = in.Message.WithToolCalls(calls)
 	}
 	in.Runtime.runID = in.RunScope
 	*m = CheckpointMessage{ID: in.ID, Kind: in.Kind, Message: in.Message, Runtime: in.Runtime, toolState: in.ToolState, toolExposures: in.ToolExposures}

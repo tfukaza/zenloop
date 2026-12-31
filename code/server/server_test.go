@@ -469,7 +469,7 @@ func (snapshotCatalog) Server(name string) (mcpcatalog.Server, bool) {
 func TestMCPStartupUsesOneSnapshot(t *testing.T) {
 	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
 	const endpoint = "https://original.example.test/mcp"
-	cfg := testProjectConfig(t, "token", fakeModel{}, "mcp:\n  servers:\n    tracker: {url: "+endpoint+"}\ndefaults:\n  model: {id: fake}\n  mcp_servers: [{name: tracker}]\n")
+	cfg := testProjectConfig(t, "token", fakeModel{}, "mcp:\n  servers:\n    tracker: {url: "+endpoint+"}\ndefaults:\n  model: {id: fake}\n  mcp_servers: [{name: tracker, exposure: direct}]\n")
 	// Explicitly register spawn_agent by assigning a file-defined child.
 	path := filepath.Join(cfg.WorkingDir, ".zenloop", "config.yaml")
 	initial, err := os.ReadFile(path)

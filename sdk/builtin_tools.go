@@ -68,17 +68,10 @@ var builtinTools = []builtinTool{
 		bind:    func(s builtinSources) (tool.Tool, error) { return s.skills.LoadTool(), nil },
 	},
 	{
-		name:    tools.SearchName,
-		present: func(c builtinConditions) bool { return c.deferredTools },
-		bind: func(s builtinSources) (tool.Tool, error) {
-			return discoveryTool{kind: tools.SearchName, agent: s.discoveryAgent}, nil
-		},
-	},
-	{
 		name:    tools.LoadName,
 		present: func(c builtinConditions) bool { return c.deferredTools },
 		bind: func(s builtinSources) (tool.Tool, error) {
-			return discoveryTool{kind: tools.LoadName, agent: s.discoveryAgent}, nil
+			return loadTools{agent: s.discoveryAgent}, nil
 		},
 	},
 	{

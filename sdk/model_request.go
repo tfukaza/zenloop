@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/tfukaza/zenloop/sdk/internal/request"
@@ -47,14 +48,21 @@ func (a *Session) composeSystemPrompt(ctx context.Context, run *sessionTask, cal
 }
 
 func (a *Session) nativeToolDefinitions(d *preparedDefinition, c tool.DescriptionContext) ([]model.ToolDefinition, error) {
-	if len(d.deferredNames) == 0 {
+	if len(d.deferredNames) == 0 && !d.selected.Tools[model.ToolSearchName] {
 		return d.tools.ResolveDefinitions(c)
 	}
-	return request.ToolDefinitions(c, d.parameters.Model, d.tools, d.deferredNames, a.deferredExposure(d), func() map[string]uint64 {
+	definitions, err := request.ToolDefinitions(c, d.parameters.Model, d.tools, d.deferredNames, a.deferredExposure(d), func() map[string]uint64 {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return maps.Clone(a.definition.toolExposureVersions)
 	})
+	if err != nil {
+		return nil, err
+	}
+	if d.selected.Tools[model.ToolSearchName] && !slices.ContainsFunc(definitions, func(t model.ToolDefinition) bool { return t.Name() == model.ToolSearchName }) {
+		return nil, fmt.Errorf("tool_search must be visible to the model")
+	}
+	return definitions, nil
 }
 
 func projectContextWindow(m model.Model, template model.RequestInput, window ContextWindow) model.Request {
@@ -64,13 +72,13 @@ func projectContextWindow(m model.Model, template model.RequestInput, window Con
 	caps := model.ToolLoadingCapabilitiesOf(m)
 	hosted := model.HostedDeferredSearch(m)
 	identity := model.IdentityOf(m)
-	tracksTools := caps.InlineUpdates || hosted || caps.ClientSearch
+	tracksTools := caps.InlineUpdates || hosted || caps.HybridSearch
 	var timeline toolreplay.Timeline
 	var baseline strings.Builder
 	for i, entry := range window.All() {
 		if tracksTools {
 			timeline.Add(entry.toolState, identity, len(template.Messages))
-			if i > 0 && caps.ClientSearch && entry.Message.Role() == model.Tool {
+			if i > 0 && caps.HybridSearch && entry.Message.Role() == model.Tool {
 				unit := ContextUnit{messages: model.NewList(window.messages[i-1 : i+1])}
 				for _, exposure := range unit.clientToolExposures() {
 					if exposure.matches(identity) {

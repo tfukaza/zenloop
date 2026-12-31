@@ -25,7 +25,7 @@ func TestNativeProxyAdapters(t *testing.T) {
 		"anthropic":  {"v1/messages", "v1/messages/count_tokens", `{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}`},
 		"google":     {"v1beta/interactions", "", `{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"done"}]}]}`},
 		"inception":  {"chat/completions", "", `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`},
-		"openrouter": {"chat/completions", "", `{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`},
+		"openrouter": {"responses", "", `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}`},
 	}
 	for _, adapter := range generationAdapters() {
 		a := routes[adapter.name]

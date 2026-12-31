@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
@@ -29,6 +30,18 @@ func (t Fixture) Execute(ctx tool.Context, args json.RawMessage) (tool.Result, e
 	}
 	data, err := t.Fn(ctx, args)
 	return tool.Result{Data: data}, err
+}
+
+// Search returns a developer search fixture with a fixed list of matches.
+func Search(names ...string) Fixture {
+	if names == nil {
+		names = []string{}
+	}
+	data, _ := json.Marshal(tool.SearchResult{Tools: names})
+	return Fixture{
+		Spec: tool.Definition{Name: model.ToolSearchName, Description: "Find matching fixture tools.", Parameters: map[string]any{"type": "object"}},
+		Fn:   func(tool.Context, json.RawMessage) (json.RawMessage, error) { return bytes.Clone(data), nil },
+	}
 }
 
 // Context opens dir as a session workspace that is closed when the test ends. The

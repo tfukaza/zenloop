@@ -38,9 +38,9 @@ type Session struct {
 
 	// With both locks held, the runtime lock comes first.
 	mu               sync.Mutex
-	state            lifecycle.State
-	currentTask      *sessionTask
-	reserved         bool // An operation holds exclusive access outside a running task.
+	state            lifecycle.State // Current state of the agent session
+	currentTask      *sessionTask    // Currently running task, nil if no active task
+	reserved         bool            // An operation holds exclusive access outside a running task.
 	activities       map[AgentActivity]int
 	definition       agentDefinitionState
 	conversation     agentConversation

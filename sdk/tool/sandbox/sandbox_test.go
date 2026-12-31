@@ -524,7 +524,7 @@ func TestAgentBridgeUsesPolicyAndHooksWithoutNativeLoading(t *testing.T) {
 			var mu sync.Mutex
 			before, after := map[string]int{}, map[string]int{}
 			identityError := ""
-			agent := &sdk.Agent{DeferredTools: []sdk.DeferredTool{{Tool: lookup}, {Tool: blocked}}, Tools: []tool.Tool{executor.CodeTool()},
+			agent := &sdk.Agent{DeferredTools: []sdk.DeferredTool{{Tool: lookup}, {Tool: blocked}}, Tools: []tool.Tool{tooltest.Search(), executor.CodeTool()},
 				Callbacks: sdk.AgentCallbacks{
 					BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 						mu.Lock()

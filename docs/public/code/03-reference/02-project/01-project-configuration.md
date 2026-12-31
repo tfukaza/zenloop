@@ -97,13 +97,13 @@ defaults:
     - name: internal_catalog
 ```
 
-Both lists use the same tool registry. Register each name once. Supported direct models default to hosted search. Other bindings use ZenLoop search. Set `model.discovery: zenloop` to keep discovery in ZenLoop. With that setting, `model.options.native_tool_loading: true` enables supported inline updates or Google client retrieval. Use `tool_namespaces` to group assigned tools for search. See
+Both lists use the same tool registry. Register each name once. Eligible direct models default to provider discovery. For portable discovery, set `model.discovery: client` and select the host’s `tool_search` in `tools`. Use `model.discovery: hybrid` to load search matches through an eligible provider. Client and hybrid modes require the host to register `tool_search` through Go bindings. Use `tool_namespaces` to group assigned tools. See
 [Deferred tool discovery](../../../adk/03-reference/01-capabilities/02-deferred-tool-discovery.md).
 
 
 ### OpenRouter routing
 
-OpenRouter is available as `openrouter` in default builds and through the
+The OpenRouter Responses adapter is available as `openrouter` in default builds and through the
 `zenloop_openrouter` provider build tag. Set `OPENROUTER_API_KEY` before running.
 For example, `.zenloop/config.yaml` can select an OpenRouter model and routing policy:
 

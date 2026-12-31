@@ -26,6 +26,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/provider/google"
 	"github.com/tfukaza/zenloop/sdk/provider/inception"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
+	"github.com/tfukaza/zenloop/sdk/provider/openrouter"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
@@ -69,6 +70,13 @@ func TestLiveProviders(t *testing.T) {
 		{"inception", "ZENLOOP_INCEPTION_MODEL", false, func(connection provider.ConnectionConfig, id string) (model.Model, error) {
 			summary, wait := true, true
 			return bindInceptionModel(inception.ClientConfig{Connection: connection}, inception.ModelConfig{Model: id, MaxOutputTokens: 4096, Options: inception.Options{ReasoningSummary: &summary, ReasoningSummaryWait: &wait}, ReasoningEffort: "low"})
+		}},
+		{"openrouter", "ZENLOOP_OPENROUTER_MODEL", false, func(connection provider.ConnectionConfig, id string) (model.Model, error) {
+			client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: connection})
+			if err != nil {
+				return nil, err
+			}
+			return client.SelectModel(openrouter.ModelConfig{Model: id, MaxOutputTokens: 2048})
 		}},
 	} {
 		t.Run(vendor.name, func(t *testing.T) {
@@ -242,11 +250,11 @@ func TestLiveGoogleToolResultImageRestart(t *testing.T) {
 	connection := liveEnvironmentConnection(t, "google")
 	// Native tool loading binds for every model and reports whether this one
 	// supports Google tool retrieval, which the prefix restart requires.
-	probe, err := bindGoogleModel(google.ClientConfig{Connection: connection}, google.ModelConfig{Model: id, Options: google.Options{NativeToolLoading: true}})
+	probe, err := bindGoogleModel(google.ClientConfig{Connection: connection}, google.ModelConfig{Model: id, Discovery: model.ToolDiscoveryHybrid})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !model.ToolLoadingCapabilitiesOf(probe).ClientSearch {
+	if !model.ToolLoadingCapabilitiesOf(probe).HybridSearch {
 		t.Skipf("%s has no Google tool retrieval, so no prefix restart; set ZENLOOP_GOOGLE_MODEL to a model that supports it", id)
 	}
 	m, err := bindGoogleModel(google.ClientConfig{Connection: connection},
@@ -309,5 +317,99 @@ func TestLiveGoogleToolResultImageRestart(t *testing.T) {
 	t.Logf("model=%s stop=%s reply=%q", id, out.StopReason, out.Message.Text())
 	if !strings.Contains(strings.ToLower(out.Message.Text()), "green") {
 		t.Fatalf("reply does not name the image color: %q", out.Message.Text())
+	}
+}
+
+// TestLiveOpenRouterHybridSearch checks the search exchange on a pinned
+// route, including continuation with a compacted exposure. Confirm account
+// admission separately because the gateway can expose schemas up front.
+func TestLiveOpenRouterHybridSearch(t *testing.T) {
+	if os.Getenv("ZENLOOP_LIVE_TESTS") != "1" {
+		t.Skip("set ZENLOOP_LIVE_TESTS=1 to enable paid API smoke tests")
+	}
+	id, route := os.Getenv("ZENLOOP_OPENROUTER_MODEL"), os.Getenv("ZENLOOP_OPENROUTER_ROUTE")
+	if id == "" || route == "" {
+		t.Skip("set ZENLOOP_OPENROUTER_MODEL and ZENLOOP_OPENROUTER_ROUTE")
+	}
+	client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: liveEnvironmentConnection(t, "openrouter")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := client.SelectModel(openrouter.ModelConfig{
+		Model: id, Discovery: model.ToolDiscoveryHybrid, MaxOutputTokens: 2048,
+		Options: openrouter.Options{Provider: &openrouter.ProviderOptions{
+			Only: []string{route}, AllowFallbacks: new(false), RequireParameters: new(true),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "lookup_fixture"
+	search := tooltest.Search(name)
+	var searches, calls atomic.Int32
+	search.Spec.Callbacks.AfterCall = []tool.AfterCallCallback{func(c tool.CallResultContext) {
+		if c.Invoked && c.Err == nil {
+			searches.Add(1)
+		}
+	}}
+	lookup := tooltest.Fixture{
+		Spec: tool.Definition{Name: name, Description: "Get the verification token.", Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema()},
+		Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+			calls.Add(1)
+			return tool.Text("zenloop-router-verified"), nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	session, err := sdk.NewSession(ctx, &sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: m, MaxModelCalls: 4},
+		Tools:      []tool.Tool{search}, DeferredTools: []sdk.DeferredTool{{Tool: lookup}},
+	}, sdk.SessionConfig{WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close(context.Background()) })
+	run := func(prompt string) {
+		t.Helper()
+		if err := session.Start(prompt); err != nil {
+			t.Fatal(err)
+		}
+		result, err := session.Wait(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.StopReason != model.Complete {
+			t.Fatalf("route stopped early: %v", result.StopReason)
+		}
+	}
+	run("Call tool_search to discover the verification tool, invoke the returned tool, then reply with its token.")
+	if searches.Load() < 1 || calls.Load() != 1 {
+		t.Fatalf("client discovery failed on %s/%s: %d searches and %d lookups", id, route, searches.Load(), calls.Load())
+	}
+	if err := session.EditContext(ctx, func(c sdk.ContextEditContext) error {
+		window, err := c.Editor.Window()
+		if err != nil {
+			return err
+		}
+		cursor, err := window.UnitCursor()
+		if err != nil {
+			return err
+		}
+		for unit, ok := cursor.Prev(); ok; unit, ok = cursor.Prev() {
+			if exposures := unit.ToolExposures(); len(exposures) != 0 {
+				return c.Editor.Replace(sdk.NewContextWindow(sdk.ContextWindowInput{
+					Messages:      []sdk.ContextMessage{{Message: model.NewMessage(model.MessageInput{Role: model.User, Text: "The verification tool was found earlier."})}},
+					ToolExposures: exposures, ResetToolTimeline: true,
+				}))
+			}
+		}
+		return fmt.Errorf("the search did not produce a persistent exposure")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := searches.Load()
+	run("The lookup_fixture tool is already available. Invoke it again and reply with its token.")
+	if calls.Load() != 2 || searches.Load() != before {
+		t.Fatalf("compacted exposure failed on %s/%s: %d searches and %d lookups", id, route, searches.Load(), calls.Load())
 	}
 }

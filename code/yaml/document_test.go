@@ -68,7 +68,7 @@ compaction:
   timeout: 45s
   prompt: Summarize.
   model:
-    discovery: zenloop
+    discovery: client
     reasoning_effort: minimal
     effort: low
     thinking_level: high
@@ -182,7 +182,7 @@ func TestDefinitionSchemaKeys(t *testing.T) {
 			KeepRecentMessages: new(4), SummaryTokens: new(int64(2000)), MaxSummaryCalls: new(3),
 			SummaryInputWindowTokens: new(int64(48000)), Timeout: new(45 * time.Second), Prompt: new("Summarize."),
 			Model: agentrecipe.ModelOverrides{
-				Discovery: new(model.ToolDiscoveryZenLoop), ReasoningEffort: new("minimal"), Effort: new("low"), ThinkingLevel: new("high"),
+				Discovery: new(model.ToolDiscoveryClient), ReasoningEffort: new("minimal"), Effort: new("low"), ThinkingLevel: new("high"),
 				Options: map[string]any{"seed": 9}, Client: new("anthropic"), ID: new("summarizer"),
 				MaxOutputTokens: new(1024), InputContextWindowTokens: new(int64(50000)),
 			},

@@ -54,7 +54,7 @@ func TestAdaptersProjectToolContentWithoutStructuredSecrets(t *testing.T) {
 					reply = `{"type":"message","role":"assistant","content":[],"stop_reason":"end_turn","usage":{}}`
 				case "google":
 					reply = `{"status":"completed","steps":[],"usage":{}}`
-				case "inception", "openrouter":
+				case "inception":
 					reply = `{"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`
 				}
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(reply)), Request: r}, nil
@@ -168,7 +168,7 @@ func historyAdapters(t testing.TB) []historyAdapter {
 		"anthropic":  fmt.Sprintf(`{"stop_reason":"tool_use","content":[{"type":"thinking","thinking":"private-thought","signature":"never-transfer"},{"type":"text","text":"visible answer","future":"native-only"},{"type":"tool_use","id":"unsafe|id","name":"echo","input":%s}]}`, args),
 		"google":     fmt.Sprintf(`{"status":"requires_action","steps":[{"type":"thought","signature":"never-transfer","summary":[{"type":"text","text":"private-thought"}]},{"type":"model_output","content":[{"type":"text","text":"visible answer"}],"future":"native-only"},{"type":"function_call","id":"unsafe|id","name":"echo","arguments":%s}]}`, args),
 		"inception":  fmt.Sprintf(`{"reasoning_summary":{"content":"private-thought"},"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"visible answer","future":"native-only","tool_calls":[{"id":"unsafe|id","type":"function","function":{"name":"echo","arguments":%q}}]}}]}`, args),
-		"openrouter": fmt.Sprintf(`{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"visible answer","future":"native-only","reasoning_details":[{"type":"reasoning.text","text":"private-thought","signature":"never-transfer"}],"tool_calls":[{"id":"unsafe|id","type":"function","function":{"name":"echo","arguments":%q}}]}}]}`, args),
+		"openrouter": fmt.Sprintf(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"visible answer"}],"future":"native-only"},{"type":"reasoning","summary":[{"text":"private-thought"}],"encrypted_content":"never-transfer"},{"type":"function_call","call_id":"unsafe|id","name":"echo","arguments":%q}]}`, args),
 	}
 	foreignReplayErrs := map[string]error{"openrouter": openrouter.ErrIncompatibleReplay}
 	var adapters []historyAdapter
@@ -373,7 +373,7 @@ func portableIDs(t *testing.T, raw []byte, vendor string) (string, string) {
 			switch kind {
 			case "function_call":
 				key := "id"
-				if vendor == "openai" {
+				if vendor == "openai" || vendor == "openrouter" {
 					key = "call_id"
 				}
 				callID, _ = v[key].(string)
@@ -467,7 +467,7 @@ func TestNativeImageUserAndToolResults(t *testing.T) {
 				var callID, resultID string
 				asMap := func(v any) map[string]any { return v.(map[string]any) }
 				switch vendor {
-				case "openai":
+				case "openai", "openrouter":
 					items := wire["input"].([]any)
 					user = asMap(items[0])["content"].([]any)
 					output = asMap(items[2])["output"].([]any)
@@ -493,12 +493,6 @@ func TestNativeImageUserAndToolResults(t *testing.T) {
 					if asMap(items[2])["is_error"] != true || asMap(items[2])["name"] != "capture" {
 						t.Fatal("missing tool error/name")
 					}
-				case "openrouter":
-					items := wire["messages"].([]any)
-					user = asMap(items[0])["content"].([]any)
-					output = asMap(items[2])["content"].([]any)
-					callID = asMap(asMap(items[1])["tool_calls"].([]any)[0])["id"].(string)
-					resultID = asMap(items[2])["tool_call_id"].(string)
 				}
 				if callID == "" || resultID != callID {
 					t.Fatalf("bad tool correlation %q %q", callID, resultID)
@@ -513,7 +507,7 @@ func TestNativeImageUserAndToolResults(t *testing.T) {
 				if strings.Contains(string(body), "binary-secret") || !strings.Contains(string(body), "partial-error") {
 					t.Fatalf("bad content projection: %s", body)
 				}
-				expected := map[string]string{"openai": "input_image", "anthropic": "image", "google": "image", "openrouter": "image_url"}[vendor]
+				expected := map[string]string{"openai": "input_image", "anthropic": "image", "google": "image", "openrouter": "input_image"}[vendor]
 				if !strings.Contains(string(body), `"type":"`+expected+`"`) {
 					t.Fatalf("missing native image: %s", body)
 				}
@@ -523,9 +517,6 @@ func TestNativeImageUserAndToolResults(t *testing.T) {
 				}
 				if vendor == "google" {
 					reply = `{"status":"completed","steps":[],"usage":{}}`
-				}
-				if vendor == "openrouter" {
-					reply = `{"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`
 				}
 				if strings.Contains(r.URL.Path, "input_tokens") || strings.Contains(r.URL.Path, "count_tokens") {
 					reply = `{"input_tokens":17}`
@@ -645,7 +636,7 @@ var responseVendors = []string{"openai", "anthropic", "google", "inception", "op
 
 // chatCompletions reports vendors whose response is one Chat Completions choice
 // replayed as a single assistant message block.
-func chatCompletions(vendor string) bool { return vendor == "inception" || vendor == "openrouter" }
+func chatCompletions(vendor string) bool { return vendor == "inception" }
 
 type payloadResponse struct {
 	body, key, value, text string
@@ -671,7 +662,7 @@ func responsePayload(vendor, mode string, size int) payloadResponse {
 	key, suffix := "output", `,"status":"completed","usage":{"input_tokens":17,"output_tokens":3}}`
 	var block string
 	switch vendor {
-	case "openai":
+	case "openai", "openrouter":
 		block = `{ "type":"reasoning", "summary":[], "encrypted_content":` + quote(payload) + `, "future":1.2300e+09 }`
 		for i := range count {
 			blocks = append(blocks, strings.TrimSuffix(block, " }")+fmt.Sprintf(`, "index":%d }`, i))
@@ -691,7 +682,7 @@ func responsePayload(vendor, mode string, size int) payloadResponse {
 			blocks = append(blocks, strings.TrimSuffix(block, " }")+fmt.Sprintf(`, "index":%d }`, i))
 		}
 		blocks = append(blocks, `{"type":"model_output","content":[{"type":"text","text":`+quote(text)+`}]}`)
-	case "inception", "openrouter":
+	case "inception":
 		key, suffix = "choices", `,"usage":{"prompt_tokens":17,"completion_tokens":3}}`
 		chunks := make([]string, count)
 		for i := range chunks {
@@ -957,11 +948,11 @@ func TestAdaptersShareMixedPreparedHistory(t *testing.T) {
 			const assistant = "portable assistant\n日本語\"\\<tag>&"
 			native := ` { "type":"function_call", "id":"wire-call", "name":"echo", "arguments":{}, "future":1.2300e+09 } `
 			switch vendor {
-			case "openai":
+			case "openai", "openrouter":
 				native = ` { "type":"function_call", "call_id":"wire-call", "name":"echo", "arguments":"{}", "future":1.2300e+09 } `
 			case "anthropic":
 				native = ` { "type":"tool_use", "id":"wire-call", "name":"echo", "input":{}, "future":1.2300e+09 } `
-			case "inception", "openrouter":
+			case "inception":
 				native = ` { "role":"assistant", "content":null, "tool_calls":[{"id":"wire-call","type":"function","function":{"name":"echo","arguments":"{}"}}], "future":1.2300e+09 } `
 			}
 			connection := provider.ConnectionConfig{Credential: credential.Config{Source: credential.Environment, Variable: "ZENLOOP_SHARED_ADAPTER_KEY"}}
@@ -993,7 +984,7 @@ func TestAdaptersShareMixedPreparedHistory(t *testing.T) {
 					reply = `{"type":"message","role":"assistant","content":[],"stop_reason":"end_turn","usage":{}}`
 				case "google":
 					reply = `{"status":"completed","steps":[],"usage":{}}`
-				case "inception", "openrouter":
+				case "inception":
 					reply = `{"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}`
 				}
 				if strings.Contains(r.URL.Path, "input_tokens") || strings.Contains(r.URL.Path, "count_tokens") {
@@ -1021,10 +1012,14 @@ func TestAdaptersShareMixedPreparedHistory(t *testing.T) {
 			for _, raw := range []json.RawMessage{json.RawMessage(`{"text":"code\n日本語","n":9007199254740993}`), json.RawMessage(" { \"text\" : \"kept spacing\" } "), json.RawMessage("{")} {
 				result := model.NewToolResult(model.ToolResultInput{CallID: "public-call", Name: "echo", Data: raw})
 				expectedEnvelope = result.Envelope()
+				replayEndpoint := endpoint
+				if vendor == "openrouter" {
+					replayEndpoint += "/responses"
+				}
 				request := model.NewRequest(model.RequestInput{SystemPrompt: system, Messages: []model.Message{
 					model.NewMessage(model.MessageInput{Role: model.User, Text: text}),
 					model.NewMessage(model.MessageInput{Role: model.Assistant, Text: assistant}),
-					model.NewMessage(model.MessageInput{Role: model.Assistant, Replay: model.NewReplay(vendor, "fake", endpoint, []model.JSON{model.NewJSON([]byte(native))}), ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "public-call", ProviderID: "wire-call", Name: "echo", Arguments: json.RawMessage(`{}`)})}}),
+					model.NewMessage(model.MessageInput{Role: model.Assistant, Replay: model.NewReplay(vendor, "fake", replayEndpoint, []model.JSON{model.NewJSON([]byte(native))}), ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "public-call", ProviderID: "wire-call", Name: "echo", Arguments: json.RawMessage(`{}`)})}}),
 					model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{result}}),
 				}})
 				before := request

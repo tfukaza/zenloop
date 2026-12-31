@@ -605,7 +605,7 @@ func (m *productionDiscoveryModel) Generate(_ context.Context, r model.Request) 
 	var args any
 	switch m.step {
 	case 0:
-		name = "search_tools"
+		name = model.ToolSearchName
 		args = map[string]any{"filter": "shop products"}
 	case 1:
 		name = "load_tools"
@@ -638,7 +638,7 @@ func TestProductionLoadExperiment(t *testing.T) {
 	s.build()
 	inner := &productionDiscoveryModel{s: s}
 	measured := &measuredModel{inner: inner, state: s, pricing: pricing{Input: 1, Read: 1, Write: 1, Output: 1}, budget: 10}
-	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: measured, MaxModelCalls: 12}}
+	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: measured, MaxModelCalls: 12}, Tools: []tool.Tool{s.productionSearch()}}
 	for _, candidate := range s.tools() {
 		if candidate.Definition().Name != "search_tools" && candidate.Definition().Name != "describe_tool" {
 			recipe.DeferredTools = append(recipe.DeferredTools, sdk.DeferredTool{Tool: candidate})
@@ -691,7 +691,7 @@ func TestProductionLoadNativeHTTP(t *testing.T) {
 		stop := "tool_use"
 		switch step {
 		case 0:
-			content = append(content, map[string]any{"type": "tool_use", "id": "search", "name": "search_tools", "input": map[string]any{"filter": "shop products"}})
+			content = append(content, map[string]any{"type": "tool_use", "id": "search", "name": model.ToolSearchName, "input": map[string]any{"filter": "shop products"}})
 		case 1:
 			content = append(content, map[string]any{"type": "tool_use", "id": "load", "name": "load_tools", "input": map[string]any{"names": []string{"shop_000"}}})
 		case 2:
@@ -717,7 +717,7 @@ func TestProductionLoadNativeHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	measured := &measuredModel{inner: inner, state: s, pricing: pricing{Input: 1, Read: 1, Write: 1, Output: 1}, budget: 10}
-	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: measured}}
+	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: measured}, Tools: []tool.Tool{s.productionSearch()}}
 	for _, candidate := range s.tools() {
 		if candidate.Definition().Name != "search_tools" && candidate.Definition().Name != "describe_tool" {
 			recipe.DeferredTools = append(recipe.DeferredTools, sdk.DeferredTool{Tool: candidate})

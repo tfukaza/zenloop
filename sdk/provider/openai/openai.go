@@ -14,6 +14,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/internal/conversation"
+	"github.com/tfukaza/zenloop/sdk/provider/internal/responses"
 	"github.com/tfukaza/zenloop/sdk/provider/internal/wire"
 )
 
@@ -21,10 +22,6 @@ const (
 	providerID      = "openai"
 	officialBaseURL = "https://api.openai.com/v1"
 )
-
-var nativeContent = conversation.PartEncoder{TextType: "input_text", Image: func(mimeType, data string) map[string]any {
-	return map[string]any{"type": "input_image", "image_url": "data:" + mimeType + ";base64," + data, "detail": "auto"}
-}}
 
 // ModelConfig selects typed generation settings, separate from connection credentials.
 type ModelConfig struct {
@@ -40,6 +37,8 @@ type ModelConfig struct {
 }
 
 type Model struct {
+	discovery         model.ToolDiscoveryMode
+	hybridSearch      bool
 	inputWindow       *conversation.InputWindow
 	client            wire.HTTP
 	name              string
@@ -83,7 +82,11 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 	if hostedToolSearch && !supportsHosted {
 		return nil, fmt.Errorf("openai: provider discovery requires a supported direct model")
 	}
-	nativeToolLoading := hostedToolSearch || cfg.Options.NativeToolLoading && direct &&
+	hybridSearch := cfg.Discovery == model.ToolDiscoveryHybrid
+	if hybridSearch && !(direct && supportsResponsesSearch(cfg.Model)) {
+		return nil, fmt.Errorf("openai: hybrid tool discovery requires a supported direct Responses model")
+	}
+	nativeToolLoading := hostedToolSearch || !hybridSearch && cfg.Options.NativeToolLoading && direct &&
 		(cfg.Model == "gpt-6-luna" || cfg.Model == "gpt-6.1-terra" || cfg.Model == "gpt-6.2-sol")
 
 	countFields := map[string]json.RawMessage{}
@@ -95,7 +98,7 @@ func (c *Client) bind(cfg ModelConfig) (*Model, error) {
 		}
 	}
 	window := conversation.NewInputWindow(cfg.InputContextWindowTokens, maxTokens, transport.BaseURL, officialBaseURL, transport.Connection.Gateway != nil, cfg.Model, c.ModelInfo)
-	return &Model{inputWindow: window, client: transport, name: cfg.Model, strictTools: cfg.Options.StrictTools != nil && *cfg.Options.StrictTools,
+	return &Model{discovery: cfg.Discovery, hybridSearch: hybridSearch, inputWindow: window, client: transport, name: cfg.Model, strictTools: cfg.Options.StrictTools != nil && *cfg.Options.StrictTools,
 		nativeToolLoading: nativeToolLoading, hostedToolSearch: hostedToolSearch, toolChoice: toolChoice, maxTokens: maxTokens, options: fields, countOptions: countFields}, nil
 }
 
@@ -112,14 +115,32 @@ func (m *Model) PromotesRuntimeContext() bool {
 	return m.acceptsDeveloperMessages() && m.name == "gpt-6-luna"
 }
 
+func supportsResponsesSearch(id string) bool {
+	for _, name := range []string{"gpt-5.4", "gpt-5.5", "gpt-5.6", "gpt-6", "gpt-6.1", "gpt-6.2", "gpt-6.3"} {
+		if id == name || strings.HasPrefix(id, name+"-") {
+			return true
+		}
+	}
+	return false
+}
+
 // ToolLoadingCapabilities describes the selected Responses tool protocol.
 func (m *Model) ToolLoadingCapabilities() model.ToolLoadingCapabilities {
-	return model.ToolLoadingCapabilities{InlineUpdates: m.nativeToolLoading}
+	return model.ToolLoadingCapabilities{InlineUpdates: m.nativeToolLoading, HybridSearch: m.hybridSearch}
 }
 
 // ToolHooks supplies the selected Responses request projection.
 func (m *Model) ToolHooks() model.ToolHooks {
-	hooks := model.ToolHooks{ValidateProviderMCP: m.validateProviderMCP}
+	hooks := model.ToolHooks{
+		Discovery:           m.discovery,
+		ValidateProviderMCP: m.validateProviderMCP,
+		ValidateToolSession: func() (model.ToolSessionBinding, error) {
+			return model.ToolSessionBinding{Key: "openai client tool search", Value: fmt.Sprint(m.hybridSearch)}, nil
+		},
+	}
+	if m.hybridSearch {
+		hooks.ProjectToolRequest = conversation.HybridTools
+	}
 	if m.nativeToolLoading {
 		hooks.HostedDeferredSearch = func() bool { return m.hostedToolSearch }
 		hooks.ProjectToolRequest = m.projectToolRequest
@@ -313,23 +334,7 @@ type TextFormat struct {
 }
 
 // ToolChoice selects auto, none, required, or a named function.
-type ToolChoice struct {
-	Type string `yaml:"type"`
-	Name string `yaml:"name"`
-}
-
-func (c ToolChoice) MarshalJSON() ([]byte, error) {
-	if c.Type == "function" {
-		if c.Name == "" {
-			return nil, fmt.Errorf("function tool choice requires a name")
-		}
-		return json.Marshal(map[string]string{"type": "function", "name": c.Name})
-	}
-	if c.Name != "" {
-		return nil, fmt.Errorf("tool name requires function choice")
-	}
-	return json.Marshal(c.Type)
-}
+type ToolChoice = responses.ToolChoice
 
 type PromptCacheOptions struct {
 	Mode                 string `json:"mode,omitempty" yaml:"mode,omitempty"`
@@ -360,19 +365,10 @@ func (o Options) freeze() (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
-type functionTool struct {
-	Type        string `json:"type"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Parameters  any    `json:"parameters,omitzero"`
-	Strict      bool   `json:"strict"`
-	Deferred    bool   `json:"defer_loading,omitempty"`
-}
-
-func (m *Model) function(d model.ToolDefinition) functionTool {
-	return functionTool{Type: "function", Name: d.Name(), Description: d.Description(),
+func (m *Model) function(d model.ToolDefinition) responses.FunctionTool {
+	return responses.FunctionTool{Type: "function", Name: d.Name(), Description: d.Description(),
 		Parameters: conversation.ToolParameters(d.Parameters(), m.strictTools), Strict: m.strictTools,
-		Deferred: m.hostedToolSearch && d.Deferred()}
+		Deferred: (m.hostedToolSearch || m.hybridSearch) && d.Deferred()}
 }
 
 // input builds the shared generation/counting fields without SDK marshalers.
@@ -391,6 +387,11 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 	}
 
 	input := make([]any, 0, req.Messages().Len())
+	var catalog map[string]model.ToolDefinition
+	clientSearchCalls := make(map[string]bool)
+	if m.hybridSearch {
+		catalog = conversation.ToolCatalog(req)
+	}
 	developer := m.acceptsDeveloperMessages()
 	updates := req.ToolUpdates()
 	var declared map[string]model.ToolDefinition
@@ -398,7 +399,7 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 		updates = model.List[model.ToolUpdate]{}
 	} else {
 		declared = make(map[string]model.ToolDefinition, req.Tools().Len())
-		var eager []functionTool
+		var eager []responses.FunctionTool
 		for _, definition := range req.Tools().All() {
 			declared[definition.Name()] = definition
 			if !m.hostedToolSearch || !definition.Deferred() {
@@ -418,7 +419,7 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 			if i > boundary {
 				return nil, fmt.Errorf("openai: inline tool update falls in temporary context")
 			}
-			added := make([]functionTool, 0, update.Added.Len())
+			added := make([]responses.FunctionTool, 0, update.Added.Len())
 			var replacements []string
 			for _, definition := range update.Added.All() {
 				name := definition.Name()
@@ -450,7 +451,7 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 		case model.User:
 			content := any(msg.PreparedText())
 			if conversation.HasImages(msg.Content()) {
-				content = nativeContent.Parts(msg.Content())
+				content = responses.Content.Parts(msg.Content())
 			}
 			input = append(input, map[string]any{"role": "user", "content": content})
 		case model.Developer:
@@ -461,6 +462,9 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 			input = append(input, map[string]any{"role": role, "content": msg.PreparedText()})
 		case model.Assistant:
 			if native := msg.Replay(); compatible(native) {
+				for _, call := range msg.ToolCalls().All() {
+					clientSearchCalls[conversation.CallID(call)] = m.hybridSearch && call.Name() == model.ToolSearchName
+				}
 				for _, item := range native.Blocks().All() {
 					input = append(input, item)
 				}
@@ -474,9 +478,18 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 			}
 		case model.Tool:
 			for _, r := range msg.ToolResults().All() {
+				if clientSearchCalls[conversation.ResultID(r)] {
+					matches := conversation.SearchMatches(r, catalog)
+					loaded := make([]responses.FunctionTool, 0, len(matches))
+					for _, definition := range matches {
+						loaded = append(loaded, m.function(definition.WithDeferred(true)))
+					}
+					input = append(input, responses.SearchOutput(conversation.ResultID(r), loaded, r.HasError()))
+					continue
+				}
 				text := any(r.PreparedEnvelope())
 				if conversation.HasImages(r.Content()) {
-					text = nativeContent.ToolResultParts(r)
+					text = responses.Content.ToolResultParts(r)
 				}
 				input = append(input, map[string]any{"type": "function_call_output", "call_id": conversation.ResultID(r), "output": text})
 			}
@@ -487,7 +500,7 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 	if nextUpdate < updates.Len() {
 		return nil, fmt.Errorf("openai: invalid inline tool update position")
 	}
-	fields := map[string]any{"model": m.name, "instructions": req.PreparedSystemPrompt(), "parallel_tool_calls": true}
+	fields := map[string]any{"model": m.name, "instructions": req.PreparedSystemPrompt(), "parallel_tool_calls": !m.hybridSearch}
 	if len(input) > 0 {
 		fields["input"] = input
 	}
@@ -512,7 +525,7 @@ func (m *Model) input(req model.Request) (map[string]any, error) {
 	return fields, nil
 }
 
-func additionalTools(tools []functionTool) map[string]any {
+func additionalTools(tools []responses.FunctionTool) map[string]any {
 	return map[string]any{"type": "additional_tools", "role": "developer", "tools": tools}
 }
 
@@ -623,28 +636,6 @@ func responseMetadata(fields map[string]json.RawMessage) model.Metadata {
 	return metadata
 }
 
-type responseItem struct {
-	Type        string                                 `json:"type"`
-	Role        string                                 `json:"role"`
-	Status      string                                 `json:"status"`
-	CallID      string                                 `json:"call_id"`
-	Name        string                                 `json:"name"`
-	Arguments   json.RawMessage                        `json:"arguments"`
-	Async       bool                                   `json:"async"`
-	ServerLabel string                                 `json:"server_label"`
-	Namespace   string                                 `json:"namespace"`
-	Execution   string                                 `json:"execution"`
-	Tools       []responseTool                         `json:"tools"`
-	Content     []struct{ Type, Text, Refusal string } `json:"content"`
-	Summary     []struct{ Text string }                `json:"summary"`
-}
-
-type responseTool struct {
-	Type  string         `json:"type"`
-	Name  string         `json:"name"`
-	Tools []responseTool `json:"tools"`
-}
-
 func (m *Model) response(req model.Request, body []byte) (out model.Response, responseErr error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
@@ -653,7 +644,7 @@ func (m *Model) response(req model.Request, body []byte) (out model.Response, re
 	if fields == nil {
 		return model.Response{}, fmt.Errorf("openai: missing response")
 	}
-	var native []wire.ResponseBlock[responseItem]
+	var native []wire.ResponseBlock[responses.Item]
 	message := model.MessageInput{Role: model.Assistant}
 	defer func() { out.Message = model.NewMessage(message) }()
 	out = model.Response{Metadata: responseMetadata(fields)}
@@ -667,22 +658,7 @@ func (m *Model) response(req model.Request, body []byte) (out model.Response, re
 		blocks[i] = raw.Native
 	}
 	message.Replay = model.NewReplay(providerID, m.name, m.client.BaseURL, blocks)
-	usage := wire.DecodeObject(fields["usage"])
-	setTotal := func(key string, target *int64) {
-		if count := wire.Counter(usage[key]); count != nil {
-			*target = *count
-		}
-	}
-	setTotal("input_tokens", &out.Usage.InputTokens)
-	setTotal("output_tokens", &out.Usage.OutputTokens)
-	setTotal("total_tokens", &out.Usage.TotalTokens)
-	inputDetails := wire.DecodeObject(usage["input_tokens_details"])
-	out.Usage.CachedInputTokens = wire.Counter(inputDetails["cached_tokens"])
-	out.Usage.CacheWriteTokens = wire.Counter(inputDetails["cache_write_tokens"])
-	out.Usage.ReasoningTokens = wire.Counter(wire.DecodeObject(usage["output_tokens_details"])["reasoning_tokens"])
-	if count := wire.Counter(usage["input_tokens"]); count != nil && *count >= 0 {
-		out.InputTokenCount = &model.TokenCount{Known: true, Tokens: *count, Provider: providerID, Model: m.name, Source: model.TokenSourceReportedUsage, Accuracy: model.TokenAccuracyReported}
-	}
+	responses.SetUsage(&out, fields, providerID, m.name)
 	var text strings.Builder
 	refused, partial := false, false
 	pendingSearch := false
@@ -718,10 +694,13 @@ func (m *Model) response(req model.Request, body []byte) (out model.Response, re
 				}
 			}
 		case "function_call":
+			if m.hybridSearch && item.Name == model.ToolSearchName {
+				return out, fmt.Errorf("openai: expected a client tool_search_call")
+			}
 			// Responses may qualify an individually loaded function with its own name.
 			namespace := namespaces[item.Name]
 			if item.Async || item.Namespace != "" && item.Namespace != namespace &&
-				(!m.nativeToolLoading || namespace != "" || item.Namespace != item.Name) {
+				(!m.nativeToolLoading && !m.hybridSearch || namespace != "" || item.Namespace != item.Name) {
 				return out, fmt.Errorf("openai: asynchronous or namespaced function calls are unsupported")
 			}
 			var arguments string
@@ -742,6 +721,14 @@ func (m *Model) response(req model.Request, body []byte) (out model.Response, re
 		case "mcp_approval_request":
 			return out, fmt.Errorf("openai: unexpected MCP approval request")
 		case "tool_search_call":
+			if m.hybridSearch && item.Execution == "client" {
+				call, err := responses.SearchCall(item)
+				if err != nil {
+					return out, fmt.Errorf("openai: %w", err)
+				}
+				message.ToolCalls = append(message.ToolCalls, call)
+				continue
+			}
 			if !m.hostedToolSearch || item.Execution != "server" || item.CallID != "" {
 				return out, fmt.Errorf("openai: unsupported tool search call")
 			}
@@ -770,28 +757,8 @@ func (m *Model) response(req model.Request, body []byte) (out model.Response, re
 		}
 	}
 	message.Text = text.String()
-	switch status := wire.String(fields["status"]); status {
-	case "incomplete":
-		if wire.String(wire.DecodeObject(fields["incomplete_details"])["reason"]) == "content_filter" {
-			out.StopReason = model.Blocked
-		} else {
-			out.StopReason = model.OutputLimit
-		}
-	case "completed":
-		switch {
-		case partial:
-			out.StopReason = model.OutputLimit
-		case refused:
-			out.StopReason = model.Refusal
-		case len(message.ToolCalls) > 0:
-			out.StopReason = model.ToolCalls
-		default:
-			out.StopReason = model.Complete
-		}
-	default:
-		return out, fmt.Errorf("openai: unexpected response status %q: %s", status, wire.String(wire.DecodeObject(fields["error"])["message"]))
-	}
-	return out, nil
+	out.StopReason, responseErr = responses.StopReason(fields, providerID, partial, refused, len(message.ToolCalls) > 0)
+	return out, responseErr
 }
 
 // ResetContext explicitly starts a new prefix using visible text and tool exchanges.

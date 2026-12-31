@@ -16,6 +16,7 @@ func init() {
 		func(settings ModelSettings, options openrouter.Options) openrouter.ModelConfig {
 			return openrouter.ModelConfig{
 				Options:                  options,
+				Discovery:                settings.Discovery,
 				ReasoningEffort:          settings.ReasoningEffort,
 				Model:                    settings.ID,
 				MaxOutputTokens:          settings.MaxOutputTokens,

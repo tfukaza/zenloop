@@ -12,13 +12,12 @@ import (
 func ToolDefinitions(c tool.DescriptionContext, m model.Model, registered *tool.Registry, deferred, loaded map[string]bool, versions func() map[string]uint64) ([]model.ToolDefinition, error) {
 	caps := model.ToolLoadingCapabilitiesOf(m)
 	hosted := model.HostedDeferredSearch(m)
-	local := !hosted
 	var visible []tool.Tool
 	for _, name := range registered.Names() {
-		if name == tools.LoadName && caps.ClientSearch || (name == tools.LoadName || name == tools.SearchName) && !local {
+		if name == tools.LoadName && (caps.HybridSearch || hosted) {
 			continue
 		}
-		if !deferred[name] || loaded[name] || caps.ClientSearch || hosted {
+		if !deferred[name] || loaded[name] || caps.HybridSearch || hosted {
 			t, _ := registered.Lookup(name)
 			visible = append(visible, t)
 		}
@@ -34,16 +33,8 @@ func ToolDefinitions(c tool.DescriptionContext, m model.Model, registered *tool.
 	exposureVersions := versions()
 	for i, definition := range definitions {
 		name := definition.Name()
-		if deferred[name] && (caps.ClientSearch || hosted) {
+		if deferred[name] && (caps.HybridSearch || hosted) {
 			definitions[i] = definition.WithDeferred(true).WithExposureVersion(exposureVersions[name])
-		}
-		if name == tools.SearchName && caps.ClientSearch {
-			in := definition.Input()
-			in.Description = "Find and load permitted tools by name or capability. An exact tool name loads that tool."
-			definitions[i], err = model.NewToolDefinition(in)
-			if err != nil {
-				return nil, err
-			}
 		}
 	}
 	return definitions, nil

@@ -21,10 +21,11 @@ import (
 func TestToolReplayAndFrozenOptions(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "router-key")
 	t.Setenv("OPENAI_API_KEY", "wrong-key")
-	native := `{"role":"assistant", "content":null,"reasoning":"Thinking","reasoning_details":[{"type":"reasoning.encrypted","data":"opaque","unknown":9007199254740993}],"tool_calls":[{"id":"call","type":"function","function":{"name":"echo","arguments":"{}"}}],"future":true}`
+	native := `{"type":"reasoning", "summary":[{"type":"summary_text","text":"Thinking"}],"encrypted_content":"opaque","unknown":9007199254740993}`
+	call := `{"type":"function_call","call_id":"call","name":"echo","arguments":"{}","future":true}`
 	var requests [][]byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" || r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer router-key" {
+		if r.Method != "POST" || r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer router-key" {
 			t.Errorf("bad request: %s %s %s", r.Method, r.URL, r.Header.Get("Authorization"))
 		}
 		body, err := io.ReadAll(r.Body)
@@ -33,9 +34,9 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 		}
 		requests = append(requests, body)
 		if len(requests) == 1 {
-			fmt.Fprintf(w, `{"id":"reply","model":"resolved-model","choices":[{"index":0,"message":%s,"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20,"completion_tokens_details":{"reasoning_tokens":0},"prompt_tokens_details":{"cached_tokens":5}}}`, native)
+			fmt.Fprintf(w, `{"id":"reply","model":"resolved-model","status":"completed","output":[%s,%s],"usage":{"input_tokens":12,"output_tokens":8,"total_tokens":20,"output_tokens_details":{"reasoning_tokens":0},"input_tokens_details":{"cached_tokens":5}}}`, native, call)
 		} else {
-			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"Done","reasoning":"Summary","reasoning_details":[{"type":"reasoning.text","text":"Summary"}]},"finish_reason":"stop"}]}`)
+			io.WriteString(w, `{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Summary"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]}`)
 		}
 	}))
 	defer server.Close()
@@ -81,7 +82,7 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 		}
 		Reasoning struct{ Effort string }
 		Parallel  *bool `json:"parallel_tool_calls"`
-		Messages  []json.RawMessage
+		Input     []json.RawMessage
 	}
 	if err := json.Unmarshal(requests[1], &wire); err != nil {
 		t.Fatal(err)
@@ -89,12 +90,23 @@ func TestToolReplayAndFrozenOptions(t *testing.T) {
 	if wire.Provider.Only[0] != "chosen" || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks || wire.Reasoning.Effort != "high" || wire.Parallel == nil || *wire.Parallel {
 		t.Fatalf("bad frozen options: %s", requests[1])
 	}
-	if string(wire.Messages[1]) != native {
-		t.Fatalf("native replay changed: %s", wire.Messages[1])
+	if string(wire.Input[1]) != native {
+		t.Fatalf("native replay changed: %s", wire.Input[1])
 	}
 	var contextMessage struct{ Role, Content string }
-	if err := json.Unmarshal(wire.Messages[3], &contextMessage); err != nil || contextMessage.Role != "user" || contextMessage.Content != developer.Text() {
-		t.Fatalf("portable runtime context changed: %s, %v", wire.Messages[3], err)
+	if err := json.Unmarshal(wire.Input[4], &contextMessage); err != nil || contextMessage.Role != "developer" || contextMessage.Content != developer.Text() {
+		t.Fatalf("portable runtime context changed: %s, %v", wire.Input[4], err)
+	}
+	var resultItem struct {
+		Type, Output string
+		CallID       string `json:"call_id"`
+	}
+	if err := json.Unmarshal(wire.Input[3], &resultItem); err != nil || resultItem.Type != "function_call_output" || resultItem.CallID != "call" || resultItem.Output != tool.ToolResults().At(0).Envelope() {
+		t.Fatalf("bad result item: %s (%v)", wire.Input[3], err)
+	}
+	oldReplay := model.NewReplay("openrouter", "configured-model", server.URL, []model.JSON{model.NewJSON([]byte(`{"role":"assistant"}`))})
+	if _, err := m.Generate(t.Context(), model.NewRequest(model.RequestInput{Messages: []model.Message{first.Message.WithReplay(oldReplay)}})); !errors.Is(err, openrouter.ErrIncompatibleReplay) {
+		t.Fatalf("accepted legacy replay: %v", err)
 	}
 	other, err := client.SelectModel(openrouter.ModelConfig{Model: "other"})
 	if err != nil {
@@ -171,7 +183,7 @@ func TestSelectionValidationAndNoIO(t *testing.T) {
 
 func TestMalformedRepliesAndEmbeddedErrors(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "key")
-	for _, body := range []string{`{"error":{"code":429,"message":"limited"}}`, `{"choices":[{"index":0,"error":{"code":"unavailable","message":"failed"}}]}`, `{}`, `{"choices":[{"index":0,"message":{"role":"assistant","content":[]},"finish_reason":"stop"}]}`, `{"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"type":"hosted"}]},"finish_reason":"tool_calls"}]}`} {
+	for _, body := range []string{`{"error":{"code":429,"message":"limited"}}`, `{"status":"failed","error":{"code":"unavailable","message":"failed"}}`, `{}`, `{"status":"completed","output":[{"type":"message","role":"user"}]}`, `{"status":"completed","output":[{"type":"function_call","name":"echo","arguments":"{}"}]}`} {
 		t.Run(body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
 			defer server.Close()
@@ -198,12 +210,12 @@ func TestMalformedRepliesAndEmbeddedErrors(t *testing.T) {
 }
 
 func TestUnsupportedGeneratedOutputRetainsReplay(t *testing.T) {
-	for _, field := range []string{`"images":[{"image_url":{"url":"data:image/png;base64,AAAA"}}]`, `"audio":{"id":"audio"}`, `"function_call":{"name":"legacy","arguments":"{}"}`} {
-		t.Run(field, func(t *testing.T) {
+	for _, kind := range []string{"image_generation_call", "audio", "computer_call"} {
+		t.Run(kind, func(t *testing.T) {
 			t.Setenv("OPENROUTER_API_KEY", "key")
-			native := `{"role":"assistant","content":null,` + field + `}`
+			native := `{"type":` + fmt.Sprintf("%q", kind) + `,"future":true}`
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"choices":[{"index":0,"message":%s,"finish_reason":"stop"}]}`, native)
+				fmt.Fprintf(w, `{"status":"completed","output":[%s]}`, native)
 			}))
 			defer server.Close()
 			client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
@@ -229,7 +241,7 @@ func TestDefaultEndpointAndHTTPError(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "key")
 	t.Setenv("OPENAI_BASE_URL", "https://wrong.invalid/v1")
 	httpClient := &http.Client{Transport: providertest.RoundTripper(func(r *http.Request) (*http.Response, error) {
-		if r.URL.String() != "https://openrouter.ai/api/v1/chat/completions" {
+		if r.URL.String() != "https://openrouter.ai/api/v1/responses" {
 			t.Errorf("wrong default endpoint: %s", r.URL)
 		}
 		var wire map[string]json.RawMessage
@@ -261,39 +273,32 @@ func TestToolsAndStructuredOutputWire(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Tools []struct {
-				Type     string
-				Function struct {
-					Name       string
-					Strict     bool
-					Parameters struct {
-						Type                 string
-						AdditionalProperties *bool `json:"additionalProperties"`
-					}
+				Type, Name string
+				Strict     bool
+				Parameters struct {
+					Type                 string
+					AdditionalProperties *bool `json:"additionalProperties"`
 				}
 			}
-			Format struct {
-				Type   string
-				Schema struct {
-					Name   string
-					Strict bool
-					Schema map[string]any
-				} `json:"json_schema"`
-			} `json:"response_format"`
-			Choice struct {
-				Type     string
-				Function struct{ Name string }
-			} `json:"tool_choice"`
+			Text struct {
+				Format struct {
+					Type, Name string
+					Strict     bool
+					Schema     map[string]any
+				}
+			}
+			Choice struct{ Type, Name string } `json:"tool_choice"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if len(body.Tools) != 1 || body.Tools[0].Type != "function" || body.Tools[0].Function.Name != "echo" || !body.Tools[0].Function.Strict || body.Tools[0].Function.Parameters.Type != "object" || body.Tools[0].Function.Parameters.AdditionalProperties == nil || *body.Tools[0].Function.Parameters.AdditionalProperties {
+		if len(body.Tools) != 1 || body.Tools[0].Type != "function" || body.Tools[0].Name != "echo" || !body.Tools[0].Strict || body.Tools[0].Parameters.Type != "object" || body.Tools[0].Parameters.AdditionalProperties == nil || *body.Tools[0].Parameters.AdditionalProperties {
 			t.Errorf("bad tool: %+v", body.Tools)
 		}
-		if body.Format.Type != "json_schema" || body.Format.Schema.Name != "answer" || !body.Format.Schema.Strict || body.Format.Schema.Schema["type"] != "object" || body.Choice.Function.Name != "echo" {
+		if body.Text.Format.Type != "json_schema" || body.Text.Format.Name != "answer" || !body.Text.Format.Strict || body.Text.Format.Schema["type"] != "object" || body.Choice.Name != "echo" {
 			t.Errorf("bad options: %+v", body)
 		}
-		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}]}`)
+		io.WriteString(w, `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{}"}]}]}`)
 	}))
 	defer server.Close()
 	client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
@@ -301,7 +306,7 @@ func TestToolsAndStructuredOutputWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := map[string]any{"type": "object", "properties": map[string]any{}}
-	m, err := client.SelectModel(openrouter.ModelConfig{Model: "test", Options: openrouter.Options{StrictTools: new(true), ToolChoice: &openrouter.ToolChoice{Type: "function", Name: "echo"}, ResponseFormat: &openrouter.TextFormat{Type: "json_schema", JSONSchema: &openrouter.JSONSchema{Name: "answer", Schema: schema, Strict: new(true)}}}})
+	m, err := client.SelectModel(openrouter.ModelConfig{Model: "test", Options: openrouter.Options{StrictTools: new(true), ToolChoice: &openrouter.ToolChoice{Type: "function", Name: "echo"}, Text: &openrouter.TextOptions{Format: &openrouter.TextFormat{Type: "json_schema", Name: "answer", Schema: schema, Strict: new(true)}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,16 +320,16 @@ func TestToolsAndStructuredOutputWire(t *testing.T) {
 	}
 }
 
-func TestFinishReasons(t *testing.T) {
+func TestResponseStatus(t *testing.T) {
 	t.Setenv("OPENROUTER_API_KEY", "key")
 	for _, tc := range []struct {
-		finish string
-		want   model.StopReason
-		fail   bool
-	}{{"stop", model.Complete, false}, {"length", model.OutputLimit, false}, {"content_filter", model.Blocked, false}, {"tool_calls", "", true}, {"error", "", true}, {"future", "", true}} {
-		t.Run(tc.finish, func(t *testing.T) {
+		status, reason string
+		want           model.StopReason
+		fail           bool
+	}{{"completed", "", model.Complete, false}, {"incomplete", "max_output_tokens", model.OutputLimit, false}, {"incomplete", "content_filter", model.Blocked, false}, {"failed", "", "", true}, {"future", "", "", true}} {
+		t.Run(tc.status+tc.reason, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"text"},"finish_reason":%q}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`, tc.finish)
+				fmt.Fprintf(w, `{"status":%q,"incomplete_details":{"reason":%q},"output":[],"usage":{"input_tokens":3,"output_tokens":2}}`, tc.status, tc.reason)
 			}))
 			defer server.Close()
 			client, err := openrouter.NewClient(openrouter.ClientConfig{Connection: provider.EnvironmentConnection(), BaseURL: server.URL})
@@ -343,7 +348,7 @@ func TestFinishReasons(t *testing.T) {
 				t.Fatalf("got %s, want %s", out.StopReason, tc.want)
 			}
 			reported := model.TokenCount{Known: true, Tokens: 3, Provider: "openrouter", Model: "test", Source: "reported_usage", Accuracy: "reported"}
-			if out.Metadata.StopReason != tc.finish || out.InputTokenCount == nil || *out.InputTokenCount != reported {
+			if out.Metadata.StopReason != tc.status || out.InputTokenCount == nil || *out.InputTokenCount != reported {
 				t.Fatalf("envelope: metadata %+v, input count %+v", out.Metadata, out.InputTokenCount)
 			}
 		})
