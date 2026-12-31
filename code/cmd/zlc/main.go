@@ -796,7 +796,6 @@ func executeDefinitionAssignment(ctx context.Context, session *sdk.Session, memb
 	var children []*sdk.Session
 	if len(members) != 0 {
 		for i := range members {
-			members[i].RecordOnly = true
 			members[i].Instruction += "\n\nTeam assignment:\n" + prompt
 		}
 		var err error

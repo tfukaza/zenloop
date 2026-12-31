@@ -38,9 +38,9 @@ func (t loadTools) Execute(c tool.Context, raw json.RawMessage) (tool.Result, er
 	a := t.agent
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	d := a.definition.turnPrepared
+	d := a.configuration.turnPrepared
 	if d == nil {
-		d = a.definition.baseline
+		d = a.configuration.baseline
 	}
 	if model.HostedDeferredSearch(d.parameters.Model) || model.ToolLoadingCapabilitiesOf(d.parameters.Model).HybridSearch {
 		return tool.Result{}, fmt.Errorf("load_tools requires client discovery")
@@ -59,12 +59,12 @@ func (t loadTools) Execute(c tool.Context, raw json.RawMessage) (tool.Result, er
 	if err := c.Err(); err != nil {
 		return tool.Result{}, err
 	}
-	if a.definition.pendingLoads == nil {
-		a.definition.pendingLoads = make(map[string]bool)
+	if a.configuration.pendingLoads == nil {
+		a.configuration.pendingLoads = make(map[string]bool)
 	}
 	for _, name := range names {
 		if d.deferredNames[name] {
-			a.definition.pendingLoads[name] = true
+			a.configuration.pendingLoads[name] = true
 		}
 	}
 	data, err := json.Marshal(map[string]any{"names": names, "available_from": "next_model_request"})
@@ -83,9 +83,9 @@ func sameDeferredTool(previous, next *preparedDefinition, name string) bool {
 }
 
 func (a *Session) reconcileDeferredLocked(d *preparedDefinition) {
-	for name := range a.definition.loadedTools {
-		if !sameDeferredTool(a.definition.baseline, d, name) {
-			delete(a.definition.loadedTools, name)
+	for name := range a.configuration.loadedTools {
+		if !sameDeferredTool(a.configuration.baseline, d, name) {
+			delete(a.configuration.loadedTools, name)
 		}
 	}
 }
@@ -97,9 +97,9 @@ func (a *Session) deferredExposure(d *preparedDefinition) map[string]bool {
 }
 
 func (a *Session) loadedToolsForLocked(d *preparedDefinition) map[string]bool {
-	loaded := make(map[string]bool, len(a.definition.loadedTools))
-	for name, value := range a.definition.loadedTools {
-		if sameDeferredTool(a.definition.baseline, d, name) {
+	loaded := make(map[string]bool, len(a.configuration.loadedTools))
+	for name, value := range a.configuration.loadedTools {
+		if sameDeferredTool(a.configuration.baseline, d, name) {
 			loaded[name] = value
 		}
 	}
@@ -107,21 +107,21 @@ func (a *Session) loadedToolsForLocked(d *preparedDefinition) map[string]bool {
 }
 
 func (a *Session) canRetainDeferredLocked(d *preparedDefinition, name string) bool {
-	return a.definition.baseline.selected.Tools[name] && sameDeferredTool(a.definition.baseline, d, name)
+	return a.configuration.baseline.selected.Tools[name] && sameDeferredTool(a.configuration.baseline, d, name)
 }
 
 func (a *Session) commitDeferred(d *preparedDefinition) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.definition.loadedTools == nil {
-		a.definition.loadedTools = map[string]bool{}
+	if a.configuration.loadedTools == nil {
+		a.configuration.loadedTools = map[string]bool{}
 	}
-	for n := range a.definition.pendingLoads {
+	for n := range a.configuration.pendingLoads {
 		if a.canRetainDeferredLocked(d, n) {
-			a.definition.loadedTools[n] = true
+			a.configuration.loadedTools[n] = true
 		}
 	}
-	a.definition.pendingLoads = nil
+	a.configuration.pendingLoads = nil
 }
 
 type toolExecutor struct {
@@ -294,7 +294,7 @@ func (a *Session) executeTool(ctx context.Context, d *preparedDefinition, taskID
 	}
 	callbackContext := func() tool.CallContext {
 		return tool.CallContext{
-			Context: ctx, Agent: a.agentContext(d),
+			Context: ctx, Agent: a.agentMetadataSnapshot(d),
 			CallID: call.ID(), ToolName: call.Name(), WorkID: workID,
 			Arguments: slices.Clone(arguments),
 		}
@@ -343,7 +343,7 @@ func (a *Session) executeTool(ctx context.Context, d *preparedDefinition, taskID
 			diskSkills[def.Name] = def.SourceDirectory()
 		}
 	}
-	data, err, invoked = prepared.Execute(tool.Context{Context: ctx, Agent: a.agentContext(d), CallID: call.ID(), WorkID: workID, Files: files, DiskSkills: diskSkills, Resources: d.resources.WithWorkspace(files), Work: scopedWork{a}, IDs: a.runtime.ids.Tool,
+	data, err, invoked = prepared.Execute(tool.Context{Context: ctx, Agent: a.agentMetadataSnapshot(d), CallID: call.ID(), WorkID: workID, Files: files, DiskSkills: diskSkills, Resources: d.resources.WithWorkspace(files), Work: scopedWork{a}, IDs: a.runtime.ids.Tool,
 		AllowTool:   func(name string) bool { return allowsBridgeTool(d, name) },
 		ResolveTool: d.tools.Lookup,
 		InvokeTool: func(nested context.Context, registry *tool.Registry, nestedCall model.ToolCall) (tool.Result, error) {

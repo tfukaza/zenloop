@@ -1,7 +1,6 @@
 package sdk
 
 import (
- "github.com/tfukaza/zenloop/sdk/internal/lifecycle"
 	"context"
 	"errors"
 	"fmt"
@@ -190,22 +189,20 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if err := a.lifecycleErrorLocked(agentFirst); err != nil {
 		return nil, err
 	}
-	if a.state == lifecycle.Retiring {
-		return nil, ErrBusy
+	action := actionSubmit
+	if op.Update != nil || op.reload != nil {
+		action = actionConfigure
 	}
-	if a.state == lifecycle.Failed {
-		return nil, ErrAgentFailed
+	if err := a.baseStateLocked().admit(action); err != nil {
+		return nil, err
 	}
-	if a.parentID != "" && !a.hasAssignmentLocked() && op.Update == nil && op.reload == nil {
+	if a.parentID != "" && !a.hasAssignmentLocked() && action == actionSubmit {
 		return nil, ErrNotStarted
-	}
-	if (a.state == lifecycle.Stopping || a.state == lifecycle.Stopped) && op.Update == nil && op.reload == nil {
-		return nil, ErrAgentStopped
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(a.delivery.pending) >= a.runtime.limits.MaxPending || bytes > a.runtime.limits.MaxBytes-a.delivery.pendingBytes {
+	if len(a.workQueue.pending) >= a.runtime.limits.MaxPending || bytes > a.runtime.limits.MaxBytes-a.workQueue.pendingBytes {
 		return nil, messaging.ErrFull
 	}
 	h := &OperationHandle{id: OperationID(identity.Opaque()), done: make(chan struct{})}
@@ -213,8 +210,8 @@ func (a *Session) Submit(ctx context.Context, op Operation) (*OperationHandle, e
 	if err := a.runtime.commitOperation(a.id, pending, OperationPending, nil); err != nil {
 		return nil, err
 	}
-	a.delivery.pending = append(a.delivery.pending, pending)
-	a.delivery.pendingBytes += bytes
+	a.workQueue.pending = append(a.workQueue.pending, pending)
+	a.workQueue.pendingBytes += bytes
 	a.runtime.signal()
 	return h, nil
 }
@@ -227,11 +224,11 @@ func (a *Session) takeOperations(all bool) []pendingOperation {
 }
 
 func (a *Session) takeOperationsLocked(all bool) []pendingOperation {
-	remaining, batch := queue.Take(a.delivery.pending, a.runtime.limits.BatchSize, all)
+	remaining, batch := queue.Take(a.workQueue.pending, a.runtime.limits.BatchSize, all)
 	for _, p := range batch {
-		a.delivery.pendingBytes -= p.bytes
+		a.workQueue.pendingBytes -= p.bytes
 	}
-	a.delivery.pending = remaining
+	a.workQueue.pending = remaining
 	return batch
 }
 
@@ -270,7 +267,7 @@ func (a *Session) applyOperationBatch(ctx context.Context, task *sessionTask, ba
 			op.Update = &patch
 		}
 		if op.Update != nil {
-			before := a.configuration()
+			before := a.baselineDefinition()
 			refresh := reloadRequest{}
 			if op.reload != nil {
 				refresh = *op.reload
@@ -327,11 +324,11 @@ func (a *Session) checkpointRejection(p pendingOperation, err error) error {
 }
 
 func (a *Session) rejectPending(err error) {
-	for _, p := range a.delivery.pending {
+	for _, p := range a.workQueue.pending {
 		p.handle.finish(a.checkpointRejection(p, err))
 	}
-	a.delivery.pending = nil
-	a.delivery.pendingBytes = 0
+	a.workQueue.pending = nil
+	a.workQueue.pendingBytes = 0
 }
 
 // applyIdleUpdates owns the scheduler reservation and never consumes user input.
@@ -347,14 +344,14 @@ func (a *Session) applyIdleUpdates(ctx context.Context) ([]pendingOperation, err
 func (a *Session) takeIdleUpdates() []pendingOperation {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	remaining, batch := queue.TakeConfiguration(a.delivery.pending, a.runtime.limits.BatchSize)
-	a.delivery.pending = remaining
+	remaining, batch := queue.TakeConfiguration(a.workQueue.pending, a.runtime.limits.BatchSize)
+	a.workQueue.pending = remaining
 	return batch
 }
 
 // configurationFirstLocked requires agent.mu and follows operation priority.
 func (a *Session) configurationFirstLocked() bool {
-	return queue.ConfigurationFirst(a.delivery.pending)
+	return queue.ConfigurationFirst(a.workQueue.pending)
 }
 
 // QueuedMessage describes a pending local user message.
@@ -371,7 +368,7 @@ func (a *Session) QueuedMessages() []QueuedMessage {
 	defer a.mu.Unlock()
 	var out []QueuedMessage
 	for _, urgency := range []messaging.Urgency{messaging.Urgent, messaging.Normal} {
-		for _, p := range a.delivery.pending {
+		for _, p := range a.workQueue.pending {
 			if p.operation.Input != nil && p.operation.Urgency == urgency {
 				out = append(out, QueuedMessage{ID: p.handle.ID(), Text: p.operation.Input.Text, Content: slices.Clone(p.operation.Input.Content), Urgency: urgency})
 			}

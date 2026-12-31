@@ -22,7 +22,7 @@ func (a *Session) composeSystemPrompt(ctx context.Context, run *sessionTask, cal
 		return "", nil, err
 	}
 	promptContext := func() PromptContext {
-		return PromptContext{Context: ctx, Agent: a.agentContext(definition),
+		return PromptContext{Context: ctx, Agent: a.agentMetadataSnapshot(definition),
 			Messages: model.NewList(history), ModelCall: call}
 	}
 	guidance := definition.parameters.SystemPrompt
@@ -38,7 +38,7 @@ func (a *Session) composeSystemPrompt(ctx context.Context, run *sessionTask, cal
 	}
 	descriptionContext := tool.DescriptionContext{Context: ctx, AllowTool: func(name string) bool { return allowsBridgeTool(definition, name) }}
 	if definition.dynamicDescriptions {
-		descriptionContext.Agent = a.agentContext(definition)
+		descriptionContext.Agent = a.agentMetadataSnapshot(definition)
 	}
 	definitions, err := a.nativeToolDefinitions(definition, descriptionContext)
 	if err != nil {
@@ -54,7 +54,7 @@ func (a *Session) nativeToolDefinitions(d *preparedDefinition, c tool.Descriptio
 	definitions, err := request.ToolDefinitions(c, d.parameters.Model, d.tools, d.deferredNames, a.deferredExposure(d), func() map[string]uint64 {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		return maps.Clone(a.definition.toolExposureVersions)
+		return maps.Clone(a.configuration.toolExposureVersions)
 	})
 	if err != nil {
 		return nil, err

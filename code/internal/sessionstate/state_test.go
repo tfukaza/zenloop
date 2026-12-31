@@ -68,7 +68,7 @@ func TestRestoreOmitsDeletedSubtreeAndKeepsParentReport(t *testing.T) {
 		t.Fatalf("saved tree: %+v", saved.State.Agents)
 	}
 	for _, agent := range saved.State.Agents[1:] {
-		if agent.Status != sdk.AgentDeleted || agent.RunStatus != "" || len(agent.Messages) != 0 {
+		if agent.State != sdk.AgentDeleted || agent.Task != nil || len(agent.Messages) != 0 {
 			t.Fatalf("removed agent in the journal projection: %+v", agent)
 		}
 	}
@@ -77,7 +77,7 @@ func TestRestoreOmitsDeletedSubtreeAndKeepsParentReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = restored.Close(context.Background()) })
-	if len(restored.Agents()) != 1 || restored.Snapshot().Status != sdk.AgentUnassigned {
+	if len(restored.Agents()) != 1 || restored.Snapshot().State != sdk.AgentUnassigned {
 		t.Fatalf("restore changed the surviving root: %+v", restored.Agents())
 	}
 	for _, message := range restored.History().All() {

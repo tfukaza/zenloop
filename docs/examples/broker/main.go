@@ -51,7 +51,7 @@ func run() error {
 	}
 	session, err := sdk.NewSession(ctx, root, sdk.SessionConfig{
 		Messaging: broker,
-		Delivery: sdk.DeliveryConfig{
+		WorkQueue: sdk.WorkQueueConfig{
 			DisableIdleWakeup: true,
 		},
 	})

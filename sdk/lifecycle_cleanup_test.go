@@ -21,7 +21,6 @@ import (
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
-	"github.com/tfukaza/zenloop/sdk/work"
 )
 
 // A retained cleanup failure belongs to its agent and can be queried up the
@@ -191,7 +190,7 @@ func TestDeletionLogsAndDeliversCleanupFailureOnce(t *testing.T) {
 			go func() { results <- tree.branch.Delete(tree.ctx) }()
 		}
 		synctest.Wait()
-		if _, ok := tree.root.Agent(tree.branch.ID()); !ok || tree.branch.Snapshot().Status != sdk.AgentDeleting {
+		if _, ok := tree.root.Agent(tree.branch.ID()); !ok || tree.branch.Snapshot().State != sdk.AgentDeleting {
 			t.Fatal("branch removed before cleanup finished")
 		}
 		close(release)
@@ -335,8 +334,8 @@ func TestSessionShutdownWaitsForCleanup(t *testing.T) {
 	if err = s.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = r.Wait(context.Background()); !errors.Is(err, context.Canceled) || r.Status() != work.Canceled {
-		t.Fatalf("cancel result/status: %v %s", err, r.Status())
+	if _, err = r.Wait(context.Background()); !errors.Is(err, context.Canceled) || s.Snapshot().State != sdk.AgentClosed {
+		t.Fatalf("cancel result/status: %v %s", err, s.Snapshot().State)
 	}
 	if s.History().Len() != 1 {
 		t.Fatal("shutdown erased history")

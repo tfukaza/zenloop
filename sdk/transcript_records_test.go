@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/internal/transcript"
-	"github.com/tfukaza/zenloop/sdk/work"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
@@ -181,7 +180,7 @@ func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := run.Wait(context.Background())
-	if err == nil || run.Status() != work.Failed {
+	if err == nil || session.Snapshot().State != AgentFailed {
 		t.Fatalf("transcript failure did not fail the run: %+v, %v", result, err)
 	}
 	if result.Text != "" || result.Output != nil {
@@ -239,7 +238,7 @@ func TestTranscriptDeliveryFlushedBeforeSaveAcknowledgment(t *testing.T) {
 	t.Cleanup(func() { _ = b.Close(context.Background()) })
 	checked := false
 	broker := &transcriptCheckingBroker{Broker: b, check: func() error { return nil }}
-	session, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}}, SessionConfig{Messaging: broker, Delivery: DeliveryConfig{DisableIdleWakeup: true}, TranscriptDir: t.TempDir()})
+	session, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}}, SessionConfig{Messaging: broker, WorkQueue: WorkQueueConfig{DisableIdleWakeup: true}, TranscriptDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +255,7 @@ func TestTranscriptDeliveryFlushedBeforeSaveAcknowledgment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sender.Send(t.Context(), session.delivery.inbox.ID(), messaging.Outgoing{Body: "delivery-marker"}); err != nil {
+	if _, err := sender.Send(t.Context(), session.workQueue.inbox.ID(), messaging.Outgoing{Body: "delivery-marker"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := session.DeliverPending(t.Context()); err != nil {

@@ -156,15 +156,15 @@ func TestDeferredAtomicLoadingAndPolicy(t *testing.T) {
 	if _, err = execute(`{"names":["lookup_00","lookup_22"]}`); err == nil {
 		t.Fatal("forbidden load accepted")
 	}
-	a.commitDeferred(a.configuration())
-	if a.definition.loadedTools["lookup_00"] {
+	a.commitDeferred(a.baselineDefinition())
+	if a.configuration.loadedTools["lookup_00"] {
 		t.Fatal("atomic load partially applied")
 	}
 	if _, err = execute(`{"names":["lookup_00"]}`); err != nil {
 		t.Fatal(err)
 	}
-	a.commitDeferred(a.configuration())
-	next, err := prepareUpdate(t.Context(), a.configuration(), AgentUpdate{Capabilities: capability.Update{Tools: map[string]bool{"lookup_00": false}}})
+	a.commitDeferred(a.baselineDefinition())
+	next, err := prepareUpdate(t.Context(), a.baselineDefinition(), AgentUpdate{Capabilities: capability.Update{Tools: map[string]bool{"lookup_00": false}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +172,12 @@ func TestDeferredAtomicLoadingAndPolicy(t *testing.T) {
 		t.Fatal("turn override exposed a disabled tool")
 	}
 	a.commitDeferred(next)
-	if !a.deferredExposure(a.configuration())["lookup_00"] {
+	if !a.deferredExposure(a.baselineDefinition())["lookup_00"] {
 		t.Fatal("turn override erased the baseline load")
 	}
 	a.mu.Lock()
 	a.reconcileDeferredLocked(next)
-	a.definition.baseline = next
+	a.configuration.baseline = next
 	a.mu.Unlock()
 	next, err = prepareUpdate(t.Context(), next, AgentUpdate{Capabilities: capability.Update{Tools: map[string]bool{"lookup_00": true}}})
 	if err != nil {
@@ -187,7 +187,7 @@ func TestDeferredAtomicLoadingAndPolicy(t *testing.T) {
 		t.Fatal("reenable restored loaded state")
 	}
 	a.mu.Lock()
-	a.definition.turnPrepared = next
+	a.configuration.turnPrepared = next
 	a.mu.Unlock()
 	if _, err := execute(`{"names":["lookup_00"]}`); err == nil || !strings.Contains(err.Error(), "baseline configuration") {
 		t.Fatalf("load of a tool enabled only for this turn returned %v", err)
@@ -393,7 +393,7 @@ func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = a.Close(context.Background()) })
-	if !a.configuration().selected.Tools[skill.RunSkillScriptName] {
+	if !a.baselineDefinition().selected.Tools[skill.RunSkillScriptName] {
 		t.Fatal("assigned dispatcher was not selected")
 	}
 	h, err := a.Update(t.Context(), AgentUpdate{Skills: new([]skill.Definition)})
@@ -403,7 +403,7 @@ func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) 
 	if err := h.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if a.configuration().selected.Tools[skill.RunSkillScriptName] {
+	if a.baselineDefinition().selected.Tools[skill.RunSkillScriptName] {
 		t.Fatal("revoked dispatcher remained selected")
 	}
 	catalog, err := skill.NewCatalog([]skill.Definition{compiled})
@@ -418,7 +418,7 @@ func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) 
 		deferredCall("load-revoked", skill.LoadSkillName, `{"name":"compiled"}`),
 		deferredCall("run-revoked", skill.RunSkillScriptName, `{"skill":"compiled","script":"check","arguments":{}}`),
 	} {
-		if _, err := a.invokeBridgeTool(t.Context(), a.configuration(), "", registry, call); err == nil || !strings.Contains(err.Error(), "not permitted") {
+		if _, err := a.invokeBridgeTool(t.Context(), a.baselineDefinition(), "", registry, call); err == nil || !strings.Contains(err.Error(), "not permitted") {
 			t.Fatalf("bridge accepted revoked %s: %v", call.Name(), err)
 		}
 	}

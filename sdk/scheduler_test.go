@@ -123,7 +123,7 @@ func TestHaltedAgentsLeaveMessagesUnread(t *testing.T) {
 func TestHaltedAgentsRecordLateBackgroundResults(t *testing.T) {
 	for _, test := range []struct {
 		state  string
-		status sdk.AgentStatus
+		status sdk.AgentState
 	}{{"stopped", sdk.AgentStopped}, {"failed", sdk.AgentFailed}} {
 		t.Run(test.state, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -142,8 +142,8 @@ func TestHaltedAgentsRecordLateBackgroundResults(t *testing.T) {
 					}
 					synctest.Wait()
 					history := a.History()
-					if history.Len() != recorded+1 || len(sdk.RunSlotForTest(a)) != tasks || a.Snapshot().Status != test.status {
-						t.Fatalf("late result: history %d → %d, tasks %d → %d, status %s", recorded, history.Len(), tasks, len(sdk.RunSlotForTest(a)), a.Snapshot().Status)
+					if history.Len() != recorded+1 || len(sdk.RunSlotForTest(a)) != tasks || a.Snapshot().State != test.status {
+						t.Fatalf("late result: history %d → %d, tasks %d → %d, status %s", recorded, history.Len(), tasks, len(sdk.RunSlotForTest(a)), a.Snapshot().State)
 					}
 					last := history.At(history.Len() - 1)
 					if last.Role() != model.User || !strings.Contains(last.Text(), `<background-result id="`+run.ID()+`"`) || !strings.Contains(last.Text(), "<status>canceled</status>") {
@@ -398,7 +398,7 @@ func TestUnrecordableResultSettles(t *testing.T) {
 	if result, err := root.Wait(settled); err != nil || result.Text != "done" {
 		t.Fatalf("result wait with an unrecordable result: %+v %v", result, err)
 	}
-	if status := root.Snapshot().Status; status != sdk.AgentFailed {
+	if status := root.Snapshot().State; status != sdk.AgentFailed {
 		t.Fatalf("status after a failed recording: %s", status)
 	}
 	if err := stranded.Wait(settled); !errors.Is(err, sdk.ErrAgentFailed) {

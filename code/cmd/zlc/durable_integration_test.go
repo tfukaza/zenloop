@@ -265,7 +265,7 @@ IFS= read -r _ <&3`, gateURL.Port())
 	}
 	interrupted := false
 	for _, agent := range state.Agents {
-		if agent.ID == state.RootAgentID && agent.RunStatus == "interrupted" {
+		if agent.ID == state.RootAgentID && agent.Task != nil && agent.Task.Outcome != nil && agent.Task.Outcome.Code == "interrupted" {
 			interrupted = true
 		}
 	}
@@ -334,7 +334,7 @@ IFS= read -r _ <&3`, gateURL.Port())
 	request("GET", path, "", 200, &state)
 	var foundTask bool
 	for _, agent := range state.Agents {
-		if agent.ID == started.AgentID && agent.RunStatus == "interrupted" {
+		if agent.ID == started.AgentID && agent.Task != nil && agent.Task.Outcome != nil && agent.Task.Outcome.Code == "interrupted" {
 			foundTask = true
 			break
 		}

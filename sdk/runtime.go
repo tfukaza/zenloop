@@ -19,8 +19,8 @@ import (
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
-// agentRuntimeContext tracks model-visible capability changes and live notices.
-type agentRuntimeContext struct {
+// agentContext tracks model-visible capability changes and live notices.
+type agentContext struct {
 	catalog        map[string]RuntimeCatalogFact
 	channels       map[string]RuntimeCatalogFact
 	channelVersion uint64
@@ -38,7 +38,7 @@ func (c ContextManagementContext) ProtectedRuntimeKeys() map[string]bool {
 		return keys
 	}
 	for _, item := range c.Agent.BackgroundWork {
-		if item.Status != work.Running {
+		if item.Status != work.Running && AgentState(item.State) != AgentRunning {
 			continue
 		}
 		switch item.Kind {
@@ -171,8 +171,8 @@ func (a *Session) runtimeFacts(d *preparedDefinition) map[string]RuntimeCatalogF
 		record := func(exposure ToolExposure) {
 			name := exposure.Definition.Name()
 			if d.suggestedNames[name] && exposure.matches(identity) &&
-				exposure.Definition.ExposureVersion() == a.definition.toolExposureVersions[name] &&
-				sameDeferredTool(a.definition.baseline, d, name) {
+				exposure.Definition.ExposureVersion() == a.configuration.toolExposureVersions[name] &&
+				sameDeferredTool(a.configuration.baseline, d, name) {
 				loaded[name] = true
 			}
 		}
@@ -188,7 +188,7 @@ func (a *Session) runtimeFacts(d *preparedDefinition) map[string]RuntimeCatalogF
 			}
 		}
 	}
-	channels := maps.Clone(a.runtimeContext.channels)
+	channels := maps.Clone(a.agentContext.channels)
 	a.mu.Unlock()
 	facts := a.definitionFacts(d, loaded)
 	maps.Copy(facts, channels)
@@ -230,10 +230,10 @@ func catalogKind(kind string) bool { return kind == RuntimeContextKind || kind =
 
 func (a *Session) refreshRuntimeContext(ctx context.Context, effective, commit *preparedDefinition) error {
 	a.mu.Lock()
-	initial := !a.runtimeContext.seeded
-	hasInbox := a.delivery.inbox != nil
-	needsChannelSnapshot := !a.runtimeContext.channelsListed
-	sections := a.definition.baseline.parameters.SystemPromptSections
+	initial := !a.agentContext.seeded
+	hasInbox := a.workQueue.inbox != nil
+	needsChannelSnapshot := !a.agentContext.channelsListed
+	sections := a.configuration.baseline.parameters.SystemPromptSections
 	a.mu.Unlock()
 	if needsChannelSnapshot && commit == nil && hasInbox && slices.Contains(effective.parameters.SystemPromptSections, runtime.ChannelsSection) {
 		if _, err := a.Channels(ctx); err != nil {
@@ -243,15 +243,15 @@ func (a *Session) refreshRuntimeContext(ctx context.Context, effective, commit *
 	facts := a.runtimeFacts(effective)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	bindings, newBinding, err := providerbinding.BindToolSession(a.definition.toolSessionBindings, effective.toolBinding)
+	bindings, newBinding, err := providerbinding.BindToolSession(a.configuration.toolSessionBindings, effective.toolBinding)
 	if err != nil {
 		return err
 	}
-	if a.runtimeContext.seeded && commit == nil && !newBinding && maps.Equal(a.runtimeContext.catalog, facts) {
+	if a.agentContext.seeded && commit == nil && !newBinding && maps.Equal(a.agentContext.catalog, facts) {
 		return nil
 	}
-	changes, revision := runtime.Diff(a.runtimeContext.catalog, facts, runtime.CatalogDiff{
-		Revision:         a.runtimeContext.revision,
+	changes, revision := runtime.Diff(a.agentContext.catalog, facts, runtime.CatalogDiff{
+		Revision:         a.agentContext.revision,
 		Initial:          initial,
 		Update:           commit != nil,
 		PreviousSections: sections,
@@ -264,17 +264,17 @@ func (a *Session) refreshRuntimeContext(ctx context.Context, effective, commit *
 			entries = append(entries, catalogEntry(change.Fact, change.Revision, change.Removed, change.Baseline))
 		}
 	}
-	seeded := a.runtimeContext.seeded || commit == nil
+	seeded := a.agentContext.seeded || commit == nil
 	return a.commitRuntimeContextLocked(entries, facts, revision, seeded, commit, bindings)
 }
 
 // commitRuntimeContextLocked persists one unit of catalog observation and its records.
 func (a *Session) commitRuntimeContextLocked(entries []ContextMessage, facts map[string]RuntimeCatalogFact, revision uint64, seeded bool, next *preparedDefinition, bindings map[string]string) error {
-	versions := a.definition.toolExposureVersions
+	versions := a.configuration.toolExposureVersions
 	if next != nil {
 		changed := false
-		for name := range a.definition.baseline.deferredNames {
-			if a.definition.baseline.selected.Tools[name] && !sameDeferredTool(a.definition.baseline, next, name) {
+		for name := range a.configuration.baseline.deferredNames {
+			if a.configuration.baseline.selected.Tools[name] && !sameDeferredTool(a.configuration.baseline, next, name) {
 				if !changed {
 					versions = maps.Clone(versions)
 					if versions == nil {
@@ -309,13 +309,13 @@ func (a *Session) commitRuntimeContextLocked(entries []ContextMessage, facts map
 	for _, entry := range entries {
 		a.conversation.history.appendEntry(entry)
 	}
-	a.runtimeContext.catalog, a.runtimeContext.revision, a.runtimeContext.seeded = facts, revision, seeded
-	a.definition.toolSessionBindings = bindings
+	a.agentContext.catalog, a.agentContext.revision, a.agentContext.seeded = facts, revision, seeded
+	a.configuration.toolSessionBindings = bindings
 	if next != nil {
 		a.runtime.reserveDefinitionPaths(next)
 		a.reconcileDeferredLocked(next)
-		a.definition.toolExposureVersions = versions
-		a.definition.baseline = next
+		a.configuration.toolExposureVersions = versions
+		a.configuration.baseline = next
 	}
 	if log := a.conversation.transcript; log != nil && len(entries) > 0 {
 		a.mu.Unlock()
@@ -348,15 +348,15 @@ func (a *Session) observeChannel(id messaging.QueueID, name string, removed bool
 	fact := channelFact(id, name)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.runtimeContext.channelVersion++
+	a.agentContext.channelVersion++
 	if removed {
-		delete(a.runtimeContext.channels, fact.Key)
+		delete(a.agentContext.channels, fact.Key)
 		return
 	}
-	if a.runtimeContext.channels == nil {
-		a.runtimeContext.channels = make(map[string]RuntimeCatalogFact)
+	if a.agentContext.channels == nil {
+		a.agentContext.channels = make(map[string]RuntimeCatalogFact)
 	}
-	a.runtimeContext.channels[fact.Key] = fact
+	a.agentContext.channels[fact.Key] = fact
 }
 
 const (
@@ -456,13 +456,13 @@ func (a *Session) RegisterSystemNotice(spec SystemNoticeSpec) (*SystemNotice, er
 	if spec.CurrentRun && a.activeTaskLocked() == nil {
 		return nil, ErrNotStarted
 	}
-	for _, n := range a.runtimeContext.liveNotices {
+	for _, n := range a.agentContext.liveNotices {
 		if n.spec.Key == spec.Key {
 			return nil, fmt.Errorf("system notice key %q is already registered", spec.Key)
 		}
 	}
 	n := &SystemNotice{agent: a, spec: spec}
-	a.runtimeContext.liveNotices = append(a.runtimeContext.liveNotices, n)
+	a.agentContext.liveNotices = append(a.agentContext.liveNotices, n)
 	return n, nil
 }
 
@@ -474,7 +474,7 @@ func (n *SystemNotice) Set(text string) error {
 	if err := a.lifecycleErrorLocked(sessionFirst); err != nil {
 		return err
 	}
-	if !slices.Contains(a.runtimeContext.liveNotices, n) {
+	if !slices.Contains(a.agentContext.liveNotices, n) {
 		return fmt.Errorf("system notice is no longer registered")
 	}
 	n.spec.Text = text
@@ -486,8 +486,8 @@ func (n *SystemNotice) Close() {
 	a := n.agent
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if i := slices.Index(a.runtimeContext.liveNotices, n); i >= 0 {
-		a.runtimeContext.liveNotices = slices.Delete(a.runtimeContext.liveNotices, i, i+1)
+	if i := slices.Index(a.agentContext.liveNotices, n); i >= 0 {
+		a.agentContext.liveNotices = slices.Delete(a.agentContext.liveNotices, i, i+1)
 	}
 }
 
@@ -504,7 +504,7 @@ func (a *Session) systemNotices(computed []string) []model.Message {
 	add(a.backgroundNotice())
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, n := range a.runtimeContext.liveNotices {
+	for _, n := range a.agentContext.liveNotices {
 		add(n.spec.Text)
 	}
 	return messages

@@ -7,13 +7,11 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/internal/background"
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/messaging/embedded"
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/work"
 )
 
 type unreadInbox struct{ messaging.Agent }
@@ -23,23 +21,23 @@ type unreadInbox struct{ messaging.Agent }
 func TestSchedulableLocked(t *testing.T) {
 	input, update := "queued", &AgentUpdate{}
 	queueInput := func(a *Session) {
-		a.delivery.pending = append(a.delivery.pending, pendingOperation{operation: Operation{Input: &UserMessage{Text: input}, Urgency: messaging.Urgent}})
+		a.workQueue.pending = append(a.workQueue.pending, pendingOperation{operation: Operation{Input: &UserMessage{Text: input}, Urgency: messaging.Urgent}})
 	}
 	queueUpdate := func(a *Session) {
-		a.delivery.pending = append(a.delivery.pending, pendingOperation{operation: Operation{Update: update, Urgency: messaging.Urgent}})
+		a.workQueue.pending = append(a.workQueue.pending, pendingOperation{operation: Operation{Update: update, Urgency: messaging.Urgent}})
 	}
-	complete := func(a *Session) { a.delivery.completions = []background.Completion{{ID: "work"}} }
-	unread := func(a *Session) { a.delivery.inbox, a.delivery.inboxVersion = unreadInbox{}, 1 }
-	unstarted := func(a *Session) { a.state, a.currentTask = lifecycle.Unassigned, nil }
-	root := func(a *Session) { a.state, a.currentTask, a.parentID = lifecycle.Unassigned, nil, "" }
-	failed := func(a *Session) { a.state = lifecycle.Failed }
-	stopped := func(a *Session) { a.state = lifecycle.Stopped }
+	complete := func(a *Session) { a.workQueue.completions = []background.Completion{{ID: "work"}} }
+	unread := func(a *Session) { a.workQueue.inbox, a.workQueue.inboxVersion = unreadInbox{}, 1 }
+	unstarted := func(a *Session) { a.state, a.finishedTask = AgentUnassigned, nil }
+	root := func(a *Session) { a.state, a.finishedTask, a.parentID = AgentUnassigned, nil, "" }
+	failed := func(a *Session) { a.state = AgentFailed }
+	stopped := func(a *Session) { a.state = AgentStopped }
 	invalid := func(a *Session) {
 		a.conversation.history.appendEntry(ContextMessage{ID: "orphan", Message: model.NewMessage(model.MessageInput{Role: model.Tool})})
 	}
-	unrecordable := func(a *Session) { a.delivery.unrecordable = true }
-	closed := func(a *Session) { a.state = lifecycle.Closed }
-	deleting := func(a *Session) { a.state = lifecycle.Deleting }
+	unrecordable := func(a *Session) { a.workQueue.unrecordable = true }
+	closed := func(a *Session) { a.state = AgentClosed }
+	deleting := func(a *Session) { a.state = AgentDeleting }
 	for _, test := range []struct {
 		name  string
 		state []func(*Session)
@@ -70,7 +68,7 @@ func TestSchedulableLocked(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a := newNode(&sessionRuntime{ctx: t.Context()}, "parent", "", t.Context())
-			a.state, a.currentTask = lifecycle.Open, &sessionTask{}
+			a.state, a.finishedTask = AgentIdle, &sessionTask{}
 			for _, apply := range test.state {
 				apply(a)
 			}
@@ -83,7 +81,7 @@ func TestSchedulableLocked(t *testing.T) {
 		ended, cancel := context.WithCancel(t.Context())
 		cancel()
 		a := newNode(&sessionRuntime{ctx: ended}, "parent", "", t.Context())
-		a.state, a.currentTask = lifecycle.Open, &sessionTask{}
+		a.state, a.finishedTask = AgentIdle, &sessionTask{}
 		queueInput(a)
 		if a.schedulableLocked() {
 			t.Fatal("agent of a closed session is schedulable")
@@ -105,8 +103,8 @@ func TestInterruptionReason(t *testing.T) {
 	}{
 		{"open agent", t.Context(), func(*Session) {}, ErrAgentFailed},
 		{"backend ended before the close ran", ended, func(*Session) {}, ErrSessionClosed},
-		{"closed agent", t.Context(), func(a *Session) { a.state = lifecycle.Closed }, ErrSessionClosed},
-		{"deleted agent", ended, func(a *Session) { a.state = lifecycle.Deleting }, ErrAgentDeleted},
+		{"closed agent", t.Context(), func(a *Session) { a.state = AgentClosed }, ErrSessionClosed},
+		{"deleted agent", ended, func(a *Session) { a.state = AgentDeleting }, ErrAgentDeleted},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a := newNode(&sessionRuntime{ctx: test.session}, "", "", test.session)
@@ -160,7 +158,7 @@ func TestOperationBatchFlushFailurePreservesAcceptedHandles(t *testing.T) {
 	}
 	select {
 	case outcome := <-terminal:
-		if outcome.Status != work.Failed || outcome.Err == nil || outcome.Result.ModelCalls != 1 || outcome.Result.Text != "" {
+		if outcome.Err == nil || outcome.Result.ModelCalls != 1 || outcome.Result.Text != "" {
 			t.Fatalf("flush failure outcome: %+v", outcome)
 		}
 	case <-ctx.Done():
@@ -186,7 +184,7 @@ func TestBrokerTranscriptFailureRetainsDeliveryAndCloseIsIdempotent(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: noInference{t}}}, SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: t.TempDir(), Messaging: b, Delivery: DeliveryConfig{DisableIdleWakeup: true}})
+	s, err := NewSession(t.Context(), &Agent{Parameters: agentctx.AgentParameters{Model: noInference{t}}}, SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: t.TempDir(), Messaging: b, WorkQueue: WorkQueueConfig{DisableIdleWakeup: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +200,7 @@ func TestBrokerTranscriptFailureRetainsDeliveryAndCloseIsIdempotent(t *testing.T
 	if err == nil {
 		t.Fatal("expected transcript failure")
 	}
-	messages, err := s.delivery.inbox.Peek(ctx, messaging.ReadOptions{MaxMessages: 4, MaxBytes: 1000})
+	messages, err := s.workQueue.inbox.Peek(ctx, messaging.ReadOptions{MaxMessages: 4, MaxBytes: 1000})
 	if err != nil || len(messages) != 1 {
 		t.Fatalf("delivery lost: %v %v", messages, err)
 	}
@@ -218,8 +216,8 @@ func TestTakeOperationsOrdering(t *testing.T) {
 	a := &Session{runtime: &sessionRuntime{limits: QueueLimits{BatchSize: 2}}}
 	for i, u := range []messaging.Urgency{messaging.Normal, messaging.Urgent, messaging.Normal, messaging.Urgent, messaging.Urgent} {
 		msg := fmt.Sprint(i)
-		a.delivery.pending = append(a.delivery.pending, pendingOperation{operation: Operation{Input: &UserMessage{Text: msg}, Urgency: u}, handle: &OperationHandle{}, bytes: 1})
-		a.delivery.pendingBytes++
+		a.workQueue.pending = append(a.workQueue.pending, pendingOperation{operation: Operation{Input: &UserMessage{Text: msg}, Urgency: u}, handle: &OperationHandle{}, bytes: 1})
+		a.workQueue.pendingBytes++
 	}
 	for _, tc := range []struct {
 		all  bool
@@ -234,8 +232,8 @@ func TestTakeOperationsOrdering(t *testing.T) {
 				t.Fatalf("batch[%d]=%s want %s", i, p.operation.Input.Text, tc.want[i])
 			}
 		}
-		if a.delivery.pendingBytes != len(a.delivery.pending) {
-			t.Fatalf("byte accounting=%d pending=%d", a.delivery.pendingBytes, len(a.delivery.pending))
+		if a.workQueue.pendingBytes != len(a.workQueue.pending) {
+			t.Fatalf("byte accounting=%d pending=%d", a.workQueue.pendingBytes, len(a.workQueue.pending))
 		}
 	}
 }
@@ -245,7 +243,7 @@ func BenchmarkUrgentBoundaryNormalQueue(b *testing.B) {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			a := &Session{runtime: &sessionRuntime{limits: QueueLimits{BatchSize: 32}}}
 			for range n {
-				a.delivery.pending = append(a.delivery.pending, pendingOperation{operation: Operation{Urgency: messaging.Normal}, handle: &OperationHandle{}})
+				a.workQueue.pending = append(a.workQueue.pending, pendingOperation{operation: Operation{Urgency: messaging.Normal}, handle: &OperationHandle{}})
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
@@ -280,7 +278,7 @@ func TestClaimRemovesQueuedMessageBeforeApplication(t *testing.T) {
 	text := "pending"
 	handle := &OperationHandle{id: "operation", done: make(chan struct{})}
 	s := &sessionRuntime{limits: QueueLimits{BatchSize: 1}}
-	a := &Session{runtime: s, delivery: agentDelivery{pendingBytes: len(text), pending: []pendingOperation{{operation: Operation{Input: &UserMessage{Text: text}, Urgency: messaging.Normal}, handle: handle, bytes: len(text)}}}}
+	a := &Session{runtime: s, workQueue: agentWorkQueue{pendingBytes: len(text), pending: []pendingOperation{{operation: Operation{Input: &UserMessage{Text: text}, Urgency: messaging.Normal}, handle: handle, bytes: len(text)}}}}
 	if len(a.QueuedMessages()) != 1 {
 		t.Fatal("pending message absent")
 	}

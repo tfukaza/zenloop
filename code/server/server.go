@@ -526,7 +526,7 @@ func (s *Server) forkAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshot := child.Snapshot()
 	s.notify(h.session.ID())
-	write(w, 201, api.Agent{ID: snapshot.ID, Name: snapshot.Name, ParentID: snapshot.ParentID, Status: string(snapshot.Status), Residency: "loaded", Model: snapshot.Parameters.Model.ModelID()})
+	write(w, 201, api.Agent{ID: snapshot.ID, Name: snapshot.Name, ParentID: snapshot.ParentID, State: snapshot.State, Task: snapshot.Task, Residency: "loaded", Model: snapshot.Parameters.Model.ModelID()})
 }
 
 func (s *Server) cancelWork(w http.ResponseWriter, r *http.Request) {
@@ -718,7 +718,7 @@ func (s *Server) readCommitted(w http.ResponseWriter, r *http.Request) (sessions
 }
 
 func savedAgentDTO(agent sdk.AgentCheckpoint) api.Agent {
-	return api.Agent{ID: agent.ID, Name: agent.Name, ParentID: agent.ParentID, Status: string(agent.Status), RunStatus: string(agent.RunStatus), Model: agent.Model}
+	return api.Agent{ID: agent.ID, Name: agent.Name, ParentID: agent.ParentID, State: agent.State, Task: agent.Task, Model: agent.Model}
 }
 
 func (s *Server) agentResidency(sessionID string, out api.Agent) api.Agent {
@@ -732,6 +732,7 @@ func (s *Server) agentResidency(sessionID string, out api.Agent) api.Agent {
 	out.Residency = "loaded"
 	if agent, ok := hosted.session.Agent(out.ID); ok {
 		snapshot := agent.Snapshot()
+		out.State, out.Task = snapshot.State, snapshot.Task
 		if snapshot.Hibernated {
 			out.Residency = "hibernated"
 		}
@@ -747,7 +748,7 @@ func (s *Server) savedDTO(v sessionstate.Saved, loaded bool) api.Session {
 	}
 	out := api.Session{ID: v.ID, RootAgentID: v.ID, Closed: !loaded, Residency: residency, Agents: []api.Agent{}, Background: []api.Work{}}
 	for _, a := range v.State.Agents {
-		if a.Status != sdk.AgentDeleting && a.Status != sdk.AgentDeleted {
+		if !a.State.Deleting() {
 			out.Agents = append(out.Agents, s.agentResidency(v.ID, savedAgentDTO(a)))
 		}
 	}
@@ -776,7 +777,7 @@ func (s *Server) inspectAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("agent")
 	for _, a := range v.State.Agents {
-		if a.ID != id || a.Status == sdk.AgentDeleting || a.Status == sdk.AgentDeleted {
+		if a.ID != id || a.State.Deleting() {
 			continue
 		}
 		out := api.AgentDetail{Agent: s.agentResidency(v.ID, savedAgentDTO(a)), Messages: []api.ContextMessage{}, QueuedMessages: []api.QueuedMessage{}}
@@ -881,7 +882,7 @@ func (s *Server) readAgentSettings(w http.ResponseWriter, r *http.Request) (api.
 	}
 	id := r.PathValue("agent")
 	for _, agent := range agents {
-		if agent.ID != id || agent.Status == sdk.AgentDeleting || agent.Status == sdk.AgentDeleted {
+		if agent.ID != id || agent.State.Deleting() {
 			continue
 		}
 		settings, err := codeyaml.InspectAgent(sessionID, agent)

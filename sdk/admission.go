@@ -10,7 +10,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/internal/background"
 	"github.com/tfukaza/zenloop/sdk/internal/execution"
 	"github.com/tfukaza/zenloop/sdk/internal/identity"
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
+
 	"github.com/tfukaza/zenloop/sdk/internal/scheduler"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -51,25 +51,25 @@ func (a *Session) admitInput(input UserMessage) (_ *sessionTask, err error) {
 		s.mu.Unlock()
 		return nil, err
 	}
-	a.reserved = true
+	a.beginExclusiveLocked(AgentPreparingTask)
 	a.startActivityLocked(AgentActivityPreparingTask)
-	a.lifetime.InFlight.Add(1)
+	a.lifecycle.InFlight.Add(1)
 	s.inFlightWork.Add(1)
 	a.mu.Unlock()
 	s.mu.Unlock()
-	defer a.lifetime.InFlight.Done()
+	defer a.lifecycle.InFlight.Done()
 	defer s.inFlightWork.Done()
 
-	wakeErr := a.wake(a.lifetime.Context)
+	wakeErr := a.wake(a.lifecycle.Context)
 	var id string
 	if wakeErr == nil {
-		id, wakeErr = s.NewID(a.lifetime.Context, "task")
+		id, wakeErr = s.NewID(a.lifecycle.Context, "task")
 	}
 
 	s.mu.Lock()
 	a.mu.Lock()
 	defer func() {
-		a.reserved = false
+		a.finishExclusiveLocked(AgentPreparingTask)
 		a.finishActivityLocked(AgentActivityPreparingTask)
 		a.mu.Unlock()
 		s.mu.Unlock()
@@ -83,13 +83,13 @@ func (a *Session) admitInput(input UserMessage) (_ *sessionTask, err error) {
 		}
 		return nil, wakeErr
 	}
-	a.reserved = false
+	a.finishExclusiveLocked(AgentPreparingTask)
 	if err := a.startErrorLocked(size); err != nil {
 		return nil, err
 	}
 	if parent := s.agentIndex[a.parentID]; parent != nil {
 		parent.mu.Lock()
-		failed := parent.state == lifecycle.Failed
+		failed := parent.baseStateLocked() == AgentFailed
 		parent.mu.Unlock()
 		if failed {
 			return nil, ErrAgentFailed
@@ -101,12 +101,12 @@ func (a *Session) admitInput(input UserMessage) (_ *sessionTask, err error) {
 		handle.id = OperationID(identity.Opaque())
 	}
 	pending := pendingOperation{operation: op, handle: handle, bytes: size}
-	a.delivery.pending = append(a.delivery.pending, pending)
-	a.delivery.pendingBytes += size
+	a.workQueue.pending = append(a.workQueue.pending, pending)
+	a.workQueue.pendingBytes += size
 	task, err := s.startTaskLocked(a, nil, id, operationCheckpoint(a.id, pending, OperationPending, nil), false)
 	if err != nil {
-		a.delivery.pending = a.delivery.pending[:len(a.delivery.pending)-1]
-		a.delivery.pendingBytes -= size
+		a.workQueue.pending = a.workQueue.pending[:len(a.workQueue.pending)-1]
+		a.workQueue.pendingBytes -= size
 	}
 	return task, err
 }
@@ -127,25 +127,22 @@ func (a *Session) interruptionLocked() error {
 	if ended := a.lifecycleErrorLocked(agentFirst); ended != nil {
 		return ended
 	}
+	if a.state == AgentStopping || a.state == AgentStopped {
+		return ErrAgentStopped
+	}
 	return ErrAgentFailed
-}
-
-// reservedLocked reports whether a task or another operation owns the conversation.
-func (a *Session) reservedLocked() bool {
-	return a.reserved || a.activeTaskLocked() != nil
 }
 
 // idleAdmission states what one host operation needs beyond an open, unreserved,
 // healthy agent.
 type idleAdmission struct {
-	order fenceOrder
+	order  fenceOrder
+	action sessionAction
 	// conversation is set by operations that read or write history, which a
 	// hibernated agent cannot serve until it is awake.
 	conversation bool
 	// emptyQueue is set by Start, whose instruction must not overtake queued work.
 	emptyQueue bool
-	// resumed is set by delivery, which a stopped agent refuses until Start.
-	resumed bool
 }
 
 // idleAdmissionErrorLocked is the one rule for operations that need an idle
@@ -154,24 +151,19 @@ func (a *Session) idleAdmissionErrorLocked(need idleAdmission) error {
 	if err := a.lifecycleErrorLocked(need.order); err != nil {
 		return err
 	}
-	if a.state == lifecycle.Retiring || a.reservedLocked() || need.conversation && a.conversation.sleeping || need.emptyQueue && len(a.delivery.pending) > 0 {
+	err := a.state.admit(need.action)
+	if errors.Is(err, ErrBusy) || need.conversation && a.conversation.sleeping || need.emptyQueue && len(a.workQueue.pending) > 0 {
 		return ErrBusy
 	}
-	if a.state == lifecycle.Failed {
-		return ErrAgentFailed
-	}
-	if need.resumed && a.state == lifecycle.Stopped {
-		return ErrAgentStopped
-	}
-	return nil
+	return err
 }
 
 // startErrorLocked requires session.mu followed by agent.mu.
 func (a *Session) startErrorLocked(size int) error {
-	if err := a.idleAdmissionErrorLocked(idleAdmission{order: agentFirst, emptyQueue: true}); err != nil {
+	if err := a.idleAdmissionErrorLocked(idleAdmission{order: agentFirst, action: actionStart, emptyQueue: true}); err != nil {
 		return err
 	}
-	if size > a.runtime.limits.MaxBytes-a.delivery.pendingBytes || len(a.delivery.pending) >= a.runtime.limits.MaxPending {
+	if size > a.runtime.limits.MaxBytes-a.workQueue.pendingBytes || len(a.workQueue.pending) >= a.runtime.limits.MaxPending {
 		return messaging.ErrFull
 	}
 	return a.conversation.history.validate()
@@ -179,30 +171,30 @@ func (a *Session) startErrorLocked(size int) error {
 
 // startTaskLocked requires runtime.mu followed by the target agent.mu.
 func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, id string, operation *OperationCheckpoint, delivered bool) (*sessionTask, error) {
-	info := work.Info{ID: a.id, Kind: work.AgentKind, Name: a.definition.baseline.name, AgentID: a.id, InvokedByAgentID: a.parentID, Status: work.Running}
+	info := work.Info{ID: a.id, Kind: work.AgentKind, Name: a.configuration.baseline.name, AgentID: a.id, InvokedByAgentID: a.parentID}
 	if s.checkpoint != nil {
 		agent := a.agentCheckpointLocked()
 		if s.agentIndex[a.id] == nil {
 			agent = a.creationCheckpointLocked()
 		}
-		agent.Status, agent.RunStatus = AgentRunning, work.Running
+		agent.State, agent.Task = AgentRunning, &TaskCheckpoint{ID: id}
 		if err := s.commitCheckpoint(Checkpoint{Agent: &agent, Operation: operation}); err != nil {
 			return nil, err
 		}
 	}
-	ctx, cancel := context.WithCancel(a.lifetime.Context)
+	ctx, cancel := context.WithCancel(a.lifecycle.Context)
+	task := &sessionTask{traceReady: make(chan struct{}), runEnd: a.configuration.baseline.parameters.RunEnd, id: id, cancel: cancel, ctx: ctx, done: make(chan struct{}), info: info}
+	task.owner.Store(a)
+	a.activeTask = task
+	a.workQueue.awaitAssignment = false
+	a.setStateLocked(AgentRunning)
 	var stop func() bool
 	if parentCtx != nil {
-		stop = context.AfterFunc(parentCtx, cancel)
+		stop = context.AfterFunc(parentCtx, task.Cancel)
 	}
-	task := &sessionTask{traceReady: make(chan struct{}), runEnd: a.definition.baseline.parameters.RunEnd, id: id, cancel: cancel, ctx: ctx, owner: a, done: make(chan struct{}), info: info}
-	a.currentTask = task
-	a.delivery.awaitAssignment = false
-	a.state = lifecycle.Open
-	a.reserved = false
 	s.inFlightWork.Add(1)
-	a.lifetime.InFlight.Add(1)
-	definition := a.definition.baseline
+	a.lifecycle.InFlight.Add(1)
+	definition := a.configuration.baseline
 	before := slices.Clip(definition.callbacks.BeforeTask)
 	for _, callbacks := range a.taskCallbackSetsLocked() {
 		before = append(before, callbacks.BeforeTask...)
@@ -213,7 +205,7 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 	}
 	go func() {
 		defer s.inFlightWork.Done()
-		defer a.lifetime.InFlight.Done()
+		defer a.lifecycle.InFlight.Done()
 		defer cancel()
 		if stop != nil {
 			defer stop()
@@ -223,32 +215,33 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 			measurements = map[string]float64{"task.queue.duration": time.Since(queuedAt).Seconds()}
 		}
 		ctx, taskSpan := s.tracing.StartSpan(ctx, tracing.Operation{Name: task.id, Kind: tracing.KindTask, Attributes: map[string]string{"agent_id": a.id, "task_id": task.id}})
-		task.mu.Lock()
 		task.traceIdentity = tracing.Context(ctx)
-		task.mu.Unlock()
 		close(task.traceReady)
-		var traceErr error
-		defer func() { taskSpan.End(tracing.Result{Outcome: tracing.Outcome(traceErr), Measurements: measurements}) }()
-		result, err, canceled := a.executeTask(ctx, task, definition, before, delivered)
-		traceErr = err
-		taskSpan.End(tracing.Result{Outcome: tracing.Outcome(err), Measurements: measurements})
+		started := time.Now()
+		result, err := a.executeTask(ctx, task, definition, before, delivered)
 		s.mu.Lock()
 		a.mu.Lock()
+		if err == nil && task.ctx.Err() != nil {
+			err = task.ctx.Err()
+			result.Text, result.Output = "", nil
+		}
+		exitState := taskExitState(a.state, err)
+		if a.state == AgentRunning {
+			a.setStateLocked(AgentFinishingTask)
+		}
 		a.startActivityLocked(AgentActivityFinishingTask)
-		exitState := a.state.AfterRun(err, canceled)
-		a.runtimeContext.liveNotices = slices.DeleteFunc(a.runtimeContext.liveNotices, func(n *SystemNotice) bool { return n.spec.CurrentRun })
-		if err != nil {
+		a.agentContext.liveNotices = slices.DeleteFunc(a.agentContext.liveNotices, func(n *SystemNotice) bool { return n.spec.CurrentRun })
+		if exitState == AgentFailed || exitState == AgentStopped {
 			a.rejectPending(a.interruptionLocked())
 		}
-		if s.checkpoint != nil {
+		receipt := TaskReceipt{TaskID: task.id, Result: result, Err: err}
+		if s.checkpoint != nil && !a.state.Deleting() {
 			agent := a.agentCheckpointLocked()
-			if !a.state.Deleting() {
-				agent.Status = AgentStatus(exitState.Status(terminalStatus(err, canceled)))
-			}
-			agent.RunStatus = terminalStatus(err, canceled)
+			agent.State, agent.Task = exitState, checkpointTask(receipt)
 			if checkpointErr := s.commitCheckpoint(Checkpoint{Agent: &agent}); checkpointErr != nil {
-				err = errors.Join(err, checkpointErr)
-				result.Text, result.Output = "", nil
+				receipt.Err = errors.Join(err, checkpointErr)
+				receipt.Result.Text, receipt.Result.Output = "", nil
+				exitState = AgentFailed
 				a.failLocked()
 				a.rejectPending(a.interruptionLocked())
 			}
@@ -257,42 +250,49 @@ func (s *sessionRuntime) startTaskLocked(a *Session, parentCtx context.Context, 
 		for _, callbacks := range a.taskCallbackSetsLocked() {
 			after = append(after, callbacks.AfterTask...)
 		}
-		if len(after) != 0 {
+		if s.tracing != nil || len(after) != 0 {
 			a.mu.Unlock()
 			s.mu.Unlock()
+			if s.tracing != nil {
+				a.emitWorkEvent(ctx, task.id, diagnosticEvent{
+					Kind: tracing.EventTaskEnd, Duration: time.Since(started), Usage: receipt.Result.Usage.Clone(),
+					ModelCalls: receipt.Result.ModelCalls, ToolCalls: receipt.Result.ToolCalls, Err: receipt.Err,
+				})
+				taskSpan.End(tracing.Result{Outcome: tracing.Outcome(receipt.Err), Measurements: measurements})
+			}
 			for _, callback := range after {
 				callback(TaskResultContext{
-					TaskContext: TaskContext{Context: ctx, Agent: a.agentContext(definition)},
-					Result:      result.clone(), Status: terminalStatus(err, canceled), Err: err,
+					TaskContext: TaskContext{Context: ctx, Agent: a.agentMetadataSnapshot(definition)},
+					TaskReceipt: receipt.clone(),
 				})
 			}
 			s.mu.Lock()
 			a.mu.Lock()
 		}
-		if a.state.Live() {
-			a.state = a.state.AfterRun(err, canceled)
+		if a.state.live() {
+			a.setStateLocked(exitState)
 		}
-		a.telemetry.FinishTask(result.ModelCalls, result.ToolCalls)
-		task.finish(result, err, canceled)
+		a.telemetry.FinishTask(receipt.Result.ModelCalls, receipt.Result.ToolCalls)
+		a.finishTaskLocked(task, receipt)
 		a.finishActivityLocked(AgentActivityFinishingTask)
 		// Keep admission closed until the parent's delivery boundary has recorded
 		// the answer. Task completion itself never waits on that boundary.
 		var endAction agentctx.RunEndAction
-		if task.runEnd != agentctx.RunEndIdle && a.state.Live() {
+		if task.runEnd != agentctx.RunEndIdle && a.state.live() {
 			endAction = task.runEnd
 		}
-		waitForDelivery := endAction != "" && a.parentID != "" && result.Text != ""
+		waitForDelivery := endAction != "" && a.parentID != "" && receipt.Result.Text != ""
 		if waitForDelivery {
-			a.state = lifecycle.Retiring
+			a.setStateLocked(AgentRetiring)
 		}
 		a.mu.Unlock()
 		if a.parentID != "" {
-			if parent := s.agentIndex[a.parentID]; parent != nil && result.Text != "" {
+			if parent := s.agentIndex[a.parentID]; parent != nil && receipt.Result.Text != "" {
 				parent.mu.Lock()
 				if !parent.state.Deleting() {
-					parent.delivery.completions = append(parent.delivery.completions, background.Completion{
+					parent.workQueue.completions = append(parent.workQueue.completions, background.Completion{
 						ID: a.id, Kind: work.AgentKind, Name: info.Name,
-						Status: work.Completed, Text: result.Text, EndSource: endAction, RecordOnly: a.recordOnly,
+						Text: receipt.Result.Text, EndSource: endAction,
 					})
 				}
 				parent.mu.Unlock()
@@ -328,11 +328,11 @@ func (s *sessionRuntime) scheduleAgent(a *Session) {
 	s.mu.Lock()
 	a.mu.Lock()
 	inboxPending := a.inboxCanWakeLocked()
-	eligible := !a.reservedLocked() && a.schedulableLocked()
+	eligible := !a.busyLocked() && a.schedulableLocked()
 	if eligible {
-		a.reserved = true
+		a.beginExclusiveLocked(AgentProcessingQueue)
 		a.startActivityLocked(AgentActivityProcessingQueue)
-		a.lifetime.InFlight.Add(1)
+		a.lifecycle.InFlight.Add(1)
 		s.inFlightWork.Add(1)
 	}
 	a.mu.Unlock()
@@ -345,13 +345,13 @@ func (s *sessionRuntime) scheduleAgent(a *Session) {
 
 // queuedLocked reports whether operations, completions, or inbox messages wait.
 func (a *Session) queuedLocked() bool {
-	return len(a.delivery.pending) != 0 || a.recordableLocked() || a.inboxCanWakeLocked()
+	return len(a.workQueue.pending) != 0 || a.recordableLocked() || a.inboxCanWakeLocked()
 }
 
 // recordableLocked reports whether completions wait to be recorded and the last
 // attempt to record them did not fail. agent.mu is held.
 func (a *Session) recordableLocked() bool {
-	return !a.delivery.unrecordable && a.nextCompletionLocked() >= 0
+	return !a.workQueue.unrecordable && a.nextCompletionLocked() >= 0
 }
 
 // eligibleForWorkLocked reports whether the agent may be given work of its own. The
@@ -362,7 +362,7 @@ func (a *Session) eligibleForWorkLocked() bool { return a.hasAssignmentLocked() 
 // started, has not failed, and was not stopped by a task cancellation.
 // agent.mu is held.
 func (a *Session) resumableLocked() bool {
-	return a.state == lifecycle.Open || a.state == lifecycle.Unassigned && a.parentID == ""
+	return a.baseStateLocked().resumable(a.parentID == "")
 }
 
 // schedulableLocked is the one answer to "does the scheduler have something it
@@ -376,15 +376,15 @@ func (a *Session) resumableLocked() bool {
 // and unread messages wake a resumable one. Both need
 // a valid conversation to make progress.
 func (a *Session) schedulableLocked() bool {
-	if a.state == lifecycle.Retiring || a.lifecycleErrorLocked(agentFirst) != nil || !a.queuedLocked() {
+	if a.baseStateLocked().admit(actionSchedule) != nil || a.lifecycleErrorLocked(agentFirst) != nil || !a.queuedLocked() {
 		return false
 	}
 	work := scheduler.Work{
 		AssignedOrRoot:     a.eligibleForWorkLocked(),
 		Resumable:          a.resumableLocked(),
-		Failed:             a.state == lifecycle.Failed,
+		Failed:             a.baseStateLocked() == AgentFailed,
 		ConfigurationFirst: a.configurationFirstLocked(),
-		Pending:            len(a.delivery.pending) > 0,
+		Pending:            len(a.workQueue.pending) > 0,
 		Completion:         a.recordableLocked(),
 		Inbox:              a.inboxCanWakeLocked(),
 	}
@@ -394,16 +394,16 @@ func (a *Session) schedulableLocked() bool {
 // deliverScheduled owns the agent reservation and joins both owner lifetimes.
 func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 	defer s.inFlightWork.Done()
-	defer a.lifetime.InFlight.Done()
-	if err := a.wake(a.lifetime.Context); err != nil {
+	defer a.lifecycle.InFlight.Done()
+	if err := a.wake(a.lifecycle.Context); err != nil {
 		a.mu.Lock()
-		a.reserved = false
+		a.finishExclusiveLocked(AgentProcessingQueue)
 		a.finishActivityLocked(AgentActivityProcessingQueue)
 		a.mu.Unlock()
 		s.signalIdleChange()
 		return
 	}
-	idleUpdates, idleErr := a.applyIdleUpdates(a.lifetime.Context)
+	idleUpdates, idleErr := a.applyIdleUpdates(a.lifecycle.Context)
 	if err := idleErr; err != nil {
 		a.mu.Lock()
 		a.failLocked()
@@ -416,19 +416,19 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 	valid := historyErr == nil
 	record := a.recordableLocked() && valid
 	runnable := a.lifecycleErrorLocked(agentFirst) == nil && a.resumableLocked() && valid
-	localWork := len(a.delivery.pending) > 0 || a.recordableLocked()
+	localWork := len(a.workQueue.pending) > 0 || a.recordableLocked()
 	checkInbox := inboxPending && runnable && !localWork
 	a.mu.Unlock()
 	completed := false
 	if record {
 		var err error
-		completed, err = a.drainCompletions(a.lifetime.Context)
+		completed, err = a.drainCompletions(a.lifecycle.Context)
 		if err != nil {
 			a.mu.Lock()
 			a.failLocked()
 			// The sink or transcript that refused the record refuses it again; only
 			// this agent's own shutdown is worth another attempt, made at teardown.
-			a.delivery.unrecordable = a.lifetime.Context.Err() == nil
+			a.workQueue.unrecordable = a.lifecycle.Context.Err() == nil
 			a.rejectPending(a.interruptionLocked())
 			a.mu.Unlock()
 		}
@@ -436,10 +436,10 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 	delivered := 0
 	if checkInbox {
 		var err error
-		delivered, err = a.deliverBatch(a.lifetime.Context, "", IdleWakeupDelivery, false)
-		if err != nil && a.lifetime.Context.Err() == nil {
+		delivered, err = a.deliverBatch(a.lifecycle.Context, "", IdleWakeupDelivery, false)
+		if err != nil && a.lifecycle.Context.Err() == nil {
 			if a.runtime.tracing != nil {
-				a.emitWorkEvent(a.lifetime.Context, "", diagnosticEvent{Kind: tracing.EventSchedulingFailed, Err: err})
+				a.emitWorkEvent(a.lifecycle.Context, "", diagnosticEvent{Kind: tracing.EventSchedulingFailed, Err: err})
 			}
 		}
 	}
@@ -449,7 +449,7 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 		valid = historyErr == nil
 	}
 	hasInput := false
-	for _, p := range a.delivery.pending {
+	for _, p := range a.workQueue.pending {
 		if p.operation.Update == nil && p.operation.reload == nil {
 			hasInput = true
 			break
@@ -461,7 +461,7 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 	var taskID string
 	var allocationErr error
 	if needTask && valid {
-		taskID, allocationErr = s.NewID(a.lifetime.Context, "task")
+		taskID, allocationErr = s.NewID(a.lifecycle.Context, "task")
 	}
 	s.mu.Lock()
 	a.mu.Lock()
@@ -470,26 +470,26 @@ func (s *sessionRuntime) deliverScheduled(a *Session, inboxPending bool) {
 		a.failLocked()
 		a.rejectPending(allocationErr)
 	}
-	if taskID != "" && open && a.resumableLocked() && (savedInput || !a.configurationFirstLocked() && len(a.delivery.pending) > 0) {
+	if taskID != "" && open && a.resumableLocked() && (savedInput || !a.configurationFirstLocked() && len(a.workQueue.pending) > 0) {
 		if _, err := s.startTaskLocked(a, nil, taskID, nil, savedInput); err != nil {
 			a.failLocked()
 			a.rejectPending(err)
 		}
 	}
-	a.reserved = false
+	a.finishExclusiveLocked(AgentProcessingQueue)
 	a.finishActivityLocked(AgentActivityProcessingQueue)
 	if needTask && historyErr != nil {
 		a.rejectPending(historyErr)
 	}
-	retry := !a.reservedLocked() && a.schedulableLocked()
+	retry := !a.busyLocked() && a.schedulableLocked()
 	a.mu.Unlock()
 	s.mu.Unlock()
 	for _, p := range idleUpdates {
 		close(p.handle.done)
 	}
-	if allocationErr != nil && a.lifetime.Context.Err() == nil {
+	if allocationErr != nil && a.lifecycle.Context.Err() == nil {
 		if a.runtime.tracing != nil {
-			a.emitWorkEvent(a.lifetime.Context, "", diagnosticEvent{Kind: tracing.EventSchedulingFailed, Err: allocationErr})
+			a.emitWorkEvent(a.lifecycle.Context, "", diagnosticEvent{Kind: tracing.EventSchedulingFailed, Err: allocationErr})
 		}
 	}
 	if retry {
@@ -525,10 +525,10 @@ func (a *Session) WaitIdle(ctx context.Context) error {
 				continue
 			}
 			child.mu.Lock()
-			ending := child.state.Ending()
-			waiting := child.reservedLocked() || child.schedulableLocked()
+			ending := child.state.ending()
+			waiting := child.busyLocked() || child.schedulableLocked()
 			// A failed wake matters only while it keeps live work from being served.
-			if waiting && !ending && child.conversation.sleeping && child.conversation.waking == nil && !child.reserved && child.conversation.residencyErr != nil {
+			if waiting && !ending && child.conversation.sleeping && child.conversation.waking == nil && !child.state.exclusive() && child.conversation.residencyErr != nil {
 				wakeErr = errors.Join(wakeErr, child.conversation.residencyErr)
 			}
 			busy = busy || waiting || ending

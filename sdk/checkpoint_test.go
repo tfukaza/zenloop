@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/tfukaza/zenloop/sdk/work"
-
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -109,8 +107,8 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 		if record.Agent != nil {
 			next := *record.Agent
 			next.Messages = firstAgent.Messages
-			if next.Status == "" {
-				next.Status, next.RunStatus = firstAgent.Status, firstAgent.RunStatus
+			if next.State == "" {
+				next.State, next.Task = firstAgent.State, firstAgent.Task
 			}
 			firstAgent = next
 		}
@@ -128,8 +126,8 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 			}
 		}
 	}
-	if !applied || firstAgent.RunStatus != work.Completed || len(firstAgent.Messages) != window.Len() {
-		t.Fatalf("incomplete restore state: applied=%t run=%s messages=%d", applied, firstAgent.RunStatus, len(firstAgent.Messages))
+	if !applied || firstAgent.Task == nil || firstAgent.Task.Outcome == nil || firstAgent.Task.Outcome.Error != "" || len(firstAgent.Messages) != window.Len() {
+		t.Fatalf("incomplete restore state: applied=%t task=%+v messages=%d", applied, firstAgent.Task, len(firstAgent.Messages))
 	}
 	saved.Agents = []sdk.AgentCheckpoint{firstAgent}
 	testkit.WriteResourceFile(t, cfg.WorkingDir, ".agents/skills/unassigned/SKILL.md", "---\nname: unassigned\ndescription: Unassigned\n---\nSkill instructions")
@@ -180,7 +178,7 @@ func TestCheckpointFailureRejectsInputBeforeExecution(t *testing.T) {
 	if task != nil || !errors.Is(err, diskErr) {
 		t.Fatalf("start returned task=%v err=%v", task, err)
 	}
-	if snap := session.Snapshot(); snap.Status != sdk.AgentUnassigned {
+	if snap := session.Snapshot(); snap.State != sdk.AgentUnassigned {
 		t.Fatalf("failed admission published a task: %+v", snap)
 	}
 	if err := session.Close(t.Context()); !errors.Is(err, diskErr) {
@@ -195,12 +193,12 @@ func TestCheckpointTaskOutcomesOnRestore(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		failCommit   bool
-		wantLive     sdk.AgentStatus
-		wantRestored sdk.AgentStatus
-		wantTask     work.Status
+		wantLive     sdk.AgentState
+		wantRestored sdk.AgentState
+		wantTaskErr  error
 	}{
-		{"stopped", false, sdk.AgentStopped, sdk.AgentStopped, work.Canceled},
-		{"interrupted", true, sdk.AgentFailed, sdk.AgentIdle, work.Interrupted},
+		{"stopped", false, sdk.AgentStopped, sdk.AgentStopped, context.Canceled},
+		{"interrupted", true, sdk.AgentFailed, sdk.AgentIdle, sdk.ErrTaskInterrupted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var saved sdk.RestoreState
@@ -221,10 +219,10 @@ func TestCheckpointTaskOutcomesOnRestore(t *testing.T) {
 			cfg := sdk.SessionConfig{Checkpoint: func(change sdk.Checkpoint) error {
 				mu.Lock()
 				defer mu.Unlock()
-				if change.Agent != nil && change.Agent.RunStatus == work.Completed && tc.failCommit {
+				if change.Agent != nil && change.Agent.Task != nil && change.Agent.Task.Outcome != nil && change.Agent.Task.Outcome.Error == "" && tc.failCommit {
 					return failure
 				}
-				if change.Agent != nil && change.Agent.Status != "" {
+				if change.Agent != nil && change.Agent.State != "" {
 					saved.Agents = []sdk.AgentCheckpoint{*change.Agent}
 				}
 				return nil
@@ -247,7 +245,7 @@ func TestCheckpointTaskOutcomesOnRestore(t *testing.T) {
 			if _, err := task.Wait(t.Context()); !errors.Is(err, wantErr) {
 				t.Fatalf("task error = %v, want %v", err, wantErr)
 			}
-			if got := root.Snapshot(); got.Status != tc.wantLive {
+			if got := root.Snapshot(); got.State != tc.wantLive {
 				t.Fatalf("live agent after task exit: %+v", got)
 			}
 			_ = root.Close(t.Context())
@@ -256,11 +254,11 @@ func TestCheckpointTaskOutcomesOnRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = restored.Close(context.Background()) })
-			if snap := restored.Snapshot(); snap.Status != tc.wantRestored {
+			if snap := restored.Snapshot(); snap.State != tc.wantRestored {
 				t.Fatalf("restored agent: %+v", snap)
 			}
 			tasks := sdk.RunSlotForTest(restored)
-			if len(tasks) != 1 || tasks[0].Status() != tc.wantTask || calls.Load() != 1 {
+			if _, err := restored.Wait(t.Context()); len(tasks) != 1 || !errors.Is(err, tc.wantTaskErr) || calls.Load() != 1 {
 				t.Fatalf("restore changed the assignment or reran it: %v, calls=%d", tasks, calls.Load())
 			}
 			if tc.wantRestored == sdk.AgentStopped {

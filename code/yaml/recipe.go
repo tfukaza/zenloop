@@ -162,6 +162,7 @@ func bindTeam(ctx context.Context, catalog *definitionCatalog, doc *code.Config,
 		name := "team-" + file.team.Name + "-" + role.Name
 		if role.Name == file.team.Lead {
 			agent.Name = &name
+			agent.ResumeOnChildReply = new(false)
 			guidance := code.DefaultSystemPrompt
 			if doc.Defaults.SystemPrompt != nil {
 				guidance = *doc.Defaults.SystemPrompt
@@ -358,7 +359,7 @@ func OpenSession(ctx context.Context, cfg SessionConfig, options OpenOptions) (s
 	}
 	if len(options.Recipe) != 0 {
 		setup.Config.RestoreAgent = func(ctx context.Context, agent sdk.AgentCheckpoint) (*sdk.Agent, error) {
-			if err := agent.ValidateForkKind(); err != nil {
+			if err := agent.ValidateDefinitionPath(); err != nil {
 				return nil, err
 			}
 			files, err := openWorkspace(cfg.WorkingDir, cfg.RootedWorkspace)
@@ -378,10 +379,12 @@ func OpenSession(ctx context.Context, cfg SessionConfig, options OpenOptions) (s
 			if err != nil {
 				return nil, err
 			}
-			if agent.ForkKind == sdk.ForkFromRootDefinition {
+			if len(agent.DefinitionPath) == 0 {
 				return child.Root, nil
 			}
-			return namedDefinition(child.Root, agent.Name, cfg.Subagents)
+			// File agents share the same named catalog at every level.
+			name := agent.DefinitionPath[len(agent.DefinitionPath)-1]
+			return namedDefinition(child.Root, name, cfg.Subagents)
 		}
 	}
 	setup.InitialChildren = members
@@ -625,7 +628,7 @@ func reloadAgent(ctx context.Context, cfg SessionConfig, current *sdk.Agent, nam
 		Policy: &target.Policy, Capabilities: target.Capabilities, OutputSchema: &target.OutputSchema,
 		Parameters: sdk.AgentParametersUpdate{
 			Images: &p.Images, Model: &p.Model, SystemPrompt: &p.SystemPrompt, SystemPromptSections: &p.SystemPromptSections,
-			RunEnd: &p.RunEnd, MaxModelCalls: &p.MaxModelCalls, MaxConcurrentTools: &p.MaxConcurrentTools,
+			RunEnd: &p.RunEnd, ResumeOnChildReply: p.ResumeOnChildReply, MaxModelCalls: &p.MaxModelCalls, MaxConcurrentTools: &p.MaxConcurrentTools,
 			ModelTimeout: &p.ModelTimeout, ToolTimeout: &p.ToolTimeout, SubagentLifetime: &p.SubagentLifetime,
 		},
 		Tools: &target.Tools, DeferredTools: &target.DeferredTools, Skills: &target.Skills, Subagents: &target.Subagents,
@@ -701,7 +704,7 @@ func InspectProject(ctx context.Context, workingDir string, inspect func(context
 		ToolPlacement:        placement.Placement(),
 		Models:               []api.ModelChoice{},
 		IdleHibernateAfter:   doc.Session.IdleHibernateAfter.String(),
-		DisableIdleWakeup:    doc.Session.Delivery.DisableIdleWakeup,
+		DisableIdleWakeup:    doc.Session.WorkQueue.DisableIdleWakeup,
 		MaxPendingOperations: doc.Session.QueueLimits.MaxPending,
 		MaxPendingBytes:      doc.Session.QueueLimits.MaxBytes,
 		OperationBatchSize:   doc.Session.QueueLimits.BatchSize,
@@ -728,7 +731,7 @@ func InspectProject(ctx context.Context, workingDir string, inspect func(context
 
 // InspectAgent projects one committed recipe without opening workspace resources.
 func InspectAgent(sessionID string, agent sdk.AgentCheckpoint) (api.AgentSettings, error) {
-	if err := agent.ValidateForkKind(); err != nil {
+	if err := agent.ValidateDefinitionPath(); err != nil {
 		return api.AgentSettings{}, err
 	}
 	var saved recipe
@@ -744,11 +747,12 @@ func InspectAgent(sessionID string, agent sdk.AgentCheckpoint) (api.AgentSetting
 		return api.AgentSettings{}, err
 	}
 	effective := resolved.Root
-	if agent.ParentID != "" && agent.ForkKind != sdk.ForkFromRootDefinition {
+	if len(agent.DefinitionPath) != 0 {
+		name := agent.DefinitionPath[len(agent.DefinitionPath)-1]
 		var ok bool
-		effective, ok = resolved.Children[agent.Name]
+		effective, ok = resolved.Children[name]
 		if !ok {
-			return api.AgentSettings{}, fmt.Errorf("saved agent definition %q is unavailable", agent.Name)
+			return api.AgentSettings{}, fmt.Errorf("saved agent definition %q is unavailable", name)
 		}
 	}
 	if saved.ToolPlacement.Mode == "" {
@@ -758,7 +762,7 @@ func InspectAgent(sessionID string, agent sdk.AgentCheckpoint) (api.AgentSetting
 	return api.AgentSettings{
 		ToolPlacement: saved.ToolPlacement, SessionID: sessionID, AgentID: agent.ID, Model: agent.Model,
 		Client: selected.Client, Provider: selected.Provider,
-		Images: effective.Images, MaxOutputTokens: effective.Model.MaxOutputTokens,
+		Images: effective.Images, ResumeOnChildReply: agent.ResumeOnChildReply, MaxOutputTokens: effective.Model.MaxOutputTokens,
 		MaxModelCalls: effective.Limits.MaxModelCalls, MaxConcurrentTools: effective.Limits.MaxConcurrentTools,
 		ModelTimeout: effective.Limits.ModelTimeout.String(), ToolTimeout: effective.Limits.ToolTimeout.String(),
 		Pinned: saved.Source.Pinned,

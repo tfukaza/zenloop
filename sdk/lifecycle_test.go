@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,13 +14,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/tfukaza/zenloop/sdk/work"
-
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
+	"github.com/tfukaza/zenloop/sdk/work"
 
 	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
@@ -75,8 +75,8 @@ func TestTeardownLeavesEndedSubtreeInOneTerminalCondition(t *testing.T) {
 					t.Errorf("pending operation: %v, want %v", err, admission)
 				}
 				for _, task := range []*sdk.TestRun{tree.branchTask, tree.leafTask} {
-					if _, err := task.Wait(ctx); !errors.Is(err, context.Canceled) || task.Status() != work.Canceled {
-						t.Errorf("task of %s: %v %s", task.AgentID(), err, task.Status())
+					if _, err := task.Wait(ctx); !errors.Is(err, context.Canceled) {
+						t.Errorf("task of %s: %v", task.AgentID(), err)
 					}
 				}
 				for name, a := range ended {
@@ -112,7 +112,7 @@ func TestTeardownLeavesEndedSubtreeInOneTerminalCondition(t *testing.T) {
 					}
 					_, indexed := tree.root.Agent(a.ID())
 					_, statErr := os.Stat(tree.transcript(a))
-					status, history := a.Snapshot().Status, a.History().Len()
+					status, history := a.Snapshot().State, a.History().Len()
 					if test.deleted {
 						if indexed || status != sdk.AgentDeleted || history != 0 || !errors.Is(statErr, os.ErrNotExist) {
 							t.Errorf("%s: deleted agent retains state: indexed=%v status=%s history=%d transcript=%v", name, indexed, status, history, statErr)
@@ -247,7 +247,7 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 		t.Helper()
 		branch := tree.branch
 		_, indexed := tree.root.Agent(branch.ID())
-		if _, err := os.Stat(tree.transcript(branch)); indexed || branch.Snapshot().Status != sdk.AgentDeleted || branch.History().Len() != 0 || !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(tree.transcript(branch)); indexed || branch.Snapshot().State != sdk.AgentDeleted || branch.History().Len() != 0 || !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("deleted agent retains state: indexed=%v snapshot=%+v transcript=%v", indexed, branch.Snapshot(), err)
 		}
 		if err := branch.WaitClosed(tree.ctx); err != nil || !doneClosed(branch) || !doneClosed(tree.leaf) {
@@ -298,6 +298,18 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 				synctest.Wait()
 				go func() { results <- second(tree.ctx) }()
 				synctest.Wait()
+				want := sdk.AgentClosingWithDeletePending
+				if order == "close during delete" {
+					want = sdk.AgentDeleting
+				}
+				if snapshot := tree.branch.Snapshot(); snapshot.State != want || snapshot.Task == nil || snapshot.Task.Outcome != nil {
+					t.Fatalf("state while the task unwinds: %+v, want %s with an active task", snapshot, want)
+				}
+				background := tree.root.Background()
+				index := slices.IndexFunc(background, func(info work.Info) bool { return info.ID == tree.branch.ID() })
+				if index < 0 || background[index].State != string(want) || background[index].Status != "" {
+					t.Fatalf("child work diverged from its session: %+v", background)
+				}
 				select {
 				case err := <-results:
 					t.Fatalf("an ending returned while a canceled callback was running: %v", err)
@@ -325,7 +337,7 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 			if err := branch.Delete(tree.ctx); !errors.Is(err, sdk.ErrSessionClosed) {
 				t.Fatalf("delete after session close: %v", err)
 			}
-			if _, indexed := tree.root.Agent(branch.ID()); !indexed || branch.Snapshot().Status != sdk.AgentClosed || branch.History().Len() == 0 {
+			if _, indexed := tree.root.Agent(branch.ID()); !indexed || branch.Snapshot().State != sdk.AgentClosed || branch.History().Len() == 0 {
 				t.Fatalf("closed session lost an agent to a rejected deletion: %+v", branch.Snapshot())
 			}
 			if _, err := os.Stat(tree.transcript(branch)); err != nil {

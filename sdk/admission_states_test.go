@@ -125,7 +125,7 @@ func newStateHarness(t *testing.T, state string, idleWakeup bool) *stateHarness 
 				}
 			}
 		}}},
-	}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: testkit.HookedBroker{Broker: base, Hooks: h.hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: !idleWakeup}})
+	}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: testkit.HookedBroker{Broker: base, Hooks: h.hooks}, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: !idleWakeup}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +511,7 @@ func TestAdmissionByAgentState(t *testing.T) {
 func TestObservedStatusByAgentState(t *testing.T) {
 	for _, test := range []struct {
 		state  string
-		status sdk.AgentStatus
+		status sdk.AgentState
 		closed bool
 		busy   bool
 	}{
@@ -522,9 +522,9 @@ func TestObservedStatusByAgentState(t *testing.T) {
 		{"failed", sdk.AgentFailed, false, false},
 		{"busy", sdk.AgentRunning, false, true},
 		{"canceling", sdk.AgentStopping, false, true},
-		{"editing", sdk.AgentUnassigned, false, true},
-		{"delivering", sdk.AgentUnassigned, false, true},
-		{"failed while reserved", sdk.AgentFailed, false, true},
+		{"editing", sdk.AgentEditingContext, false, true},
+		{"delivering", sdk.AgentProcessingQueue, false, true},
+		{"failed while reserved", sdk.AgentProcessingQueue, false, true},
 		{"failing task", sdk.AgentFailed, false, true},
 		{"failed and stopped", sdk.AgentFailed, false, false},
 		{"closed", sdk.AgentClosed, true, false},
@@ -541,14 +541,14 @@ func TestObservedStatusByAgentState(t *testing.T) {
 				cancel()
 				inAgentState(t, test.state, false, func(h *stateHarness, a *sdk.Session) {
 					snapshot := a.Snapshot()
-					if snapshot.Status != test.status {
-						t.Errorf("status = %s, want %s", snapshot.Status, test.status)
+					if snapshot.State != test.status {
+						t.Errorf("status = %s, want %s", snapshot.State, test.status)
 					}
 					switch test.state {
 					case "busy", "canceling", "closing", "deleting child", "failing task":
 						tasks := sdk.RunSlotForTest(a)
 						if len(tasks) == 0 {
-							t.Errorf("status %s lost its active task: %+v", snapshot.Status, snapshot)
+							t.Errorf("status %s lost its active task: %+v", snapshot.State, snapshot)
 						}
 					}
 					if closed := a.Closed(); closed != test.closed {
@@ -793,8 +793,8 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 				t.Fatalf("failed wake started %d tasks", tasks)
 			}
 			for _, a := range []*sdk.Session{team.root, team.children[0]} {
-				if snapshot := a.Snapshot(); !snapshot.Hibernated || snapshot.Status != sdk.AgentUnassigned {
-					t.Errorf("agent %s changed during the failed wake: hibernated=%v status=%v", a.ID(), snapshot.Hibernated, snapshot.Status)
+				if snapshot := a.Snapshot(); !snapshot.Hibernated || snapshot.State != sdk.AgentUnassigned {
+					t.Errorf("agent %s changed during the failed wake: hibernated=%v status=%v", a.ID(), snapshot.Hibernated, snapshot.State)
 				}
 			}
 			if snapshot := team.children[1].Snapshot(); !snapshot.Hibernated || !strings.Contains(snapshot.ResidencyError, failure.Error()) {

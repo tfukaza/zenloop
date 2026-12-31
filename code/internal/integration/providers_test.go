@@ -859,8 +859,8 @@ func TestOpenAIInvalidOutputRoleStopsBeforeToolExecution(t *testing.T) {
 		t.Fatalf("invalid output escaped protocol boundary: result=%+v err=%v requests=%d executions=%d", result, err, requests.Load(), executions.Load())
 	}
 	history := session.History()
-	if history.Len() != 2 || history.At(1).Replay().Empty() || history.At(1).ToolCalls().Len() != 1 || session.Snapshot().Status != sdk.AgentFailed {
-		t.Fatalf("failed response was not retained: history=%+v status=%s", history, session.Snapshot().Status)
+	if history.Len() != 2 || history.At(1).Replay().Empty() || history.At(1).ToolCalls().Len() != 1 || session.Snapshot().State != sdk.AgentFailed {
+		t.Fatalf("failed response was not retained: history=%+v status=%s", history, session.Snapshot().State)
 	}
 	if err = session.Start("continue"); !errors.Is(err, sdk.ErrAgentFailed) {
 		t.Fatalf("failed response remained resumable: %v", err)

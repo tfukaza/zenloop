@@ -112,7 +112,7 @@ func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	if len(session.Agents()) != 1 || session.Snapshot().Status != sdk.AgentUnassigned || recorder.generated.Load() != 0 {
+	if len(session.Agents()) != 1 || session.Snapshot().State != sdk.AgentUnassigned || recorder.generated.Load() != 0 {
 		t.Fatal("harness construction created runtime work")
 	}
 }
@@ -673,6 +673,9 @@ func TestYAMLAndGoConfigurationEquivalent(t *testing.T) {
 	}
 	text := `session:
   work_limits: {max_background_tools: 2, max_subagents: 3}
+  work_queue:
+    disable_idle_wakeup: true
+    limits: {max_messages: 8, max_bytes: 4096, max_rendered_bytes: 8192}
   policy:
     tools: {deny: [bash]}
 defaults:
@@ -692,7 +695,14 @@ root:
 		t.Fatal(err)
 	}
 	direct := code.Config{
-		Session: code.SessionSettings{WorkLimits: sdk.WorkLimits{MaxBackgroundTools: 2, MaxSubagents: 3}, Policy: capability.Policy{Tools: capability.Rules{Deny: []string{"bash"}}}},
+		Session: code.SessionSettings{
+			WorkLimits: sdk.WorkLimits{MaxBackgroundTools: 2, MaxSubagents: 3},
+			WorkQueue: sdk.WorkQueueConfig{
+				DisableIdleWakeup: true,
+				Limits:            sdk.WorkQueueLimits{MaxMessages: 8, MaxBytes: 4096, MaxRenderedBytes: 8192},
+			},
+			Policy: capability.Policy{Tools: capability.Rules{Deny: []string{"bash"}}},
+		},
 		Defaults: agentrecipe.AgentConfigUpdate{
 			Tools: new([]string{"read"}), SystemPromptSections: new([]string{"skills"}),
 			Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)},
@@ -711,6 +721,9 @@ root:
 		}
 		if !reflect.DeepEqual(setup.Config.WorkLimits, direct.Session.WorkLimits) {
 			t.Fatal("session limits lost")
+		}
+		if got, want := setup.Config.WorkQueue, direct.Session.WorkQueue; got != want {
+			t.Fatalf("work queue settings = %+v, want %+v", got, want)
 		}
 		if sections := setup.Root.Parameters.SystemPromptSections; len(sections) != 0 {
 			t.Fatalf("explicit empty list must clear inherited sections: %v", sections)
@@ -1274,7 +1287,7 @@ func TestReloadCanDisableTaskEndDeletion(t *testing.T) {
 	if err = s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s.Parameters().RunEnd != agentctx.RunEndIdle || s.Snapshot().Status != sdk.AgentIdle {
+	if s.Parameters().RunEnd != agentctx.RunEndIdle || s.Snapshot().State != sdk.AgentIdle {
 		t.Fatal("reload did not retain root")
 	}
 }

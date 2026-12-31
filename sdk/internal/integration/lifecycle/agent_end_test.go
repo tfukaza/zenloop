@@ -141,8 +141,8 @@ func TestChildRequiresRecordedParentResultBeforeShutdown(t *testing.T) {
 			}
 			_, retained := root.Agent(childID)
 			if test.rejectReport {
-				if recorded.Load() || deleted.Load() || !retained || root.Snapshot().Status != sdk.AgentFailed {
-					t.Fatalf("rejected delivery: status=%v recorded=%t deleted=%t retained=%t", root.Snapshot().Status, recorded.Load(), deleted.Load(), retained)
+				if recorded.Load() || deleted.Load() || !retained || root.Snapshot().State != sdk.AgentFailed {
+					t.Fatalf("rejected delivery: status=%v recorded=%t deleted=%t retained=%t", root.Snapshot().State, recorded.Load(), deleted.Load(), retained)
 				}
 				if err := children[0].Start("resume"); !errors.Is(err, sdk.ErrBusy) {
 					t.Fatalf("retiring child admitted work: %v", err)
@@ -163,7 +163,7 @@ func TestChildRequiresRecordedParentResultBeforeShutdown(t *testing.T) {
 			}
 			if test.action == agentctx.RunEndClose {
 				child := children[0]
-				if !retained || deleted.Load() || child.Snapshot().Status != sdk.AgentClosed || child.History().Len() == 0 {
+				if !retained || deleted.Load() || child.Snapshot().State != sdk.AgentClosed || child.History().Len() == 0 {
 					t.Fatalf("auto-close lost the child or its history: %+v", child.Snapshot())
 				}
 			} else if !deleted.Load() || retained {

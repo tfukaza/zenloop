@@ -500,7 +500,7 @@ func TestDeferredCheckpointMatchesDefinition(t *testing.T) {
 	}
 	fixture := deferredFixture("lookup").(tooltest.Fixture)
 	original := makeSession(fixture)
-	original.definition.loadedTools = map[string]bool{"lookup": true}
+	original.configuration.loadedTools = map[string]bool{"lookup": true}
 	saved := original.agentCheckpointLocked()
 	if len(saved.LoadedTools) != 1 || saved.LoadedTools[0].Fingerprint == "" {
 		t.Fatalf("missing checkpoint fingerprint: %v", saved.LoadedTools)
@@ -515,7 +515,7 @@ func TestDeferredCheckpointMatchesDefinition(t *testing.T) {
 		if err := tc.session.restoreCheckpoint(saved); err != nil {
 			t.Fatal(err)
 		}
-		if got := tc.session.definition.loadedTools["lookup"]; got != tc.wantLoaded {
+		if got := tc.session.configuration.loadedTools["lookup"]; got != tc.wantLoaded {
 			t.Fatalf("restored loaded state = %t, want %t", got, tc.wantLoaded)
 		}
 	}

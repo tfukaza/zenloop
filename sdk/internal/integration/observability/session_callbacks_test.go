@@ -9,7 +9,6 @@ import (
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/work"
 
 	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
@@ -26,7 +25,7 @@ func TestSessionCallbackScopeAndRegistrationOrder(t *testing.T) {
 	}
 	after := func(label string) sdk.AfterTaskCallback {
 		return func(c sdk.TaskResultContext) {
-			if c.Result.Text != "done" || c.Status != work.Completed || c.Err != nil {
+			if c.Result.Text != "done" || c.Err != nil {
 				t.Errorf("unexpected outcome: %+v", c)
 			}
 			order = append(order, label)
@@ -46,14 +45,14 @@ func TestSessionCallbackScopeAndRegistrationOrder(t *testing.T) {
 		}
 	})
 	root := testkit.OpenSession(t, &sdk.Agent{
-		Parameters: agentctx.AgentParameters{Model: recipe.Parameters.Model},
+		Parameters: agentctx.AgentParameters{Model: recipe.Parameters.Model, ResumeOnChildReply: new(false)},
 		Subagents:  []*sdk.Agent{recipe},
 	}, sdk.SessionConfig{Callbacks: sdk.SessionCallbacks{
 		BeforeTask: []sdk.BeforeTaskCallback{before("root before")},
 		AfterTask:  []sdk.AfterTaskCallback{after("root after")},
 		AfterClose: []sdk.AfterCloseCallback{onClose},
 	}})
-	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "reviewer", Instruction: "review", RecordOnly: true})
+	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "reviewer", Instruction: "review"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +117,7 @@ func TestTaskCallbacksObserveCheckpointFailure(t *testing.T) {
 	}, sdk.SessionConfig{
 		Callbacks: sdk.SessionCallbacks{AfterTask: []sdk.AfterTaskCallback{observe}},
 		Checkpoint: func(checkpoint sdk.Checkpoint) error {
-			if checkpoint.Agent != nil && checkpoint.Agent.RunStatus == work.Completed {
+			if checkpoint.Agent != nil && checkpoint.Agent.Task != nil && checkpoint.Agent.Task.Outcome != nil && checkpoint.Agent.Task.Outcome.Error == "" {
 				return failure
 			}
 			return nil
@@ -143,7 +142,7 @@ func TestTaskCallbacksObserveCheckpointFailure(t *testing.T) {
 		t.Fatalf("callback outcomes: %+v", outcomes)
 	}
 	for _, outcome := range outcomes {
-		if outcome.Status != work.Failed || !errors.Is(outcome.Err, failure) || outcome.Result.Text != "" {
+		if !errors.Is(outcome.Err, failure) || outcome.Result.Text != "" {
 			t.Errorf("callback observed different outcome: %+v", outcome)
 		}
 	}

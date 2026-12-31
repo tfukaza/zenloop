@@ -7,8 +7,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
-
 	"github.com/tfukaza/zenloop/sdk/internal/runtime"
 	"github.com/tfukaza/zenloop/sdk/internal/subagents"
 
@@ -25,9 +23,6 @@ type SpawnOptions struct{ Lifetime work.Lifetime }
 type SpawnRequest struct {
 	Name        string
 	Instruction string
-	// RecordOnly saves this child's answers in its parent without starting an
-	// idle parent. An active parent can read the answers at a run boundary.
-	RecordOnly bool
 }
 
 // PrepareChildren creates child conversations for host supervision. Each child
@@ -51,7 +46,7 @@ func (a *Session) Fork() (*Session, error) {
 
 func (a *Session) prepareChildren(requests []SpawnRequest, fork bool) ([]*Session, error) {
 	if fork {
-		if err := a.wake(a.lifetime.Context); err != nil {
+		if err := a.wake(a.lifecycle.Context); err != nil {
 			return nil, a.admissionError(err, sessionFirst)
 		}
 	}
@@ -59,12 +54,12 @@ func (a *Session) prepareChildren(requests []SpawnRequest, fork bool) ([]*Sessio
 	s.mu.Lock()
 	a.mu.Lock()
 	// Preparing children reads no conversation; only a fork needs the agent awake.
-	if err := a.idleAdmissionErrorLocked(idleAdmission{order: sessionFirst, conversation: fork}); err != nil {
+	if err := a.idleAdmissionErrorLocked(idleAdmission{order: sessionFirst, action: actionPrepareChildren, conversation: fork}); err != nil {
 		a.mu.Unlock()
 		s.mu.Unlock()
 		return nil, err
 	}
-	d := a.definition.baseline
+	d := a.configuration.baseline
 	var forkedContext forkSnapshot
 	if fork {
 		if err := a.conversation.history.validate(); err != nil {
@@ -102,31 +97,30 @@ func (a *Session) prepareChildren(requests []SpawnRequest, fork bool) ([]*Sessio
 		s.mu.Unlock()
 		return nil, ErrWorkCapacity
 	}
-	a.reserved = true
+	a.beginExclusiveLocked(AgentPreparingChildren)
 	a.startActivityLocked(AgentActivityPreparingChild)
-	a.lifetime.InFlight.Add(1)
+	a.lifecycle.InFlight.Add(1)
 	s.inFlightWork.Add(1)
 	a.mu.Unlock()
 	s.mu.Unlock()
-	defer a.lifetime.InFlight.Done()
+	defer a.lifecycle.InFlight.Done()
 	defer s.inFlightWork.Done()
 	var children []*Session
 	var err error
 	for i, definition := range definitions {
 		child := a.newChild(definition)
 		child.instruction = requests[i].Instruction
-		child.recordOnly = requests[i].RecordOnly
 		if fork {
 			child.initFork(forkedContext)
 		}
 		children = append(children, child)
-		if err = child.initializeChild(child.lifetime.Context); err != nil {
+		if err = child.initializeChild(child.lifecycle.Context); err != nil {
 			break
 		}
 	}
 	s.mu.Lock()
 	a.mu.Lock()
-	a.reserved = false
+	a.finishExclusiveLocked(AgentPreparingChildren)
 	a.finishActivityLocked(AgentActivityPreparingChild)
 	// An ending that interrupted the preparation is the reason to report.
 	if ended := a.lifecycleErrorLocked(sessionFirst); ended != nil {
@@ -147,7 +141,7 @@ func (a *Session) prepareChildren(requests []SpawnRequest, fork bool) ([]*Sessio
 		for _, child := range children {
 			s.agents = append(s.agents, child)
 			s.agentIndex[child.id] = child
-			if child.delivery.inbox != nil {
+			if child.workQueue.inbox != nil {
 				s.watchInbox(child)
 			}
 		}
@@ -188,7 +182,7 @@ func (a *Session) spawn(d *preparedDefinition, name, instruction string, options
 	if definition == nil {
 		return nil, nil, fmt.Errorf("unknown subagent %q", name)
 	}
-	return a.startChild(a.lifetime.Context, definition, instruction, options, "")
+	return a.startChild(a.lifecycle.Context, definition, instruction, options, "")
 }
 
 func (a *Session) startChild(invocation context.Context, definition *preparedDefinition, instruction string, options SpawnOptions, forkCallID string) (*Session, *sessionTask, error) {
@@ -206,10 +200,10 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 		return nil, nil, ErrWorkCapacity
 	}
 	a.mu.Lock()
-	if a.state == lifecycle.Retiring {
+	if err := a.state.admit(actionBackground); err != nil {
 		a.mu.Unlock()
 		s.mu.Unlock()
-		return nil, nil, ErrBusy
+		return nil, nil, err
 	}
 	parentTask := a.activeTaskLocked()
 	var forkedContext forkSnapshot
@@ -219,7 +213,7 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 			s.mu.Unlock()
 			return nil, nil, ErrBusy
 		}
-		definition = a.definition.baseline
+		definition = a.configuration.baseline
 		forkedContext = a.forkSnapshotLocked()
 		forkedContext.history.messages = forkedContext.history.messages[:len(forkedContext.history.messages)-1]
 	}
@@ -234,10 +228,10 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	}
 	s.childrenPending.Add(1)
 	s.inFlightWork.Add(1)
-	a.lifetime.InFlight.Add(1)
+	a.lifecycle.InFlight.Add(1)
 	s.mu.Unlock()
 	defer s.inFlightWork.Done()
-	defer a.lifetime.InFlight.Done()
+	defer a.lifecycle.InFlight.Done()
 	defer a.beginActivity(AgentActivityPreparingChild)()
 	initializationCtx := invocation
 	if parentCtx != nil {
@@ -285,8 +279,8 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	if pending.operation.Checkpoint {
 		pending.handle.id = OperationID(identity.Opaque())
 	}
-	child.delivery.pending = append(child.delivery.pending, pending)
-	child.delivery.pendingBytes = len(instruction)
+	child.workQueue.pending = append(child.workQueue.pending, pending)
+	child.workQueue.pendingBytes = len(instruction)
 	child.mu.Lock()
 	task, err := s.startTaskLocked(child, parentCtx, taskID, operationCheckpoint(child.id, pending, OperationPending, nil), false)
 	child.mu.Unlock()
@@ -298,7 +292,7 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 	s.agents = append(s.agents, child)
 	s.agentIndex[child.id] = child
 	published = true
-	if child.delivery.inbox != nil {
+	if child.workQueue.inbox != nil {
 		s.watchInbox(child)
 	}
 	s.mu.Unlock()
@@ -309,8 +303,9 @@ func (a *Session) startChild(invocation context.Context, definition *preparedDef
 // newChild creates an unpublished child of a from definition, bound to the
 // definition's tool session. A fork then takes its parent's bindings instead.
 func (a *Session) newChild(definition *preparedDefinition) *Session {
-	child := newNode(a.runtime, a.id, "", a.lifetime.Context)
-	child.definition.baseline, child.definition.toolSessionBindings = definition, initialToolSessionBindings(definition)
+	child := newNode(a.runtime, a.id, "", a.lifecycle.Context)
+	child.configuration.path = append(slices.Clone(a.configuration.path), definition.name)
+	child.configuration.baseline, child.configuration.toolSessionBindings = definition, initialToolSessionBindings(definition)
 	return child
 }
 
@@ -318,27 +313,27 @@ func (a *Session) initializeChild(ctx context.Context) error {
 	if err := a.initializeResources(ctx); err != nil {
 		return err
 	}
-	id, err := a.runtime.NewID(ctx, identity.AgentPrefix(a.definition.baseline.name))
+	id, err := a.runtime.NewID(ctx, identity.AgentPrefix(a.configuration.baseline.name))
 	if err != nil {
 		return err
 	}
 	a.id = id
-	initialFacts := a.definitionFacts(a.definition.baseline, a.definition.loadedTools)
-	if a.runtimeContext.catalog == nil {
-		a.runtimeContext.catalog = initialFacts
+	initialFacts := a.definitionFacts(a.configuration.baseline, a.configuration.loadedTools)
+	if a.agentContext.catalog == nil {
+		a.agentContext.catalog = initialFacts
 	} else {
-		a.runtimeContext.catalog[runtime.IdentityKey] = initialFacts[runtime.IdentityKey]
-		if a.runtimeContext.seeded && slices.Contains(a.definition.baseline.parameters.SystemPromptSections, runtime.IdentitySection) {
-			a.runtimeContext.revision++
-			a.conversation.history.appendEntry(catalogEntry(initialFacts[runtime.IdentityKey], a.runtimeContext.revision, false, false))
+		a.agentContext.catalog[runtime.IdentityKey] = initialFacts[runtime.IdentityKey]
+		if a.agentContext.seeded && slices.Contains(a.configuration.baseline.parameters.SystemPromptSections, runtime.IdentitySection) {
+			a.agentContext.revision++
+			a.conversation.history.appendEntry(catalogEntry(initialFacts[runtime.IdentityKey], a.agentContext.revision, false, false))
 		}
 	}
-	a.lifetime.Context = a.telemetry.Start(a.lifetime.Context, a.runtime.tracing, id, a.parentID)
+	a.lifecycle.Context = a.telemetry.Start(a.lifecycle.Context, a.runtime.tracing, id, a.parentID)
 	if err := a.openTranscript(a.runtime.transcriptDir); err != nil {
 		return err
 	}
 	if a.runtime.broker != nil {
-		a.delivery.inbox, err = a.runtime.broker.Register(ctx, id)
+		a.workQueue.inbox, err = a.runtime.broker.Register(ctx, id)
 	}
 	return err
 }
@@ -377,32 +372,28 @@ type forkSnapshot struct {
 	catalog              map[string]RuntimeCatalogFact
 	revision             uint64
 	seeded               bool
-	kind                 ForkKind
+	definitionPath       []string
 }
 
 func (a *Session) forkSnapshotLocked() forkSnapshot {
-	kind := ForkFromChildDefinition
-	if a.parentID == "" || a.forkKind == ForkFromRootDefinition {
-		kind = ForkFromRootDefinition
-	}
-	return forkSnapshot{history: a.conversation.history.snapshot(), loaded: maps.Clone(a.definition.loadedTools),
-		toolExposureVersions: maps.Clone(a.definition.toolExposureVersions),
-		toolSessionBindings:  maps.Clone(a.definition.toolSessionBindings),
-		catalog:              maps.Clone(a.runtimeContext.catalog),
-		revision:             a.runtimeContext.revision, seeded: a.runtimeContext.seeded, kind: kind}
+	return forkSnapshot{history: a.conversation.history.snapshot(), loaded: maps.Clone(a.configuration.loadedTools),
+		toolExposureVersions: maps.Clone(a.configuration.toolExposureVersions),
+		toolSessionBindings:  maps.Clone(a.configuration.toolSessionBindings),
+		catalog:              maps.Clone(a.agentContext.catalog),
+		revision:             a.agentContext.revision, seeded: a.agentContext.seeded, definitionPath: a.configuration.path}
 }
 
 func (a *Session) initFork(snapshot forkSnapshot) {
-	a.forkKind = snapshot.kind
-	a.delivery.awaitAssignment = true
-	a.definition.loadedTools = maps.Clone(snapshot.loaded)
-	a.definition.toolExposureVersions = maps.Clone(snapshot.toolExposureVersions)
-	a.definition.toolSessionBindings = maps.Clone(snapshot.toolSessionBindings)
-	a.runtimeContext.catalog = maps.Clone(snapshot.catalog)
-	maps.DeleteFunc(a.runtimeContext.catalog, func(key string, _ RuntimeCatalogFact) bool {
+	a.configuration.path = snapshot.definitionPath
+	a.workQueue.awaitAssignment = true
+	a.configuration.loadedTools = maps.Clone(snapshot.loaded)
+	a.configuration.toolExposureVersions = maps.Clone(snapshot.toolExposureVersions)
+	a.configuration.toolSessionBindings = maps.Clone(snapshot.toolSessionBindings)
+	a.agentContext.catalog = maps.Clone(snapshot.catalog)
+	maps.DeleteFunc(a.agentContext.catalog, func(key string, _ RuntimeCatalogFact) bool {
 		return runtime.InSection(key, runtime.ChannelsSection)
 	})
-	a.runtimeContext.revision, a.runtimeContext.seeded = snapshot.revision, snapshot.seeded
+	a.agentContext.revision, a.agentContext.seeded = snapshot.revision, snapshot.seeded
 	for _, message := range snapshot.history.messages {
 		if message.Runtime.Key != runtime.IdentityKey && !runtime.InSection(message.Runtime.Key, runtime.ChannelsSection) && message.Kind != RuntimeContinuationKind {
 			a.conversation.history.appendEntry(message)

@@ -38,7 +38,9 @@ type Info struct {
 	Name             string `json:"name"`
 	AgentID          string `json:"agent_id"`
 	InvokedByAgentID string `json:"invoked_by_agent_id"`
-	Status           Status `json:"status"`
+	Status           Status `json:"status,omitempty"` // Tool execution status.
+	State            string `json:"state,omitempty"`  // Owning session state for a child agent.
+	Error            string `json:"error,omitempty"`  // End reason from a child task receipt.
 }
 
 // Handle provides lifecycle control without exposing mutable runtime state.

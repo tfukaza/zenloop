@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
-
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
@@ -22,7 +20,7 @@ type HibernationConfig struct {
 func (s *sessionRuntime) hibernateIdle(now time.Time) {
 	s.mu.Lock()
 	changed := false
-	if !s.closed && s.childrenPending.Pending() == 0 {
+	if !s.closedLocked() && s.childrenPending.Pending() == 0 {
 		for _, a := range s.agents {
 			a.mu.Lock()
 			changed = a.hibernateLocked(now) || changed
@@ -41,7 +39,7 @@ func (a *Session) hibernateLocked(now time.Time) bool {
 	if a.conversation.sleeping {
 		return false
 	}
-	if a.lifecycleErrorLocked(agentFirst) != nil || a.state == lifecycle.Failed || a.state == lifecycle.Stopped || a.reservedLocked() ||
+	if a.lifecycleErrorLocked(agentFirst) != nil || a.state == AgentFailed || a.state == AgentStopped || a.busyLocked() ||
 		a.queuedLocked() || len(a.conversation.history.nodes) == 0 {
 		a.conversation.idleSince = time.Time{}
 		return false
@@ -66,7 +64,7 @@ func (a *Session) hibernateLocked(now time.Time) bool {
 		return changed
 	}
 	a.conversation.history = messageList{}
-	a.definition.turnBase, a.definition.turnPrepared, a.conversation.observation = nil, nil, nil
+	a.configuration.turnBase, a.configuration.turnPrepared, a.conversation.observation = nil, nil, nil
 	a.conversation.sleeping = true
 	return true
 }
@@ -118,7 +116,7 @@ func (a *Session) wake(ctx context.Context) error {
 	if attempt == nil {
 		attempt = &wakeAttempt{done: make(chan struct{})}
 		a.conversation.waking = attempt
-		a.lifetime.InFlight.Add(1)
+		a.lifecycle.InFlight.Add(1)
 		s.inFlightWork.Add(1)
 		go a.restoreHibernated(attempt)
 	}
@@ -133,9 +131,9 @@ func (a *Session) wake(ctx context.Context) error {
 }
 
 func (a *Session) restoreHibernated(attempt *wakeAttempt) {
-	defer a.lifetime.InFlight.Done()
+	defer a.lifecycle.InFlight.Done()
 	defer a.runtime.inFlightWork.Done()
-	history, err := a.readHibernated(a.lifetime.Context)
+	history, err := a.readHibernated(a.lifecycle.Context)
 
 	a.mu.Lock()
 	// An ended agent stays cold and reports its ending, whatever the read returned.

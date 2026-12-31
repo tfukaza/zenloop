@@ -347,7 +347,7 @@ func TestIdentityAllocationFailureDoesNotAdmitTask(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
-				if s.Snapshot().Status != sdk.AgentFailed {
+				if s.Snapshot().State != sdk.AgentFailed {
 					t.Fatalf("agent was not fenced: %+v", s.Snapshot())
 				}
 				if _, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: message}}); !errors.Is(err, sdk.ErrAgentFailed) {
@@ -523,7 +523,7 @@ func TestRunLifetimeSpawnCancelsIdentityAllocationWithParent(t *testing.T) {
 // A start that is still waiting for its identity holds the agent: the session
 // is not idle. However that wait ends, the start reports why it did not run,
 // the agent is released, and input queued meanwhile runs instead of it.
-func TestDirectAdmissionReleasesReservation(t *testing.T) {
+func TestPreparingTaskFencesCompetingStarts(t *testing.T) {
 	unavailable := errors.New("identity authority unavailable")
 	for _, tc := range []struct {
 		name string
@@ -572,6 +572,12 @@ func TestDirectAdmissionReleasesReservation(t *testing.T) {
 				case <-entered:
 				case <-ctx.Done():
 					t.Fatal("start never reached the identity authority")
+				}
+				if snapshot := s.Snapshot(); snapshot.State != sdk.AgentPreparingTask || snapshot.Task != nil {
+					t.Fatalf("start has not admitted a task: %+v", snapshot)
+				}
+				if err := s.Start("competing"); !errors.Is(err, sdk.ErrBusy) {
+					t.Fatalf("competing start: %v", err)
 				}
 				var queued *sdk.OperationHandle
 				if tc.name == "pending input" {

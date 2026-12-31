@@ -38,7 +38,7 @@ func TestOversizedFormattedDeliveryRetainsQueueAndHistory(t *testing.T) {
 			return model.Response{}, nil
 		})}}, sdk.SessionConfig{
 			WorkingDir: t.TempDir(), Messaging: broker,
-			Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true, Limits: sdk.DeliveryLimits{MaxRenderedBytes: 1024}},
+			WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true, Limits: sdk.WorkQueueLimits{MaxRenderedBytes: 1024}},
 		})
 	if err != nil {
 		t.Fatal(err)

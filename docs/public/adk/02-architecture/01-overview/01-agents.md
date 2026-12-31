@@ -14,11 +14,7 @@ The model can call `spawn_agent` to start a child while the parent keeps working
 
 A child's final model answer enters its direct parent's conversation. The child can stay available for follow-up, close while retaining its own history, or delete its subtree after the parent records the answer.
 
-## Agent status
-
-A new session is `unassigned`. Its first accepted run opens the session. An open session reports `running` during a run and `idle` when the run ends. `Stop` cancels current work and leaves the session `stopped` until an explicit `Start`. A fatal error leaves it `failed`. `Close` and `Delete` end the lifetime of the target subtree.
-
-See [agent teams](../../03-reference/04-agent-teams.md) for delegation and [session lifecycle](../../03-reference/03-runtime/02-session-lifecycle.md) for the state transitions and shutdown behavior.
+See [agent teams](../../03-reference/04-agent-teams.md) for delegation.
 
 ## Provider and Models
 
@@ -27,6 +23,33 @@ Every agent must have a __provider__ configured for the LLM API. The provider's 
 ## System prompts
 
 The __system prompt__ (or __instruction__ as some other SDKs call it) sets the agent's role and instructions. They can be fixed and supplied upfront, or be defined via a callback for dynamic generation. The ADK further combines the system prompt with runtime metadata such as deferred tool names or a skills list.
+
+## Agent states
+
+`Session.Snapshot().State` reports the state shared by the session and its active task. The Go SDK uses `AgentState` constants, and the worker API reports their string values in `state`.
+
+| Go constant | Value | Meaning |
+| --- | --- | --- |
+| `AgentUnassigned` | `unassigned` | The session has yet to accept its first task. |
+| `AgentIdle` | `idle` | The session is between tasks and can accept another assignment. |
+| `AgentPreparingTask` | `preparing_task` | The session is preparing a task, including waking its context and allocating an ID. |
+| `AgentRunning` | `running` | The session is executing its active task. |
+| `AgentFinishingTask` | `finishing_task` | Execution has ended and the session is finalizing the task receipt and running completion callbacks. |
+| `AgentProcessingQueue` | `processing_queue` | Queue processing holds exclusive access while the session applies updates, records completions, or delivers inbox messages. |
+| `AgentEditingContext` | `editing_context` | A host edit holds exclusive access to the conversation. |
+| `AgentPreparingChildren` | `preparing_children` | The session is preparing child sessions or a fork. |
+| `AgentStopping` | `stopping` | The active task is unwinding after a stop request. |
+| `AgentStopped` | `stopped` | Execution has stopped and resumes on an explicit `Start`. |
+| `AgentFailed` | `failed` | A runtime failure prevents the session from starting another task. |
+| `AgentRetiring` | `retiring` | A child is waiting for its parent to record its answer before the configured close or delete. |
+| `AgentClosing` | `closing` | The session is shutting down and waiting for work and cleanup. |
+| `AgentClosed` | `closed` | Session cleanup is complete and the conversation remains available for inspection. |
+| `AgentClosingWithDeletePending` | `closing_with_delete_pending` | A deletion request arrived during close. Removal waits for close cleanup. |
+| `AgentDeleting` | `deleting` | Deletion owns cleanup for the session and its subtree. |
+| `AgentRemoving` | `removing` | Close cleanup is complete and deletion is removing the retained session. |
+| `AgentDeleted` | `deleted` | The session and its retained conversation have been removed. |
+
+`AgentSnapshot.Activities` can show work that overlaps with a state, such as an inbox read during `AgentRunning`. See [session lifecycle](../../03-reference/03-runtime/02-session-lifecycle.md) for shutdown behavior.
 
 ## Tool execution
 

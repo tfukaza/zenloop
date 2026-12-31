@@ -296,7 +296,7 @@ func TestSavedChildReloadUsesNamedDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rebound, err := bound.Config.RestoreAgent(t.Context(), sdk.AgentCheckpoint{ParentID: "root", ForkKind: sdk.ForkNone, Name: child.Name, Binding: patch.CheckpointBinding})
+	rebound, err := bound.Config.RestoreAgent(t.Context(), sdk.AgentCheckpoint{ParentID: "root", DefinitionPath: []string{child.Name}, Binding: patch.CheckpointBinding})
 	if err != nil || rebound.OutputSchema != nil || rebound.Parameters.SystemPrompt != "Updated review" || rebound.Parameters.Model.ModelID() != "child-model" {
 		t.Fatalf("rebound child: %+v, %v", rebound, err)
 	}
@@ -347,7 +347,7 @@ func (m recipeTestModel) Generate(context.Context, model.Request) (model.Respons
 	panic("binding must not run inference")
 }
 
-func TestForkBindingsUseDefinitionOrigin(t *testing.T) {
+func TestRestoreAndInspectUseSavedDefinitionPath(t *testing.T) {
 	dir := t.TempDir()
 	writeHarnessFile(t, dir, ".zenloop/config.yaml", `model: {id: root-model}
 limits: {max_model_calls: 9}
@@ -374,17 +374,17 @@ limits: {max_model_calls: 3}
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		kind  sdk.ForkKind
 		name  string
+		path  []string
 		model string
 		calls int
 	}{
-		{sdk.ForkNone, "worker", "child-model", 3},
-		{sdk.ForkFromRootDefinition, "lead", "root-model", 9},
-		{sdk.ForkFromChildDefinition, "worker", "child-model", 3},
+		{"root definition", []string{}, "root-model", 9},
+		{"worker definition", []string{"worker"}, "child-model", 3},
+		{"worker through shared catalog", []string{"worker", "worker"}, "child-model", 3},
 	} {
-		t.Run(string(tc.kind), func(t *testing.T) {
-			saved := sdk.AgentCheckpoint{ID: "fork", ParentID: "root", Name: tc.name, ForkKind: tc.kind, Binding: raw}
+		t.Run(tc.name, func(t *testing.T) {
+			saved := sdk.AgentCheckpoint{ID: "fork", ParentID: "parent", Name: "session name", DefinitionPath: tc.path, Binding: raw}
 			rebound, err := setup.Config.RestoreAgent(t.Context(), saved)
 			if err != nil || rebound.Parameters.Model.ModelID() != tc.model {
 				t.Fatalf("rebound definition: %+v, %v", rebound, err)
@@ -396,6 +396,6 @@ limits: {max_model_calls: 3}
 		})
 	}
 	if _, err := codeyaml.InspectAgent("root", sdk.AgentCheckpoint{ID: "fork", ParentID: "root", Binding: raw}); err == nil {
-		t.Fatal("inspection accepted a missing fork kind")
+		t.Fatal("inspection accepted a missing definition path")
 	}
 }

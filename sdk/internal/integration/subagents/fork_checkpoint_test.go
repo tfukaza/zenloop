@@ -3,7 +3,7 @@ package subagents_test
 import (
 	"context"
 	"encoding/json"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/tfukaza/zenloop/sdk"
@@ -11,14 +11,22 @@ import (
 	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
-func TestForkCheckpointCarriesDefinitionOrigin(t *testing.T) {
+func TestForkCheckpointRetainsSourceDefinition(t *testing.T) {
+	worker := testkit.ChildDefinition("worker")
+	worker.Parameters.MaxModelCalls = 7
+	worker.Subagents = []*sdk.Agent{testkit.ChildDefinition("leaf")}
 	agent := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.NewScriptedModel(t, "lead")},
-		Subagents: []*sdk.Agent{testkit.ChildDefinition("worker")},
+		Subagents: []*sdk.Agent{worker},
 	}
 	var state sdk.RestoreState
 	root := testkit.OpenSession(t, agent, sdk.SessionConfig{Checkpoint: func(c sdk.Checkpoint) error {
 		if c.Agent != nil {
-			state.Agents = append(state.Agents, *c.Agent)
+			index := slices.IndexFunc(state.Agents, func(agent sdk.AgentCheckpoint) bool { return agent.ID == c.Agent.ID })
+			if index < 0 {
+				state.Agents = append(state.Agents, *c.Agent)
+			} else {
+				state.Agents[index] = *c.Agent
+			}
 		}
 		state.Agents = append(state.Agents, c.CreatedAgents...)
 		return nil
@@ -39,26 +47,37 @@ func TestForkCheckpointCarriesDefinitionOrigin(t *testing.T) {
 	childFork := fork(children[0])
 	rootForkAgain := fork(rootFork)
 	childForkAgain := fork(childFork)
-	want := map[string]sdk.ForkKind{
-		root.ID():           sdk.ForkNone,
-		children[0].ID():    sdk.ForkNone,
-		rootFork.ID():       sdk.ForkFromRootDefinition,
-		rootForkAgain.ID():  sdk.ForkFromRootDefinition,
-		childFork.ID():      sdk.ForkFromChildDefinition,
-		childForkAgain.ID(): sdk.ForkFromChildDefinition,
+	leaves, err := childFork.PrepareChildren(sdk.SpawnRequest{Name: "leaf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafFork := fork(leaves[0])
+	update, err := children[0].Update(t.Context(), sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{ResumeOnChildReply: new(false)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := update.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		root.ID():           {},
+		children[0].ID():    {"worker"},
+		rootFork.ID():       {},
+		rootForkAgain.ID():  {},
+		childFork.ID():      {"worker"},
+		childForkAgain.ID(): {"worker"},
+		leaves[0].ID():      {"worker", "leaf"},
+		leafFork.ID():       {"worker", "leaf"},
 	}
 	for _, checkpoint := range state.Agents {
-		if kind := want[checkpoint.ID]; checkpoint.ForkKind != kind {
-			t.Fatalf("agent %s fork kind = %q, want %q", checkpoint.ID, checkpoint.ForkKind, kind)
+		if path, ok := want[checkpoint.ID]; !ok || checkpoint.DefinitionPath == nil || !slices.Equal(checkpoint.DefinitionPath, path) {
+			t.Fatalf("agent %s definition path = %q, want %q", checkpoint.ID, checkpoint.DefinitionPath, path)
 		}
 	}
 
 	raw, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), `"forked":`) || strings.Contains(string(raw), `"fork_root_binding":`) {
-		t.Fatalf("checkpoint retained old fork keys: %s", raw)
 	}
 	var decoded sdk.RestoreState
 	if err := json.Unmarshal(raw, &decoded); err != nil {
@@ -77,16 +96,19 @@ func TestForkCheckpointCarriesDefinitionOrigin(t *testing.T) {
 		if !ok || member.Parameters().Model.ModelID() != checkpoint.Model {
 			t.Fatalf("agent %s restored from the wrong definition", checkpoint.ID)
 		}
+		if parameters := member.Parameters(); *parameters.ResumeOnChildReply != (checkpoint.ID != children[0].ID()) {
+			t.Fatalf("agent %s restored with the wrong reply policy", checkpoint.ID)
+		}
 	}
 	for _, invalid := range []struct {
 		index int
-		kind  sdk.ForkKind
-	}{{0, sdk.ForkFromRootDefinition}, {1, ""}, {1, "other"}} {
+		path  []string
+	}{{0, []string{"worker"}}, {1, nil}, {1, []string{"unknown"}}} {
 		saved := append([]sdk.AgentCheckpoint(nil), decoded.Agents...)
-		saved[invalid.index].ForkKind = invalid.kind
+		saved[invalid.index].DefinitionPath = invalid.path
 		if s, err := sdk.RestoreSession(t.Context(), agent, sdk.SessionConfig{}, sdk.RestoreState{Agents: saved}); err == nil {
 			_ = s.Close(context.Background())
-			t.Fatalf("restored agent with invalid fork kind %q", invalid.kind)
+			t.Fatalf("restored agent with invalid definition path %q", invalid.path)
 		}
 	}
 }

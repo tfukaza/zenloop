@@ -55,7 +55,7 @@ still run.
 ```go
 unregister, err := session.RegisterCallbacks(sdk.SessionCallbacks{
     AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) {
-        fmt.Printf("%s finished with %s\n", c.Agent.ID, c.Status)
+        fmt.Printf("%s finished task %s (error %v)\n", c.Agent.ID, c.TaskID, c.Err)
     }},
 })
 if err != nil {
@@ -145,7 +145,7 @@ type reviewState struct {
 
 func newReviewSession(ctx context.Context, lead, reviewer *sdk.Agent) (*sdk.Session, error) {
     reviewer.Callbacks.AfterTask = append(reviewer.Callbacks.AfterTask, func(c sdk.TaskResultContext) {
-        if state, ok := c.Value(reviewStateKey{}).(*reviewState); ok && c.Status == work.Completed {
+        if state, ok := c.Value(reviewStateKey{}).(*reviewState); ok && c.Err == nil {
             state.completed.Add(1)
         }
     })

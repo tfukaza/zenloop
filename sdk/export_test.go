@@ -11,7 +11,7 @@ func (a *Session) StartRunForTest(input UserMessage) (*TestRun, error) {
 func (a *Session) CurrentRunForTest() *TestRun {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.currentTask
+	return a.latestTaskLocked()
 }
 
 func runSlot(a *Session) []*TestRun {

@@ -213,7 +213,7 @@ func TestRemoteNotificationDeliversThroughSDK(t *testing.T) {
 	if err := s.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if s.Snapshot().Status == sdk.AgentUnassigned || calls.Load() != 1 {
+	if s.Snapshot().State == sdk.AgentUnassigned || calls.Load() != 1 {
 		t.Fatal("duplicate task scheduled")
 	}
 }

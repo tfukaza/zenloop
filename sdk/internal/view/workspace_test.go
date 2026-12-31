@@ -1,4 +1,4 @@
-package workspaceview
+package view
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
-func TestViewRefreshesWhenWorkspaceRulesOrResourceVersionChanges(t *testing.T) {
+func TestWorkspaceViewRefreshesWhenWorkspaceRulesOrResourceVersionChanges(t *testing.T) {
 	dir := t.TempDir()
 	files, err := workspace.Open(dir)
 	if err != nil {
@@ -22,12 +22,12 @@ func TestViewRefreshesWhenWorkspaceRulesOrResourceVersionChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, source), []byte("instructions"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var registry Registry
-	registry.Reserve(Path{Path: source})
-	readable := map[Path]bool{{Path: source}: true}
-	var cache Cache
-	original := cache.View(files, &registry, readable, 1)
-	if again := cache.View(files, &registry, readable, 1); again != original {
+	var registry WorkspaceRegistry
+	registry.Reserve(WorkspacePath{Path: source})
+	readable := map[WorkspacePath]bool{{Path: source}: true}
+	var view Workspace
+	original := view.Files(files, &registry, readable, 1)
+	if again := view.Files(files, &registry, readable, 1); again != original {
 		t.Fatal("unchanged rules and resource version did not reuse the view")
 	}
 	if _, err := original.ReadText(t.Context(), source, 0); err != nil {
@@ -35,7 +35,7 @@ func TestViewRefreshesWhenWorkspaceRulesOrResourceVersionChanges(t *testing.T) {
 	}
 
 	registry.ReserveHost([]workspace.Rule{{Path: source}})
-	restricted := cache.View(files, &registry, readable, 1)
+	restricted := view.Files(files, &registry, readable, 1)
 	if restricted.Revision() == original.Revision() {
 		t.Fatal("new host reservation reused the earlier view revision")
 	}
@@ -43,7 +43,7 @@ func TestViewRefreshesWhenWorkspaceRulesOrResourceVersionChanges(t *testing.T) {
 		t.Fatalf("host reservation did not override source read access: %v", err)
 	}
 
-	refreshed := cache.View(files, &registry, readable, 2)
+	refreshed := view.Files(files, &registry, readable, 2)
 	if refreshed.Revision() == restricted.Revision() {
 		t.Fatal("resource version change reused the earlier view revision")
 	}
@@ -53,7 +53,7 @@ func TestViewRefreshesWhenWorkspaceRulesOrResourceVersionChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = other.Close() })
-	if view := cache.View(other, &registry, readable, 2); view.WorkingDir() != other.WorkingDir() {
-		t.Fatalf("view points at the old workspace %q", view.WorkingDir())
+	if scoped := view.Files(other, &registry, readable, 2); scoped.WorkingDir() != other.WorkingDir() {
+		t.Fatalf("view points at the old workspace %q", scoped.WorkingDir())
 	}
 }

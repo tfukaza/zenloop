@@ -30,7 +30,8 @@ func TestPreparedChildrenAndParentStartIndependently(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	childEntered, parentEntered := make(chan struct{}), make(chan struct{})
-	release := make(chan struct{})
+	releaseChild, releaseParent := make(chan struct{}), make(chan struct{})
+	var parentCalls atomic.Int32
 	reviewer := testkit.ChildDefinition("reviewer")
 	reviewer.Parameters.Model = testkit.ModelFunc(func(ctx context.Context, req model.Request) (model.Response, error) {
 		if !strings.Contains(treeRequestText(req), "first review") {
@@ -38,18 +39,27 @@ func TestPreparedChildrenAndParentStartIndependently(t *testing.T) {
 		}
 		close(childEntered)
 		select {
-		case <-release:
+		case <-releaseChild:
 			return testkit.Completion("reviewed"), nil
 		case <-ctx.Done():
 			return model.Response{}, ctx.Err()
 		}
 	})
-	root := testkit.OpenSession(t, &sdk.Agent{Subagents: []*sdk.Agent{reviewer}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
-		close(parentEntered)
+	root := testkit.OpenSession(t, &sdk.Agent{Subagents: []*sdk.Agent{reviewer}, Parameters: agentctx.AgentParameters{ResumeOnChildReply: new(false), Model: testkit.ModelFunc(func(ctx context.Context, req model.Request) (model.Response, error) {
+		if parentCalls.Add(1) == 1 {
+			close(parentEntered)
+			select {
+			case <-releaseParent:
+			case <-ctx.Done():
+				return model.Response{}, ctx.Err()
+			}
+		} else if !strings.Contains(treeRequestText(req), "reviewed") {
+			t.Error("active parent continued without the child reply")
+		}
 		return testkit.Completion("parent finished"), nil
 	})}}, sdk.SessionConfig{WorkingDir: t.TempDir()})
 	children, err := root.PrepareChildren(
-		sdk.SpawnRequest{Name: "reviewer", Instruction: "first review", RecordOnly: true},
+		sdk.SpawnRequest{Name: "reviewer", Instruction: "first review"},
 		sdk.SpawnRequest{Name: "reviewer", Instruction: "unused"},
 	)
 	if err != nil {
@@ -63,12 +73,19 @@ func TestPreparedChildrenAndParentStartIndependently(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.AwaitSignal(t, parentEntered, "parent running while the child is still blocked")
-	if status := children[1].Snapshot().Status; status != sdk.AgentUnassigned {
+	if status := children[1].Snapshot().State; status != sdk.AgentUnassigned {
 		t.Fatalf("parent start launched another child: %s", status)
 	}
-	close(release)
+	close(releaseChild)
+	if _, err := children[0].Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseParent)
 	if _, err := root.Wait(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if parentCalls.Load() != 2 {
+		t.Fatalf("active parent made %d model calls, want 2", parentCalls.Load())
 	}
 }
 
@@ -83,7 +100,7 @@ func TestHostStartsTeamLayersExplicitly(t *testing.T) {
 		}
 		return testkit.Completion("leaf output"), nil
 	})}}
-	child := &sdk.Agent{Name: "child", Description: "Intermediate review", Subagents: []*sdk.Agent{leaf}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	child := &sdk.Agent{Name: "child", Description: "Intermediate review", Subagents: []*sdk.Agent{leaf}, Parameters: agentctx.AgentParameters{ResumeOnChildReply: new(false), Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		childCalls.Add(1)
 		if text := treeRequestText(r); !strings.Contains(text, "leaf output") || !strings.Contains(text, "child assignment") {
 			t.Errorf("intermediate model ran without leaf: %s", text)
@@ -94,7 +111,7 @@ func TestHostStartsTeamLayersExplicitly(t *testing.T) {
 		unusedCalls.Add(1)
 		return testkit.Completion("unexpected unused output"), nil
 	})}}
-	root := testkit.OpenSession(t, &sdk.Agent{Subagents: []*sdk.Agent{child, unused}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	root := testkit.OpenSession(t, &sdk.Agent{Subagents: []*sdk.Agent{child, unused}, Parameters: agentctx.AgentParameters{ResumeOnChildReply: new(false), Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		n := rootCalls.Add(1)
 		if text := treeRequestText(r); !strings.Contains(text, "child output") {
 			t.Errorf("root ran without intermediate result: %s", text)
@@ -104,11 +121,11 @@ func TestHostStartsTeamLayersExplicitly(t *testing.T) {
 	if _, err := root.Wait(ctx); !errors.Is(err, sdk.ErrNotStarted) {
 		t.Fatalf("never-started root wait: %v", err)
 	}
-	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "child", Instruction: "child assignment", RecordOnly: true})
+	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "child", Instruction: "child assignment"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaves, err := children[0].PrepareChildren(sdk.SpawnRequest{Name: "leaf", Instruction: "leaf assignment", RecordOnly: true})
+	leaves, err := children[0].PrepareChildren(sdk.SpawnRequest{Name: "leaf", Instruction: "leaf assignment"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +171,7 @@ func TestTeamReportsRespectExplicitStartOnReusedLead(t *testing.T) {
 	})
 	lead := testkit.OpenSession(t, &sdk.Agent{
 		Subagents: []*sdk.Agent{reviewer, unrelated},
-		Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, req model.Request) (model.Response, error) {
+		Parameters: agentctx.AgentParameters{ResumeOnChildReply: new(false), Model: testkit.ModelFunc(func(_ context.Context, req model.Request) (model.Response, error) {
 			if calls.Add(1) == 2 {
 				text := treeRequestText(req)
 				if !strings.Contains(text, "summarize") || strings.Count(text, "review result") != 2 {
@@ -171,7 +188,7 @@ func TestTeamReportsRespectExplicitStartOnReusedLead(t *testing.T) {
 	if _, err := lead.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	request := sdk.SpawnRequest{Name: "reviewer", Instruction: "review", RecordOnly: true}
+	request := sdk.SpawnRequest{Name: "reviewer", Instruction: "review"}
 	first, err := lead.PrepareChildren(request)
 	if err != nil {
 		t.Fatal(err)
@@ -183,9 +200,9 @@ func TestTeamReportsRespectExplicitStartOnReusedLead(t *testing.T) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 1 || !strings.Contains(testkit.HistoryText(lead.History()), "review result") {
-		t.Fatal("record-only delivery failed to save the report without waking the lead")
+		t.Fatal("the lead should record the report and remain idle")
 	}
-	background, err := lead.PrepareChildren(sdk.SpawnRequest{Name: "unrelated", RecordOnly: true})
+	background, err := lead.PrepareChildren(sdk.SpawnRequest{Name: "unrelated"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,6 +221,26 @@ func TestTeamReportsRespectExplicitStartOnReusedLead(t *testing.T) {
 	if _, err := lead.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
+	update, err := lead.Update(ctx, sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{ResumeOnChildReply: new(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := update.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	next, err := lead.PrepareChildren(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next[0].Start(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := lead.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 || strings.Count(testkit.HistoryText(lead.History()), "review result") != 3 {
+		t.Fatal("the updated lead should record the report and resume")
+	}
 }
 
 func TestSubagentLimitCountsRetainedInstances(t *testing.T) {
@@ -215,7 +252,7 @@ func TestSubagentLimitCountsRetainedInstances(t *testing.T) {
 	root := testkit.OpenSession(t, &sdk.Agent{Subagents: []*sdk.Agent{reviewer}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		return testkit.Completion("summary"), nil
 	})}}, sdk.SessionConfig{WorkingDir: t.TempDir(), WorkLimits: sdk.WorkLimits{MaxSubagents: 1}})
-	request := sdk.SpawnRequest{Name: "reviewer", Instruction: "review", RecordOnly: true}
+	request := sdk.SpawnRequest{Name: "reviewer", Instruction: "review"}
 	if children, err := root.PrepareChildren(request, request); !errors.Is(err, sdk.ErrWorkCapacity) || len(children) != 0 || len(root.Agents()) != 1 {
 		t.Fatalf("oversized batch published children: %v %v", children, err)
 	}

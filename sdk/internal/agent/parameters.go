@@ -13,6 +13,9 @@ import (
 // ResolveParameters snapshots parameters and fills in SDK defaults.
 func ResolveParameters(parameters agentctx.AgentParameters) (agentctx.AgentParameters, error) {
 	cfg := parameters.Clone()
+	if cfg.ResumeOnChildReply == nil {
+		cfg.ResumeOnChildReply = new(true)
+	}
 	if cfg.RunEnd == "" {
 		cfg.RunEnd = agentctx.RunEndIdle
 	}

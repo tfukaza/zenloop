@@ -88,7 +88,7 @@ func TestDisabledIdleWakeupPreservesActiveUrgentAndNormalBoundaries(t *testing.T
 			case <-c.Done():
 				return nil, c.Err()
 			}
-		}}}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+		}}}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	testkit.PublishDelivery(t, sender, s, "before-start", messaging.Normal)
 	task, err := startTask(s, "start")
 	if err != nil {
@@ -150,7 +150,7 @@ func TestIdleDeferralPreservesArrivalDuringCallback(t *testing.T) {
 			}
 			return true, nil
 		},
-	}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{}})
+	}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{}})
 	testkit.PublishDelivery(t, sender, s, "first-arrival", messaging.Normal)
 	testkit.AwaitSignal(t, entered, "first deferred generation")
 	testkit.PublishDelivery(t, sender, s, "second-arrival", messaging.Normal)
@@ -182,7 +182,7 @@ func TestShouldWakeSuppressesAdmissionButNotExplicitDelivery(t *testing.T) {
 			}
 			return false, nil
 		},
-	}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{}})
+	}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{}})
 	testkit.PublishDelivery(t, sender, s, "manual-only", messaging.Normal)
 	testkit.AwaitSignal(t, decided, "wake suppression")
 	if err := s.WaitIdle(ctx); err != nil {
@@ -225,7 +225,7 @@ func TestDeferredAgentDoesNotRetryForSiblingTaskWakeups(t *testing.T) {
 	}
 	s := testkit.NewDeliverySession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		return testkit.Completion("root ready"), nil
-	})}, Subagents: []*sdk.Agent{recipientDefinition, workerDefinition}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{}})
+	})}, Subagents: []*sdk.Agent{recipientDefinition, workerDefinition}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{}})
 	recipient, recipientTask := assignChild(t, s, "recipient", "start")
 	if _, err := recipientTask.Wait(ctx); err != nil {
 		t.Fatal(err)
@@ -277,7 +277,7 @@ func TestWakePolicyDoesNotBlockLocalSubmittedOperations(t *testing.T) {
 				}
 				received <- struct{}{}
 				return testkit.Completion("done"), nil
-			})}, Callbacks: sdk.AgentCallbacks{ShouldWake: func(sdk.DeliveryContext) (bool, error) { return false, nil }}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: disable}})
+			})}, Callbacks: sdk.AgentCallbacks{ShouldWake: func(sdk.DeliveryContext) (bool, error) { return false, nil }}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: disable}})
 			text := "local-work"
 			h, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: text}})
 			if err != nil {
@@ -325,7 +325,7 @@ func TestIdleDeliveryHookErrorsAreObservableAndRetainBatch(t *testing.T) {
 			s := testkit.NewDeliverySession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 				t.Error("failed idle policy issued inference")
 				return testkit.Completion("unexpected"), nil
-			})}, Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{}}, provider)
+			})}, Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{}}, provider)
 			receipt := testkit.PublishDelivery(t, sender, s, "retain-after-idle-error", messaging.Normal)
 			select {
 			case err := <-observed:
@@ -369,7 +369,7 @@ func TestShouldWakeReconsidersOnNewArrival(t *testing.T) {
 			return false, nil
 		}
 		return sdk.DefaultShouldWake(c)
-	}}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{}})
+	}}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{}})
 	testkit.PublishDelivery(t, sender, s, "first-suppressed", messaging.Normal)
 	testkit.AwaitSignal(t, firstDecision, "first wake decision")
 	if err := s.WaitIdle(ctx); err != nil {
@@ -398,7 +398,7 @@ func TestActiveDeliveryHookFailureRetainsPendingBatch(t *testing.T) {
 			t.Errorf("active boundary context: %+v", c)
 		}
 		return false, failure
-	}}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	}}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	receipt := testkit.PublishDelivery(t, sender, s, "retain-active-failure", messaging.Normal)
 	task, err := startTask(s, "work")
 	if err != nil {
@@ -470,7 +470,7 @@ func TestIdleDeliveryRunsWithFullSubagentTree(t *testing.T) {
 	}
 	s := testkit.NewDeliverySession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		return testkit.Completion("root ready"), nil
-	})}, Subagents: []*sdk.Agent{recipientDefinition, occupierDefinition}}, sdk.SessionConfig{Messaging: broker, WorkLimits: sdk.WorkLimits{MaxSubagents: 2}, Delivery: sdk.DeliveryConfig{}})
+	})}, Subagents: []*sdk.Agent{recipientDefinition, occupierDefinition}}, sdk.SessionConfig{Messaging: broker, WorkLimits: sdk.WorkLimits{MaxSubagents: 2}, WorkQueue: sdk.WorkQueueConfig{}})
 	recipient, task := assignChild(t, s, "recipient", "start")
 	if _, err := task.Wait(ctx); err != nil {
 		t.Fatal(err)

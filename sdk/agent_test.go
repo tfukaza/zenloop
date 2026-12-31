@@ -201,7 +201,7 @@ func TestBoundedConcurrencyAndStableResults(t *testing.T) {
 	}
 }
 
-func TestTerminalFailures(t *testing.T) {
+func TestTerminalAttemptOutcomes(t *testing.T) {
 	providerErr := errors.New("provider down")
 	for _, tt := range []struct {
 		name     string
@@ -209,11 +209,12 @@ func TestTerminalFailures(t *testing.T) {
 		err      error
 		want     error
 		limit    int
+		resumes  bool
 	}{
 		{name: "provider", err: providerErr, want: providerErr},
-		{name: "output limit", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{testkit.Call("1", "side_effect")}}), StopReason: model.OutputLimit}, want: sdk.ErrOutputLimit},
-		{name: "refusal", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant}), StopReason: model.Refusal}, want: sdk.ErrRefusal},
-		{name: "blocked", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant}), StopReason: model.Blocked}, want: sdk.ErrBlocked},
+		{name: "output limit", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{testkit.Call("1", "side_effect")}}), StopReason: model.OutputLimit}, resumes: true, want: sdk.ErrOutputLimit},
+		{name: "refusal", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant}), StopReason: model.Refusal}, resumes: true, want: sdk.ErrRefusal},
+		{name: "blocked", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant}), StopReason: model.Blocked}, resumes: true, want: sdk.ErrBlocked},
 		{name: "missing calls", response: testkit.Batch(), want: sdk.ErrInvalidResponse},
 		{name: "duplicate IDs", response: testkit.Batch(testkit.Call("1", "side_effect"), testkit.Call("1", "side_effect")), want: sdk.ErrInvalidResponse},
 		{name: "missing ID", response: testkit.Batch(testkit.Call("", "side_effect")), want: sdk.ErrInvalidResponse},
@@ -222,14 +223,21 @@ func TestTerminalFailures(t *testing.T) {
 		{name: "calls on complete", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{testkit.Call("1", "side_effect")}}), StopReason: model.Complete}, want: sdk.ErrInvalidResponse},
 		{name: "tool results on complete", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "1", Name: "side_effect", Data: json.RawMessage("{\"text\":\"invalid\"}")})}}), StopReason: model.Complete}, want: sdk.ErrInvalidResponse},
 		{name: "tool results on assistant call", response: model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{testkit.Call("1", "side_effect")}, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "1", Name: "side_effect", Data: json.RawMessage("{\"text\":\"invalid\"}")})}}), StopReason: model.ToolCalls}, want: sdk.ErrInvalidResponse},
-		{name: "call budget", response: testkit.Batch(testkit.Call("1", "side_effect")), want: sdk.ErrModelCallLimit, limit: 1},
+		{name: "call budget", response: testkit.Batch(testkit.Call("1", "side_effect")), resumes: true, want: sdk.ErrModelCallLimit, limit: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			invoked := false
+			calls := 0
 			a := testkit.MustSession(t, sdk.Agent{Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("side_effect"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 				invoked = true
 				return nil, nil
-			}}}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return tt.response, tt.err }), MaxModelCalls: tt.limit}})
+			}}}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+				calls++
+				if calls == 1 {
+					return tt.response, tt.err
+				}
+				return testkit.Completion("resumed"), nil
+			}), MaxModelCalls: tt.limit}})
 			s := a
 			_, err := runSession(s, context.Background(), "go")
 			if !errors.Is(err, tt.want) {
@@ -240,6 +248,16 @@ func TestTerminalFailures(t *testing.T) {
 			}
 			if s.History().Len() == 0 {
 				t.Fatal("partial history discarded")
+			}
+			if tt.resumes {
+				if snapshot := s.Snapshot(); snapshot.State != sdk.AgentIdle || snapshot.Task == nil || snapshot.Task.Outcome == nil || snapshot.Task.Outcome.Error == "" {
+					t.Fatalf("state and receipt after terminal attempt: %+v", snapshot)
+				}
+				result, err := runSession(s, t.Context(), "again")
+				if err != nil || result.Text != "resumed" || invoked {
+					t.Fatalf("session did not resume cleanly: result=%+v err=%v invoked=%v", result, err, invoked)
+				}
+				return
 			}
 			if _, err := runSession(s, context.Background(), "again"); !errors.Is(err, sdk.ErrAgentFailed) {
 				t.Fatalf("failed session resumed: %v", err)

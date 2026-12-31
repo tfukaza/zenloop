@@ -10,7 +10,7 @@ import (
 
 // StartTeam starts the prepared members concurrently, waits for them to finish,
 // and starts the lead. The lead records any queued answers before its first
-// model call. Prepare the members with RecordOnly to keep an idle lead quiet.
+// model call. Set ResumeOnChildReply to false on the lead for explicit starts.
 func StartTeam(ctx context.Context, lead *sdk.Session, members []*sdk.Session, prompt string) (err error) {
 	if ctx == nil || lead == nil {
 		return errors.New("team start requires a context and a lead session")

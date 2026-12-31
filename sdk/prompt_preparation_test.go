@@ -85,7 +85,7 @@ func TestBackgroundNoticeRetainsOnlyRunningWork(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	done := make(chan struct{})
 	close(done)
-	s.invoked = []*ToolRun{&ToolRun{done: done, info: work.Info{ID: "finished", Kind: work.ToolKind, Status: work.Completed}}, &ToolRun{done: make(chan struct{}), info: work.Info{ID: "active", Kind: work.ToolKind, Status: work.Running}}}
+	s.backgroundToolRuns = []*ToolRun{&ToolRun{done: done, info: work.Info{ID: "finished", Kind: work.ToolKind, Status: work.Completed}}, &ToolRun{done: make(chan struct{}), info: work.Info{ID: "active", Kind: work.ToolKind, Status: work.Running}}}
 	notice := s.backgroundNotice()
 	if strings.Contains(notice, "finished") || !strings.Contains(notice, `id="active"`) {
 		t.Fatalf("notice=%s", notice)
@@ -115,9 +115,9 @@ func BenchmarkPromptComposition(b *testing.B) {
 				b.Cleanup(func() { _ = s.Close(context.Background()) })
 				a := s
 				for range completed {
-					a.invoked = append(a.invoked, &ToolRun{info: work.Info{Status: work.Completed}})
+					a.backgroundToolRuns = append(a.backgroundToolRuns, &ToolRun{info: work.Info{Status: work.Completed}})
 				}
-				d := a.configuration()
+				d := a.baselineDefinition()
 				run := &sessionTask{id: "task"}
 				b.ReportAllocs()
 				b.ResetTimer()

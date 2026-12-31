@@ -82,6 +82,7 @@ func (d ExecutionDefinition) options(name string) tool.ExecutionOptions {
 
 type AgentConfig struct {
 	Images               bool
+	ResumeOnChildReply   bool
 	toolsExplicit        bool
 	Policy               capability.Policy
 	Capabilities         capability.Update
@@ -106,16 +107,17 @@ type AgentConfig struct {
 
 func DefaultAgentConfig() AgentConfig {
 	return AgentConfig{
-		RunEnd:           agentctx.RunEndIdle,
-		Name:             "coder",
-		Description:      "Implements and validates code changes.",
-		Model:            ModelDefinition{MaxOutputTokens: 4096},
-		SystemPrompt:     DefaultSystemPrompt,
-		Tools:            []string{"read", "write", "edit", "bash", "search", "glob"},
-		Execution:        map[string]ExecutionDefinition{"bash": {Mode: "model-choice", Lifetime: "session"}},
-		SubagentLifetime: "session",
-		Limits:           LimitsDefinition{MaxModelCalls: 32, MaxConcurrentTools: 4, ModelTimeout: 120 * time.Second, ToolTimeout: 60 * time.Second},
-		Compaction:       CompactionSettings{Enabled: true},
+		RunEnd:             agentctx.RunEndIdle,
+		ResumeOnChildReply: true,
+		Name:               "coder",
+		Description:        "Implements and validates code changes.",
+		Model:              ModelDefinition{MaxOutputTokens: 4096},
+		SystemPrompt:       DefaultSystemPrompt,
+		Tools:              []string{"read", "write", "edit", "bash", "search", "glob"},
+		Execution:          map[string]ExecutionDefinition{"bash": {Mode: "model-choice", Lifetime: "session"}},
+		SubagentLifetime:   "session",
+		Limits:             LimitsDefinition{MaxModelCalls: 32, MaxConcurrentTools: 4, ModelTimeout: 120 * time.Second, ToolTimeout: 60 * time.Second},
+		Compaction:         CompactionSettings{Enabled: true},
 	}
 }
 
@@ -158,6 +160,7 @@ func ResolveAgentConfig(base AgentConfig, overrides ...agentrecipe.AgentConfigUp
 		}
 		assign(&out.Name, o.Name)
 		assign(&out.RunEnd, o.RunEnd)
+		assign(&out.ResumeOnChildReply, o.ResumeOnChildReply)
 		assign(&out.SubagentLifetime, o.SubagentLifetime)
 		for name, patch := range o.Execution {
 			policy, ok := out.Execution[name]
@@ -381,7 +384,7 @@ type SessionSettings struct {
 	Policy             capability.Policy
 	QueueLimits        sdk.QueueLimits
 	WorkLimits         sdk.WorkLimits
-	Delivery           sdk.DeliveryConfig
+	WorkQueue          sdk.WorkQueueConfig
 }
 
 type fileAgent struct {
@@ -524,7 +527,7 @@ func BindSession(ctx context.Context, document Config, cfg Bindings) (SessionSet
 	if cfg.WorkingDir == "" {
 		cfg.WorkingDir = "."
 	}
-	return SessionSetup{Root: root, Config: sdk.SessionConfig{Tracing: cfg.Tracing, Logger: cfg.Logger, WorkingDir: cfg.WorkingDir, DocsRoot: projectpaths.Docs, ManagedPaths: []workspace.Rule{{Path: projectpaths.Skills, Tree: true, Container: true}, {Path: ".zenloop/agents", Tree: true, Container: true}, {Path: ".zenloop/config.yaml"}, {Path: ".zenloop/team", Tree: true}, {Path: ".zenloop/workflows", Tree: true}}, RootedWorkspace: cfg.RootedWorkspace, TranscriptDir: transcripts, Hibernation: sdk.HibernationConfig{IdleTimeout: document.Session.IdleHibernateAfter}, QueueLimits: document.Session.QueueLimits, WorkLimits: document.Session.WorkLimits, Delivery: document.Session.Delivery, Policy: document.Session.Policy, Messaging: cfg.Messaging}}, nil
+	return SessionSetup{Root: root, Config: sdk.SessionConfig{Tracing: cfg.Tracing, Logger: cfg.Logger, WorkingDir: cfg.WorkingDir, DocsRoot: projectpaths.Docs, ManagedPaths: []workspace.Rule{{Path: projectpaths.Skills, Tree: true, Container: true}, {Path: ".zenloop/agents", Tree: true, Container: true}, {Path: ".zenloop/config.yaml"}, {Path: ".zenloop/team", Tree: true}, {Path: ".zenloop/workflows", Tree: true}}, RootedWorkspace: cfg.RootedWorkspace, TranscriptDir: transcripts, Hibernation: sdk.HibernationConfig{IdleTimeout: document.Session.IdleHibernateAfter}, QueueLimits: document.Session.QueueLimits, WorkLimits: document.Session.WorkLimits, WorkQueue: document.Session.WorkQueue, Policy: document.Session.Policy, Messaging: cfg.Messaging}}, nil
 }
 func validateReferences(settings AgentConfig, agents map[string]fileAgent, skills map[string]skill.Definition) error {
 	for _, name := range settings.Skills {
@@ -582,7 +585,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch agentrecipe
 	update := sdk.AgentUpdate{Name: patch.Name, Description: patch.Description, OutputSchema: patch.OutputSchema, Capabilities: patch.Capabilities, Policy: patch.Policy}
 	update.Parameters = sdk.AgentParametersUpdate{
 		Images: patch.Images, SystemPrompt: patch.SystemPrompt, SystemPromptSections: patch.SystemPromptSections,
-		RunEnd: patch.RunEnd, MaxModelCalls: patch.Limits.MaxModelCalls,
+		RunEnd: patch.RunEnd, ResumeOnChildReply: patch.ResumeOnChildReply, MaxModelCalls: patch.Limits.MaxModelCalls,
 		MaxConcurrentTools: patch.Limits.MaxConcurrentTools, ModelTimeout: patch.Limits.ModelTimeout, ToolTimeout: patch.Limits.ToolTimeout,
 	}
 	if patch.Model.Client != nil || patch.Model.ID != nil {
@@ -896,8 +899,9 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 			SystemPromptSections: slices.Clone(settings.SystemPromptSections),
 			MaxModelCalls:        settings.Limits.MaxModelCalls, MaxConcurrentTools: settings.Limits.MaxConcurrentTools,
 			ModelTimeout: settings.Limits.ModelTimeout, ToolTimeout: settings.Limits.ToolTimeout,
-			SubagentLifetime: ParseLifetime(settings.SubagentLifetime),
-			RunEnd:           settings.RunEnd,
+			SubagentLifetime:   ParseLifetime(settings.SubagentLifetime),
+			RunEnd:             settings.RunEnd,
+			ResumeOnChildReply: new(settings.ResumeOnChildReply),
 		},
 	}
 	attachments, err := bindMCPServers(settings.MCPServers, b.config)

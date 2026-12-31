@@ -41,7 +41,7 @@ func TestPreparedDefinitionGraphOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	frozen := session.definition.baseline
+	frozen := session.configuration.baseline
 	shared := frozen.subagents[1].subagents[0]
 	if frozen.subagents[0] != frozen || frozen.subagents[2].subagents[0] != shared || shared.subagents[0] != frozen {
 		t.Fatal("cycle/shared identity changed")

@@ -9,11 +9,12 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/internal/checkpoint"
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
+
 	"github.com/tfukaza/zenloop/sdk/internal/providerbinding"
 	"github.com/tfukaza/zenloop/sdk/internal/runtime"
 	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
@@ -36,29 +37,22 @@ type Checkpoint struct {
 	Work          *WorkCheckpoint      `json:"work,omitempty"`
 }
 
-// ForkKind records the source of a fork's definition.
-type ForkKind string
-
-const (
-	ForkNone                ForkKind = "none"
-	ForkFromRootDefinition  ForkKind = "root_definition"
-	ForkFromChildDefinition ForkKind = "child_definition"
-)
-
-// AgentCheckpoint retains identity and recoverable lifecycle metadata. An
-// update with an empty Status leaves the previous Status and RunStatus
-// unchanged. RestoreState supplies the merged metadata and conversation.
+// AgentCheckpoint retains identity and recoverable lifecycle metadata.
+// An empty State preserves the previous State and Task. RestoreState supplies
+// the merged metadata and conversation.
 type AgentCheckpoint struct {
-	ID                   string                 `json:"id"`
-	ForkKind             ForkKind               `json:"fork_kind"`
-	ParentID             string                 `json:"parent_id,omitempty"`
-	Name                 string                 `json:"name"`
-	Description          string                 `json:"description,omitempty"`
-	Model                string                 `json:"model"`
-	Status               AgentStatus            `json:"status,omitempty"`
-	RunStatus            work.Status            `json:"run_status,omitempty"`
-	RecordOnly           bool                   `json:"record_only,omitempty"`
-	InitialInstruction   string                 `json:"initial_instruction,omitempty"`
+	ID                 string          `json:"id"`
+	ParentID           string          `json:"parent_id,omitempty"`
+	Name               string          `json:"name"`
+	Description        string          `json:"description,omitempty"`
+	Model              string          `json:"model"`
+	State              AgentState      `json:"state,omitempty"`
+	Task               *TaskCheckpoint `json:"task,omitempty"`
+	ResumeOnChildReply bool            `json:"resume_on_child_reply"`
+	InitialInstruction string          `json:"initial_instruction,omitempty"`
+	// DefinitionPath follows declared subagent names from the root definition.
+	// An empty path selects the root definition, including for its forks.
+	DefinitionPath       []string               `json:"definition_path"`
 	DefinitionDigest     string                 `json:"definition_digest,omitempty"`
 	Binding              json.RawMessage        `json:"binding,omitempty"`
 	LoadedTools          []LoadedToolCheckpoint `json:"loaded_tools,omitempty"`
@@ -70,19 +64,100 @@ type AgentCheckpoint struct {
 	RuntimeSeeded        bool                   `json:"runtime_seeded,omitempty"`
 }
 
-// ValidateForkKind checks the definition origin before restore or inspection.
-func (a AgentCheckpoint) ValidateForkKind() error {
-	switch a.ForkKind {
-	case ForkNone:
-		return nil
-	case ForkFromRootDefinition, ForkFromChildDefinition:
-		if a.ParentID != "" {
-			return nil
-		}
-		return fmt.Errorf("saved root agent %q has fork kind %q", a.ID, a.ForkKind)
-	default:
-		return fmt.Errorf("saved agent %q has invalid fork kind %q", a.ID, a.ForkKind)
+// TaskCheckpoint identifies the current or most recent assignment. The outcome
+// is written once, with the recoverable session state, when execution ends.
+type TaskCheckpoint struct {
+	ID      string                 `json:"id"`
+	Outcome *TaskOutcomeCheckpoint `json:"outcome,omitempty"`
+}
+
+// TaskOutcomeCheckpoint retains the reason an assignment ended. Successful
+// answers remain in the conversation history.
+type TaskOutcomeCheckpoint struct {
+	Error string `json:"error,omitempty"`
+	Code  string `json:"code,omitempty"`
+}
+
+// InterruptTask records an assignment left running by a previous process.
+func (a *AgentCheckpoint) InterruptTask() bool {
+	if a.State != AgentRunning || a.Task == nil || a.Task.Outcome != nil {
+		return false
 	}
+	a.State = AgentIdle
+	a.Task = checkpointTask(TaskReceipt{TaskID: a.Task.ID, Err: ErrTaskInterrupted})
+	return true
+}
+
+func checkpointTask(receipt TaskReceipt) *TaskCheckpoint {
+	outcome := &TaskOutcomeCheckpoint{}
+	if receipt.Err != nil && !errors.Is(receipt.Err, ErrResultUnavailable) {
+		outcome.Error = receipt.Err.Error()
+		outcome.Code = taskErrorCode(receipt.Err)
+	}
+	return &TaskCheckpoint{ID: receipt.TaskID, Outcome: outcome}
+}
+
+func taskErrorCode(err error) string {
+	if errors.Is(err, ErrCheckpoint) {
+		return "runtime_error"
+	}
+	for _, reason := range taskErrorCodes {
+		if errors.Is(err, reason.err) {
+			return reason.code
+		}
+	}
+	return "runtime_error"
+}
+
+var taskErrorCodes = []struct {
+	code string
+	err  error
+}{
+	{"interrupted", ErrTaskInterrupted},
+	{"canceled", context.Canceled},
+	{"model_call_limit", ErrModelCallLimit},
+	{"output_limit", ErrOutputLimit},
+	{"refusal", ErrRefusal},
+	{"blocked", ErrBlocked},
+}
+
+func (outcome TaskOutcomeCheckpoint) restoreError() (error, bool) {
+	if outcome.Code == "" && outcome.Error == "" {
+		return ErrResultUnavailable, true
+	}
+	if outcome.Error == "" {
+		return nil, false
+	}
+	if outcome.Code == "runtime_error" {
+		return savedTaskError{outcome.Error, ErrAgentFailed}, true
+	}
+	for _, reason := range taskErrorCodes {
+		if reason.code == outcome.Code {
+			return savedTaskError{outcome.Error, reason.err}, true
+		}
+	}
+	return nil, false
+}
+
+type savedTaskError struct {
+	message string
+	cause   error
+}
+
+func (err savedTaskError) Error() string { return err.message }
+func (err savedTaskError) Unwrap() error { return err.cause }
+
+// ValidateDefinitionPath checks the saved declaration reference.
+func (a AgentCheckpoint) ValidateDefinitionPath() error {
+	if a.DefinitionPath == nil || a.ParentID == "" && len(a.DefinitionPath) != 0 {
+		return fmt.Errorf("saved agent %q has an invalid definition path", a.ID)
+	}
+	for _, name := range a.DefinitionPath {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("saved agent %q has an invalid definition path", a.ID)
+		}
+	}
+	return nil
 }
 
 // LoadedToolCheckpoint binds explicit loading to the authorized tool definition.
@@ -208,48 +283,56 @@ func (a *Session) commitAgentLocked() error {
 	if a.runtime.checkpoint == nil {
 		return nil
 	}
-	agent := a.boundCheckpointLocked(a.definition.baseline)
+	agent := a.boundCheckpointLocked(a.configuration.baseline)
 	return a.runtime.commitCheckpoint(Checkpoint{Agent: &agent})
 }
 
 func (a *Session) agentCheckpointLocked() AgentCheckpoint {
-	return a.agentMetadataLocked(a.definition.baseline)
+	return a.agentMetadataLocked(a.configuration.baseline)
 }
 
 func (a *Session) agentMetadataLocked(definition *preparedDefinition) AgentCheckpoint {
-	status, runStatus := a.checkpointStatusLocked()
+	state, task := a.checkpointStateLocked()
 	var modelID string
 	if definition.parameters.Model != nil {
 		modelID = definition.parameters.Model.ModelID()
 	}
-	loaded := make([]LoadedToolCheckpoint, 0, len(a.definition.loadedTools))
-	for _, name := range slices.Sorted(maps.Keys(a.definition.loadedTools)) {
-		if a.definition.loadedTools[name] && sameDeferredTool(a.definition.baseline, definition, name) {
+	loaded := make([]LoadedToolCheckpoint, 0, len(a.configuration.loadedTools))
+	for _, name := range slices.Sorted(maps.Keys(a.configuration.loadedTools)) {
+		if a.configuration.loadedTools[name] && sameDeferredTool(a.configuration.baseline, definition, name) {
 			loaded = append(loaded, LoadedToolCheckpoint{Name: name, Fingerprint: definition.deferredFingerprints[name]})
 		}
 	}
 	return AgentCheckpoint{
-		ID: a.id, ParentID: a.parentID, ForkKind: a.forkKind, Name: definition.name, Description: definition.description,
-		Model: modelID, Status: status, RunStatus: runStatus, RecordOnly: a.recordOnly,
+		ID: a.id, ParentID: a.parentID, DefinitionPath: append([]string{}, a.configuration.path...), Name: definition.name, Description: definition.description,
+		Model: modelID, State: state, Task: task, ResumeOnChildReply: *definition.parameters.ResumeOnChildReply,
 		InitialInstruction: a.instruction, LoadedTools: loaded,
-		ToolExposureVersions: maps.Clone(a.definition.toolExposureVersions),
-		ToolSessionBindings:  maps.Clone(a.definition.toolSessionBindings),
-		RuntimeCatalog:       catalogFacts(a.runtimeContext.catalog), RuntimeRevision: a.runtimeContext.revision, RuntimeSeeded: a.runtimeContext.seeded,
+		ToolExposureVersions: maps.Clone(a.configuration.toolExposureVersions),
+		ToolSessionBindings:  maps.Clone(a.configuration.toolSessionBindings),
+		RuntimeCatalog:       catalogFacts(a.agentContext.catalog), RuntimeRevision: a.agentContext.revision, RuntimeSeeded: a.agentContext.seeded,
 	}
 }
 
-func (a *Session) checkpointStatusLocked() (AgentStatus, work.Status) {
-	status := a.runStatusLocked()
+func (a *Session) checkpointStateLocked() (AgentState, *TaskCheckpoint) {
+	state := a.baseStateLocked()
 	switch {
-	case !a.state.Live():
-		// Closing a runtime preserves the last recoverable state. A finishing
-		// task supplies its own terminal state in the same record as its outcome.
-		return "", ""
-	case a.state == lifecycle.Stopping:
-		return AgentRunning, status
-	default:
-		return AgentStatus(a.state.Status(status)), status
+	case !state.live(), state == AgentRetiring, state == AgentFinishingTask, state == AgentFailed && a.activeTask != nil:
+		// Preserve the last recoverable state while the session is winding down.
+		return "", nil
+	case state == AgentStopping:
+		state = AgentRunning
 	}
+	return state, a.taskCheckpointLocked()
+}
+
+func (a *Session) taskCheckpointLocked() *TaskCheckpoint {
+	if task := a.activeTask; task != nil {
+		return &TaskCheckpoint{ID: task.id}
+	}
+	if task := a.finishedTask; task != nil {
+		return checkpointTask(task.receipt)
+	}
+	return nil
 }
 
 func (a *Session) boundCheckpointLocked(d *preparedDefinition) AgentCheckpoint {
@@ -260,7 +343,7 @@ func (a *Session) boundCheckpointLocked(d *preparedDefinition) AgentCheckpoint {
 }
 
 func (a *Session) creationCheckpointLocked() AgentCheckpoint {
-	checkpoint := a.boundCheckpointLocked(a.definition.baseline)
+	checkpoint := a.boundCheckpointLocked(a.configuration.baseline)
 	for node := a.conversation.history.head; node != nil; node = node.next {
 		checkpoint.Messages = append(checkpoint.Messages, CheckpointMessage(node.value))
 	}
@@ -362,7 +445,7 @@ func (a *Session) transitionLocked(entry ContextMessage, operation *OperationChe
 		// Keep an unmatched call out of the recoverable model context.
 		return nil, a.runtime.checkpoint.Err()
 	case entry.Message.Role() == model.Tool:
-		if len(a.definition.loadedTools) > 0 {
+		if len(a.configuration.loadedTools) > 0 {
 			metadata := a.agentCheckpointLocked()
 			record.Agent = &metadata
 		}
@@ -381,11 +464,14 @@ func (a *Session) transitionLocked(entry ContextMessage, operation *OperationChe
 }
 
 func (a *Session) restoreCheckpoint(saved AgentCheckpoint) error {
-	if saved.Name != a.definition.baseline.name || saved.Description != a.definition.baseline.description || a.definition.baseline.parameters.Model.ModelID() != saved.Model ||
-		(saved.DefinitionDigest != "" && saved.DefinitionDigest != a.definition.baseline.checkpointDigest()) {
+	definition := *a.configuration.baseline
+	definition.parameters.ResumeOnChildReply = new(saved.ResumeOnChildReply)
+	if saved.Name != definition.name || saved.Description != definition.description || definition.parameters.Model.ModelID() != saved.Model ||
+		(saved.DefinitionDigest != "" && saved.DefinitionDigest != definition.checkpointDigest()) {
 		return fmt.Errorf("agent %q no longer matches its saved definition", saved.ID)
 	}
-	bindings, _, err := providerbinding.BindToolSession(maps.Clone(saved.ToolSessionBindings), a.definition.baseline.toolBinding)
+	a.configuration.baseline = &definition
+	bindings, _, err := providerbinding.BindToolSession(maps.Clone(saved.ToolSessionBindings), a.configuration.baseline.toolBinding)
 	if err != nil {
 		return err
 	}
@@ -398,43 +484,36 @@ func (a *Session) restoreCheckpoint(saved AgentCheckpoint) error {
 	if err := a.conversation.history.validate(); err != nil {
 		return fmt.Errorf("agent %q: %w", saved.ID, err)
 	}
-	switch saved.Status {
-	case AgentUnassigned:
-		a.state = lifecycle.Unassigned
-	case AgentIdle, AgentRunning:
-		a.state = lifecycle.Open
-	case AgentStopped:
-		a.state = lifecycle.Stopped
-	case AgentFailed:
-		a.state = lifecycle.Failed
+	switch saved.State {
+	case AgentUnassigned, AgentIdle, AgentRunning, AgentStopped, AgentFailed:
 	default:
-		return fmt.Errorf("agent %q has an invalid saved status %q", saved.ID, saved.Status)
+		return fmt.Errorf("agent %q has an invalid saved state %q", saved.ID, saved.State)
 	}
+	saved.InterruptTask()
+	a.setStateLocked(saved.State)
 	if saved.RuntimeCatalog != nil || saved.RuntimeSeeded {
-		a.runtimeContext.catalog = make(map[string]RuntimeCatalogFact, len(saved.RuntimeCatalog))
-		a.runtimeContext.channels = make(map[string]RuntimeCatalogFact)
+		a.agentContext.catalog = make(map[string]RuntimeCatalogFact, len(saved.RuntimeCatalog))
+		a.agentContext.channels = make(map[string]RuntimeCatalogFact)
 		for _, fact := range saved.RuntimeCatalog {
-			a.runtimeContext.catalog[fact.Key] = fact
+			a.agentContext.catalog[fact.Key] = fact
 			if runtime.InSection(fact.Key, runtime.ChannelsSection) {
-				a.runtimeContext.channels[fact.Key] = fact
+				a.agentContext.channels[fact.Key] = fact
 			}
 		}
 	}
-	a.runtimeContext.revision, a.runtimeContext.seeded = saved.RuntimeRevision, saved.RuntimeSeeded
-	a.delivery.awaitAssignment = true
-	a.forkKind = saved.ForkKind
+	a.agentContext.revision, a.agentContext.seeded = saved.RuntimeRevision, saved.RuntimeSeeded
+	a.workQueue.awaitAssignment = true
 	a.instruction = saved.InitialInstruction
-	a.recordOnly = saved.RecordOnly
-	if err := a.restoreRun(saved); err != nil {
+	if err := a.restoreTask(saved); err != nil {
 		return err
 	}
-	a.definition.toolExposureVersions = maps.Clone(saved.ToolExposureVersions)
-	a.definition.toolSessionBindings = bindings
+	a.configuration.toolExposureVersions = maps.Clone(saved.ToolExposureVersions)
+	a.configuration.toolSessionBindings = bindings
 	if len(saved.LoadedTools) > 0 {
-		a.definition.loadedTools = make(map[string]bool, len(saved.LoadedTools))
+		a.configuration.loadedTools = make(map[string]bool, len(saved.LoadedTools))
 		for _, entry := range saved.LoadedTools {
-			if a.definition.baseline.deferredNames[entry.Name] && a.definition.baseline.selected.Tools[entry.Name] && entry.Fingerprint == a.definition.baseline.deferredFingerprints[entry.Name] {
-				a.definition.loadedTools[entry.Name] = true
+			if a.configuration.baseline.deferredNames[entry.Name] && a.configuration.baseline.selected.Tools[entry.Name] && entry.Fingerprint == a.configuration.baseline.deferredFingerprints[entry.Name] {
+				a.configuration.loadedTools[entry.Name] = true
 			}
 		}
 	}
@@ -449,14 +528,15 @@ func (s *sessionRuntime) restoreAgents(saved RestoreState, resolve func(context.
 		}
 		known[entry.ID] = true
 		parent := s.agentIndex[entry.ParentID]
-		if entry.Status == AgentDeleted {
+		if entry.State == AgentDeleted {
 			continue
 		}
 		if parent == nil {
 			return fmt.Errorf("missing active parent %q for %q", entry.ParentID, entry.ID)
 		}
-		child := newNode(s, parent.id, entry.ID, parent.lifetime.Context)
-		if err := child.restoreDefinition(parent, entry, resolve); err != nil {
+		child := newNode(s, parent.id, entry.ID, parent.lifecycle.Context)
+		child.configuration.path = slices.Clone(entry.DefinitionPath)
+		if err := child.restoreDefinition(entry, resolve); err != nil {
 			child.discard()
 			return err
 		}
@@ -470,9 +550,9 @@ func (s *sessionRuntime) restoreAgents(saved RestoreState, resolve func(context.
 	return nil
 }
 
-func (a *Session) restoreDefinition(parent *Session, entry AgentCheckpoint, resolve func(context.Context, AgentCheckpoint) (*Agent, error)) error {
+func (a *Session) restoreDefinition(entry AgentCheckpoint, resolve func(context.Context, AgentCheckpoint) (*Agent, error)) error {
 	if resolve != nil && len(entry.Binding) > 0 {
-		recipe, err := resolve(a.lifetime.Context, entry)
+		recipe, err := resolve(a.lifecycle.Context, entry)
 		if err != nil {
 			return fmt.Errorf("saved agent %q: %w", entry.ID, err)
 		}
@@ -481,54 +561,48 @@ func (a *Session) restoreDefinition(parent *Session, entry AgentCheckpoint, reso
 		}
 		owned := *recipe
 		owned.CheckpointBinding = slices.Clone(entry.Binding)
-		definition, err := prepareDefinitions(a.lifetime.Context, &owned, a.runtime.policy)
+		definition, err := prepareDefinitions(a.lifecycle.Context, &owned, a.runtime.policy)
 		if err != nil {
 			return err
 		}
-		a.definition.baseline = definition
-	} else if entry.ForkKind != ForkNone {
-		a.definition.baseline = parent.definition.baseline
+		a.configuration.baseline = definition
 	} else {
-		idx := slices.IndexFunc(parent.definition.baseline.catalogSubagents, func(d *preparedDefinition) bool { return d.name == entry.Name })
-		if idx < 0 {
-			return fmt.Errorf("saved agent %q: definition %q is unavailable", entry.ID, entry.Name)
+		definition := a.runtime.root.configuration.baseline
+		for _, name := range entry.DefinitionPath {
+			idx := slices.IndexFunc(definition.catalogSubagents, func(d *preparedDefinition) bool { return d.name == name })
+			if idx < 0 {
+				return fmt.Errorf("saved agent %q: definition path %q is unavailable", entry.ID, entry.DefinitionPath)
+			}
+			definition = definition.catalogSubagents[idx]
 		}
-		a.definition.baseline = parent.definition.baseline.catalogSubagents[idx]
+		a.configuration.baseline = definition
 	}
-	return a.initializeResources(a.lifetime.Context)
+	return a.initializeResources(a.lifecycle.Context)
 }
 
-// restoreRun restores the execution status. Answers in a restored conversation
-// are available through its history, including reports delivered to its parent.
-func (a *Session) restoreRun(saved AgentCheckpoint) error {
-	status := saved.RunStatus
-	if status == "" && (saved.Status == AgentUnassigned || saved.Status == AgentFailed) {
+// restoreTask recreates a completed receipt for the most recent assignment.
+func (a *Session) restoreTask(saved AgentCheckpoint) error {
+	if saved.Task == nil && (saved.State == AgentUnassigned || saved.State == AgentFailed) {
 		return nil
 	}
 	invalid := func() error {
-		return fmt.Errorf("agent %q has invalid run status %q for lifecycle %q", saved.ID, status, saved.Status)
+		return fmt.Errorf("agent %q has an invalid task checkpoint for state %q", saved.ID, saved.State)
 	}
-	if saved.Status == AgentUnassigned || saved.Status == AgentRunning && status != work.Running {
+	if saved.Task == nil || saved.Task.Outcome == nil || !checkpoint.ValidIdentity(saved.Task.ID) ||
+		saved.State == AgentUnassigned || saved.State == AgentRunning {
 		return invalid()
 	}
-	var err error
-	switch status {
-	case work.Running, work.Interrupted:
-		status, err = work.Interrupted, ErrRunInterrupted
-	case work.Completed:
-		err = ErrResultUnavailable
-	case work.Failed:
-		err = ErrAgentFailed
-	case work.Canceled:
-		err = context.Canceled
-	default:
+	err, valid := saved.Task.Outcome.restoreError()
+	if !valid {
 		return invalid()
 	}
 	task := &sessionTask{
-		info: work.Info{ID: a.id, Kind: work.AgentKind, Name: a.definition.baseline.name, AgentID: a.id, InvokedByAgentID: a.parentID, Status: status},
-		err:  err, done: make(chan struct{}), cancel: func() {}}
+		id: saved.Task.ID, done: make(chan struct{}),
+		receipt: TaskReceipt{TaskID: saved.Task.ID, Err: err},
+		info:    work.Info{ID: a.id, Kind: work.AgentKind, Name: a.configuration.baseline.name, AgentID: a.id, InvokedByAgentID: a.parentID},
+	}
 	close(task.done)
-	a.currentTask = task
+	a.finishedTask = task
 	return nil
 }
 
@@ -542,7 +616,7 @@ func (s *sessionRuntime) restoreOutcomes(saved RestoreState) error {
 		close(run.done)
 		s.work = append(s.work, run)
 		if agent := s.agentIndex[entry.Info.InvokedByAgentID]; agent != nil {
-			agent.invoked = append(agent.invoked, run)
+			agent.backgroundToolRuns = append(agent.backgroundToolRuns, run)
 		}
 	}
 	return nil

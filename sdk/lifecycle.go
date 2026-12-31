@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	"github.com/tfukaza/zenloop/sdk/internal/background"
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
@@ -35,10 +34,10 @@ func (s *sessionRuntime) Cancel() {
 // cancelLocked fences admission for every agent and starts the shared cleanup,
 // once. runtime.mu is held.
 func (s *sessionRuntime) cancelLocked() {
-	if s.closed {
+	if s.shutdownStarted {
 		return
 	}
-	s.closed = true
+	s.shutdownStarted = true
 	s.endSubtreeLocked(s.root, false)
 	s.cancel()
 	go s.finishShutdown()
@@ -46,11 +45,11 @@ func (s *sessionRuntime) cancelLocked() {
 
 // closedLocked reports whether the session admits nothing more: it was closed,
 // or its backend context ended and the close is about to run. runtime.mu is held.
-func (s *sessionRuntime) closedLocked() bool { return s.closed || s.ctx.Err() != nil }
+func (s *sessionRuntime) closedLocked() bool { return s.ctx.Err() != nil }
 
 // finishShutdown releases what the agents share once every agent has ended.
 func (s *sessionRuntime) finishShutdown() {
-	<-s.root.lifetime.Done()
+	<-s.root.lifecycle.Done()
 	s.inFlightWork.Wait()
 	s.shutdownErr = errors.Join(s.files.Close(), s.checkpoint.Err())
 	s.trace.End()
@@ -81,23 +80,15 @@ func (s *sessionRuntime) endSubtreeLocked(root *Session, remove bool) {
 	var deletedIDs []string
 	for _, a := range subtree {
 		a.mu.Lock()
-		switch {
-		case remove && !a.state.Deleting():
-			switch a.state {
-			case lifecycle.Closing:
-				a.state = lifecycle.ClosingWithDeletePending
-			case lifecycle.Closed:
-				a.state = lifecycle.Removing
-			default:
-				a.state = lifecycle.Deleting
-			}
-			a.cleanup.deletion = &agentDeletion{done: make(chan struct{})}
-			deletedIDs = append(deletedIDs, a.id)
-		case !remove && a.state.Live():
-			a.state = lifecycle.Closing
-		default:
+		next := a.state.endingState(remove)
+		if next == a.state {
 			a.mu.Unlock()
 			continue
+		}
+		a.setStateLocked(next)
+		if remove {
+			a.cleanup.deletion = &agentDeletion{done: make(chan struct{})}
+			deletedIDs = append(deletedIDs, a.id)
 		}
 		a.mu.Unlock()
 		jobs = append(jobs, a)
@@ -115,7 +106,7 @@ func (s *sessionRuntime) endSubtreeLocked(root *Session, remove bool) {
 		} else {
 			a.rejectPending(ErrSessionClosed)
 		}
-		a.lifetime.Cancel()
+		a.lifecycle.Cancel()
 		a.mu.Unlock()
 		if !remove {
 			go a.finishClose(closeOutcomes, children[a.id])
@@ -134,9 +125,9 @@ func (s *sessionRuntime) endSubtreeLocked(root *Session, remove bool) {
 func (a *Session) finishClose(closeOutcomes map[*Session]cleanupErrors, children []*Session) {
 	s := a.runtime
 	defer s.inFlightWork.Done()
-	a.lifetime.InFlight.Wait()
+	a.lifecycle.InFlight.Wait()
 	for _, child := range children {
-		<-child.lifetime.Done()
+		<-child.lifecycle.Done()
 	}
 	err := a.release(true)
 	s.mu.Lock()
@@ -153,12 +144,12 @@ func (a *Session) finishClose(closeOutcomes map[*Session]cleanupErrors, children
 	a.telemetry.End(tracing.Outcome(outcome))
 	a.notifySessionClosed(false, outcome)
 	a.mu.Lock()
-	if a.state == lifecycle.ClosingWithDeletePending {
-		a.state = lifecycle.Removing
+	if a.state == AgentClosingWithDeletePending {
+		a.setStateLocked(AgentRemoving)
 	} else {
-		a.state = lifecycle.Closed
+		a.setStateLocked(AgentClosed)
 	}
-	a.lifetime.Finish()
+	a.lifecycle.Finish()
 	a.mu.Unlock()
 	s.signal()
 }
@@ -169,12 +160,12 @@ func (a *Session) finishDeletion(deletion *agentDeletion, children []*agentDelet
 	s := a.runtime
 	defer s.inFlightWork.Done()
 	a.mu.Lock()
-	ownsRelease := a.state == lifecycle.Deleting
+	ownsRelease := a.state == AgentDeleting
 	a.mu.Unlock()
 	if ownsRelease {
-		a.lifetime.InFlight.Wait()
+		a.lifecycle.InFlight.Wait()
 	} else {
-		<-a.lifetime.Done()
+		<-a.lifecycle.Done()
 	}
 	for _, child := range children {
 		<-child.done
@@ -202,10 +193,10 @@ func (a *Session) finishDeletion(deletion *agentDeletion, children []*agentDelet
 	s.mu.Lock()
 	if parent := s.agentIndex[a.parentID]; parent != nil && err != nil {
 		parent.mu.Lock()
-		if parent.lifecycleErrorLocked(agentFirst) == nil && !parent.delivery.unrecordable {
+		if parent.lifecycleErrorLocked(agentFirst) == nil && !parent.workQueue.unrecordable {
 			// Keep the delivered summary independent of the deleted agent's errors.
-			parent.delivery.completions = append(parent.delivery.completions, background.Completion{
-				ID: a.id, Kind: background.CleanupKind, Name: a.definition.baseline.name, Status: work.Failed, Err: errors.New(err.Error()),
+			parent.workQueue.completions = append(parent.workQueue.completions, background.Completion{
+				ID: a.id, Kind: background.CleanupKind, Name: a.configuration.baseline.name, Status: work.Failed, Err: errors.New(err.Error()),
 			})
 		}
 		parent.mu.Unlock()
@@ -215,10 +206,10 @@ func (a *Session) finishDeletion(deletion *agentDeletion, children []*agentDelet
 	a.cleanup.errors, a.cleanup.deletion = nil, nil
 	delete(s.agentIndex, a.id)
 	s.agents = slices.DeleteFunc(s.agents, func(other *Session) bool { return other == a })
-	a.state = lifecycle.Deleted
+	a.setStateLocked(AgentDeleted)
 	close(deletion.done)
 	if ownsRelease {
-		a.lifetime.Finish()
+		a.lifecycle.Finish()
 	}
 	a.mu.Unlock()
 	s.mu.Unlock()
@@ -233,21 +224,22 @@ func (a *Session) logCleanupFailure(err error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.ErrorContext(a.lifetime.Context, "agent cleanup failed", "agent_id", a.id, "error", err)
+	logger.ErrorContext(a.lifecycle.Context, "agent cleanup failed", "agent_id", a.id, "error", err)
 }
 
 // discardStateLocked drops the state of a removed agent. Its identity and
 // issued task handles remain inspectable. Runtime and agent locks are held.
 func (a *Session) discardStateLocked() {
 	emptyTools, _ := tool.NewRegistry(nil)
-	a.definition.baseline = &preparedDefinition{name: a.definition.baseline.name, description: a.definition.baseline.description, tools: emptyTools}
-	a.definition.turnBase, a.definition.turnPrepared = nil, nil
+	a.configuration.baseline = &preparedDefinition{name: a.configuration.baseline.name, description: a.configuration.baseline.description, tools: emptyTools}
+	a.configuration.turnBase, a.configuration.turnPrepared = nil, nil
 	a.conversation.history = messageList{}
 	a.conversation.sleeping = false
 	a.conversation.residencyErr = nil
 	a.conversation.observation = nil
-	a.runtimeContext.liveNotices = nil
-	a.currentTask, a.invoked, a.delivery.completions = nil, nil, nil
+	a.agentContext.liveNotices = nil
+	a.activeTask, a.finishedTask = nil, nil
+	a.backgroundToolRuns, a.workQueue.completions = nil, nil
 	a.conversation.transcript = nil
 }
 
@@ -256,9 +248,9 @@ func (a *Session) discardStateLocked() {
 // the outcomes of the work that ended with it.
 func (a *Session) release(record bool) error {
 	a.mu.Lock()
-	inbox, valid := a.delivery.inbox, a.conversation.history.validate() == nil
+	inbox, valid := a.workQueue.inbox, a.conversation.history.validate() == nil
 	a.mu.Unlock()
-	cleanupCtx := context.WithoutCancel(a.lifetime.Context)
+	cleanupCtx := context.WithoutCancel(a.lifecycle.Context)
 	var err error
 	if inbox != nil {
 		err = a.runtime.unregisterAgent(cleanupCtx, a.id)
@@ -272,7 +264,7 @@ func (a *Session) release(record bool) error {
 	}
 	a.mu.Lock()
 	err = errors.Join(err, a.closeTranscript())
-	a.delivery.inbox = nil
+	a.workQueue.inbox = nil
 	a.mu.Unlock()
 	return err
 }
@@ -292,7 +284,7 @@ func (a *Session) removeTranscript() error {
 
 // discard releases an agent that was never published. Its failures are not reported.
 func (a *Session) discard() {
-	a.lifetime.Cancel()
+	a.lifecycle.Cancel()
 	_ = a.release(false)
 	_ = a.removeTranscript()
 	a.telemetry.End(tracing.OutcomeError)
@@ -354,12 +346,13 @@ const (
 // that moment is early but never wrong.
 func (a *Session) lifecycleErrorLocked(order fenceOrder) error {
 	sessionClosed := a.runtime.ctx.Err() != nil
-	switch {
-	case order == sessionFirst && sessionClosed:
+	if order == sessionFirst && sessionClosed {
 		return ErrSessionClosed
-	case a.state.Deleting():
-		return ErrAgentDeleted
-	case sessionClosed || !a.state.Live() || a.lifetime.Context.Err() != nil:
+	}
+	if err := a.state.endedError(); err != nil {
+		return err
+	}
+	if sessionClosed || a.lifecycle.Context.Err() != nil {
 		return ErrSessionClosed
 	}
 	return nil
@@ -398,7 +391,7 @@ func (a *Session) Done() <-chan struct{} {
 	if a == a.runtime.root {
 		return a.runtime.done
 	}
-	return a.lifetime.Done()
+	return a.lifecycle.Done()
 }
 
 // WaitClosed waits for shutdown without canceling work. The context limits
@@ -431,7 +424,7 @@ func (a *Session) waitClosed(ctx context.Context, closeSubtree bool) error {
 			continue
 		}
 		member.mu.Lock()
-		if a == s.root || member.state == lifecycle.Deleting {
+		if a == s.root || member.state == AgentDeleting {
 			deletions = append(deletions, member.cleanup.deletion)
 		}
 		member.mu.Unlock()

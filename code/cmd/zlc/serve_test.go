@@ -140,7 +140,7 @@ func TestServeSharedBroker(t *testing.T) {
 		if err := os.Mkdir(configDir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		config := fmt.Sprintf("session:\n  delivery: {disable_idle_wakeup: true}\n  clients: {fixture: {provider: openai, base_url: %q, connection: {credential: {source: env, variable: OPENAI_API_KEY}}}}\nroot:\n  model: {client: fixture, id: fake, input_context_window_tokens: 10000}\n  tools: [%s]\n", model.URL, tools)
+		config := fmt.Sprintf("session:\n  work_queue: {disable_idle_wakeup: true}\n  clients: {fixture: {provider: openai, base_url: %q, connection: {credential: {source: env, variable: OPENAI_API_KEY}}}}\nroot:\n  model: {client: fixture, id: fake, input_context_window_tokens: 10000}\n  tools: [%s]\n", model.URL, tools)
 		if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(config), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -263,11 +263,11 @@ func waitBrokerTestAgent(t *testing.T, ctx context.Context, worker brokerTestWor
 			if agent.ID != agentID {
 				continue
 			}
-			switch agent.RunStatus {
-			case "completed":
+			if agent.Task != nil && agent.Task.Outcome != nil {
+				if agent.Task.Outcome.Error != "" {
+					t.Fatalf("agent %s ended with error %s", agentID, agent.Task.Outcome.Error)
+				}
 				return
-			case "failed", "canceled":
-				t.Fatalf("agent %s ended with run status %s", agentID, agent.RunStatus)
 			}
 		}
 		select {

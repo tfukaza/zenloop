@@ -28,8 +28,8 @@ func TestDeliverPendingCommitsOneBatchWithoutStartingTask(t *testing.T) {
 	ctx := testkit.DeliveryContext(t)
 	broker := testkit.LifecycleBroker(t)
 	sender := testkit.DeliverySender(t, broker)
-	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{
-		DisableIdleWakeup: true, Limits: sdk.DeliveryLimits{MaxMessages: 2},
+	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{
+		DisableIdleWakeup: true, Limits: sdk.WorkQueueLimits{MaxMessages: 2},
 	}})
 	var receipts []messaging.Receipt
 	for _, body := range []string{"one", "two", "three"} {
@@ -73,7 +73,7 @@ func TestDeliveryLimitsAreSeparateFromLocalOperationLimits(t *testing.T) {
 	sender := testkit.DeliverySender(t, broker)
 	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker,
 		QueueLimits: sdk.QueueLimits{MaxBytes: 4, BatchSize: 1},
-		Delivery:    sdk.DeliveryConfig{DisableIdleWakeup: true, Limits: sdk.DeliveryLimits{MaxMessages: 2, MaxBytes: 16, MaxRenderedBytes: 1024}},
+		WorkQueue:   sdk.WorkQueueConfig{DisableIdleWakeup: true, Limits: sdk.WorkQueueLimits{MaxMessages: 2, MaxBytes: 16, MaxRenderedBytes: 1024}},
 	})
 	for _, body := range []string{"12345678", "abcdefgh"} {
 		testkit.PublishDelivery(t, sender, s, body, messaging.Normal)
@@ -91,23 +91,23 @@ func TestDeliveryDefaultsAndConstructionValidation(t *testing.T) {
 	ctx := testkit.DeliveryContext(t)
 	broker := testkit.LifecycleBroker(t)
 	sender := testkit.DeliverySender(t, broker)
-	var got sdk.DeliveryLimits
-	s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{ShouldDeliver: func(c sdk.DeliveryContext) (bool, error) { got = c.Limits; return false, nil }}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	var got sdk.WorkQueueLimits
+	s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{ShouldDeliver: func(c sdk.DeliveryContext) (bool, error) { got = c.Limits; return false, nil }}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	testkit.PublishDelivery(t, sender, s, "pending", messaging.Normal)
 	if n, err := s.DeliverPending(ctx); n != 0 || err != nil {
 		t.Fatalf("deferred default batch: %d %v", n, err)
 	}
-	if got != (sdk.DeliveryLimits{MaxMessages: 32, MaxBytes: 4 << 20, MaxRenderedBytes: 4 << 20}) {
+	if got != (sdk.WorkQueueLimits{MaxMessages: 32, MaxBytes: 4 << 20, MaxRenderedBytes: 4 << 20}) {
 		t.Fatalf("resolved defaults: %+v", got)
 	}
-	for _, limits := range []sdk.DeliveryLimits{{MaxMessages: -1}, {MaxBytes: -1}, {MaxRenderedBytes: -1}} {
+	for _, limits := range []sdk.WorkQueueLimits{{MaxMessages: -1}, {MaxBytes: -1}, {MaxRenderedBytes: -1}} {
 		t.Run(fmt.Sprint(limits), func(t *testing.T) {
 			bad, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 				t.Error("invalid config inferred")
 				return testkit.Completion("unexpected"), nil
 			})}}, sdk.SessionConfig{WorkingDir: t.TempDir(),
 
-				Delivery: sdk.DeliveryConfig{Limits: limits}})
+				WorkQueue: sdk.WorkQueueConfig{Limits: limits}})
 			if bad != nil {
 				_ = bad.Close(context.Background())
 				t.Fatal("negative delivery bound accepted")
@@ -127,7 +127,7 @@ func TestDeliveryCallbacksReceiveIndependentSnapshots(t *testing.T) {
 	var before sdk.DeliveryContext
 	var formatted sdk.DeliveryContext
 	var receipt messaging.Receipt
-	cfg := sdk.DeliveryConfig{DisableIdleWakeup: true, Limits: sdk.DeliveryLimits{MaxMessages: 1}}
+	cfg := sdk.WorkQueueConfig{DisableIdleWakeup: true, Limits: sdk.WorkQueueLimits{MaxMessages: 1}}
 	callbacks := sdk.AgentCallbacks{
 		ShouldDeliver: func(c sdk.DeliveryContext) (bool, error) {
 			before = c
@@ -149,7 +149,7 @@ func TestDeliveryCallbacksReceiveIndependentSnapshots(t *testing.T) {
 			return text, err
 		},
 	}
-	s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: cfg})
+	s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, WorkQueue: cfg})
 	cfg.Limits.MaxRenderedBytes = 1
 	receipt = testkit.PublishDelivery(t, sender, s, "original", messaging.Normal)
 	if n, err := s.DeliverPending(ctx); n != 1 || err != nil {
@@ -193,8 +193,8 @@ func TestDeliveryDeferAndCallbackFailuresRetainMessages(t *testing.T) {
 						}
 						return sdk.DefaultFormatDelivery(c)
 					},
-				}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true,
-					Limits: sdk.DeliveryLimits{MaxRenderedBytes: 256},
+				}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true,
+					Limits: sdk.WorkQueueLimits{MaxRenderedBytes: 256},
 				},
 				})
 			receipt := testkit.PublishDelivery(t, sender, s, "retain", messaging.Normal)
@@ -237,7 +237,7 @@ func TestDeliverPendingBusyAndCancellationOwnReservation(t *testing.T) {
 		<-c.Done()
 		canceled.Store(true)
 		return false, c.Err()
-	}}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	}}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	testkit.PublishDelivery(t, sender, s, "retain", messaging.Normal)
 	manualCtx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
@@ -286,7 +286,7 @@ func TestManualDeliveryJoinedBySessionCloseAndAgentDelete(t *testing.T) {
 				close(canceled)
 				<-release
 				return false, c.Err()
-			}}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+			}}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 			testkit.PublishDelivery(t, sender, s, "pending", messaging.Normal)
 			manualDone := make(chan error, 1)
 			go func() { _, err := s.DeliverPending(ctx); manualDone <- err }()
@@ -334,7 +334,7 @@ func TestPostSaveBrokerFailureFencesRetryAndReportsCommittedCount(t *testing.T) 
 	failure := errors.New("consume finalization outcome unknown")
 	var observed sdk.DeliveryResultContext
 	hooks := &testkit.InboxHooks{}
-	s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{AfterDelivery: []sdk.AfterDeliveryCallback{func(c sdk.DeliveryResultContext) { observed = c }}}}, sdk.SessionConfig{Messaging: testkit.HookedBroker{Broker: broker, Hooks: hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{AfterDelivery: []sdk.AfterDeliveryCallback{func(c sdk.DeliveryResultContext) { observed = c }}}}, sdk.SessionConfig{Messaging: testkit.HookedBroker{Broker: broker, Hooks: hooks}, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	hooks.FailAfterSave(s.ID(), failure)
 	receipt := testkit.PublishDelivery(t, sender, s, "saved-once", messaging.Normal)
 	if n, err := s.DeliverPending(ctx); n != 1 || !errors.Is(err, failure) {
@@ -377,7 +377,7 @@ func TestDeliveryEventCapturesErrorText(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
 	hooks := &testkit.InboxHooks{}
-	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: testkit.HookedBroker{Broker: broker, Hooks: hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}}, provider)
+	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: testkit.HookedBroker{Broker: broker, Hooks: hooks}, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}}, provider)
 	hooks.FailAfterSave(s.ID(), failure)
 	testkit.PublishDelivery(t, sender, s, "saved-once", messaging.Normal)
 	_, deliverErr := s.DeliverPending(ctx)
@@ -402,7 +402,7 @@ func TestCanceledTaskDoesNotClearPostSaveBrokerFailure(t *testing.T) {
 	failure := errors.New("finalization failed after cancellation")
 	entered := make(chan struct{})
 	hooks := &testkit.InboxHooks{}
-	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: testkit.HookedBroker{Broker: broker, Hooks: hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: testkit.HookedBroker{Broker: broker, Hooks: hooks}, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	hooks.FailAfterSave(s.ID(), failure)
 	hooks.OnAfterSave(s.ID(), func(c context.Context) {
 		close(entered)
@@ -439,7 +439,7 @@ func TestHostMessagingOperationsJoinLifetimeCancellation(t *testing.T) {
 				var unblock sync.Once
 				defer unblock.Do(func() { close(release) })
 				broker := deliveryHostGateBroker{Broker: base, entered: entered, canceled: canceled, release: release, operation: operation}
-				s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+				s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 				other, err := base.Register(ctx, "other")
 				if err != nil {
 					t.Fatal(err)
@@ -539,7 +539,7 @@ func TestDeliveryBodyBudgetDoesNotSkipOversizedPrefix(t *testing.T) {
 			ctx := testkit.DeliveryContext(t)
 			broker := testkit.LifecycleBroker(t)
 			sender := testkit.DeliverySender(t, broker)
-			s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true, Limits: sdk.DeliveryLimits{MaxMessages: 2, MaxBytes: byteLimit}}})
+			s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true, Limits: sdk.WorkQueueLimits{MaxMessages: 2, MaxBytes: byteLimit}}})
 			first := testkit.PublishDelivery(t, sender, s, "ab", messaging.Normal)
 			second := testkit.PublishDelivery(t, sender, s, "cd", messaging.Normal)
 			if byteLimit == 1 {
@@ -570,7 +570,7 @@ func TestPeekMessagesRejectsBudgetsBeyondSessionDeliveryLimits(t *testing.T) {
 	ctx := testkit.DeliveryContext(t)
 	broker := testkit.LifecycleBroker(t)
 	sender := testkit.DeliverySender(t, broker)
-	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true, Limits: sdk.DeliveryLimits{MaxMessages: 2, MaxBytes: 16}}})
+	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true, Limits: sdk.WorkQueueLimits{MaxMessages: 2, MaxBytes: 16}}})
 	receipt := testkit.PublishDelivery(t, sender, s, "pending", messaging.Normal)
 	for _, opts := range []messaging.ReadOptions{{MaxMessages: 3, MaxBytes: 16}, {MaxMessages: 2, MaxBytes: 17}, {MaxMessages: 0, MaxBytes: 16}, {MaxMessages: 2, MaxBytes: 0}} {
 		if got, err := s.PeekMessages(ctx, opts); len(got) != 0 || !errors.Is(err, messaging.ErrInvalidArgument) {
@@ -603,7 +603,7 @@ func TestDefaultFormatDeliveryHonorsExactPublicByteBudget(t *testing.T) {
 	messages := []messaging.Message{{ID: "消息", From: "agent-雪", Queue: "team/α", Body: "山\nsand\r\n"}, {ID: "empty", From: "next", Queue: "other", Body: ""}}
 	want := "[Message 消息 from agent-雪 to team/α]\n山\nsand\r\n\n[Message empty from next to other]\n\n"
 	for _, limit := range []int{len(want), len(want) - 1} {
-		got, err := sdk.DefaultFormatDelivery(sdk.DeliveryContext{Context: t.Context(), Messages: messages, Limits: sdk.DeliveryLimits{MaxRenderedBytes: limit}})
+		got, err := sdk.DefaultFormatDelivery(sdk.DeliveryContext{Context: t.Context(), Messages: messages, Limits: sdk.WorkQueueLimits{MaxRenderedBytes: limit}})
 		if limit == len(want) {
 			if err != nil || got != want {
 				t.Fatalf("exact byte limit: %q %v", got, err)
@@ -618,7 +618,7 @@ func TestDefaultFormatDeliveryHonorsExactPublicByteBudget(t *testing.T) {
 // the rejected delivery leaves history alone.
 func TestDeliverPendingHonorsCanceledCaller(t *testing.T) {
 	ctx := testkit.DeliveryContext(t)
-	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: testkit.LifecycleBroker(t), Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	s := testkit.NewDeliverySession(t, nil, sdk.SessionConfig{Messaging: testkit.LifecycleBroker(t), WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	before := s.History()
@@ -645,7 +645,7 @@ func TestDeliverPendingDoesNotAppendToInvalidToolHistory(t *testing.T) {
 			t.Error("invalid history inferred")
 			return model.Response{}, errors.New("unexpected inference")
 		}
-	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("result"), nil }}}}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("result"), nil }}}}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	if err := s.Start("initial"); err != nil {
 		t.Fatal(err)
 	}

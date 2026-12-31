@@ -9,7 +9,6 @@ import (
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
-	"github.com/tfukaza/zenloop/sdk/work"
 )
 
 // AgentCallbacks lists optional behavior. A nil prompt callback uses static
@@ -250,9 +249,7 @@ func (c TaskContext) Clients() *model.ClientSet { return c.Agent.Clients() }
 // Err is the operation error; use Context.Err() for callback cancellation.
 type TaskResultContext struct {
 	TaskContext
-	Result SessionResult
-	Status work.Status
-	Err    error
+	TaskReceipt
 }
 
 // BeforeDeliveryCallback gates a reserved, nonempty delivery batch. An error
@@ -285,7 +282,7 @@ type DeliveryContext struct {
 	context.Context
 	Agent    *agentctx.Agent
 	Messages []messaging.Message
-	Limits   DeliveryLimits
+	Limits   WorkQueueLimits
 	Reason   DeliveryReason
 }
 
@@ -455,7 +452,7 @@ func (a *Session) notifySessionClosed(deleted bool, err error) {
 	a.sessionCallbacks = nil
 	a.mu.Unlock()
 
-	outcome := SessionCloseContext{Context: a.lifetime.Context, AgentID: a.id, Deleted: deleted, Err: err}
+	outcome := SessionCloseContext{Context: a.lifecycle.Context, AgentID: a.id, Deleted: deleted, Err: err}
 	for _, set := range callbacks {
 		for _, after := range set.AfterClose {
 			after(outcome)

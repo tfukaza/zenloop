@@ -80,7 +80,7 @@ func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := a.ID()
-			if a.Snapshot().Status != sdk.AgentIdle || calls.Load() != 1 {
+			if a.Snapshot().State != sdk.AgentIdle || calls.Load() != 1 {
 				t.Fatal("agent did not remain idle")
 			}
 			second := "second"
@@ -107,7 +107,7 @@ func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 			if err = s.WaitIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if a.ID() != id || a.Snapshot().Status != sdk.AgentIdle || len(sdk.RunSlotForTest(a)) != 1 || calls.Load() != 3 || a.History().Len() != 6 {
+			if a.ID() != id || a.Snapshot().State != sdk.AgentIdle || len(sdk.RunSlotForTest(a)) != 1 || calls.Load() != 3 || a.History().Len() != 6 {
 				t.Fatalf("retained agent: %+v calls=%d history=%+v", a.Snapshot(), calls.Load(), a.History())
 			}
 		})
@@ -157,7 +157,7 @@ func TestDeleteIdleAgentReleasesStateAndRejectsStaleAdmission(t *testing.T) {
 	if _, ok := s.Agent(a.ID()); ok {
 		t.Fatal("deleted agent remains indexed")
 	}
-	if len(s.Agents()) != 1 || a.History().Len() != 0 || a.ContextWindow().Len() != 0 || a.CurrentRunForTest() != nil || a.Snapshot().Status != sdk.AgentDeleted {
+	if len(s.Agents()) != 1 || a.History().Len() != 0 || a.ContextWindow().Len() != 0 || a.CurrentRunForTest() != nil || a.Snapshot().State != sdk.AgentDeleted {
 		t.Fatalf("deleted state retained: %+v", a.Snapshot())
 	}
 	if _, err = os.Stat(transcript); !errors.Is(err, os.ErrNotExist) {
@@ -364,7 +364,7 @@ func TestRunEndDeleteForAllOutcomes(t *testing.T) {
 			if err = s.WaitClosed(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if len(s.Agents()) != 0 || root.Snapshot().Status != sdk.AgentDeleted || !s.Closed() {
+			if len(s.Agents()) != 0 || root.Snapshot().State != sdk.AgentDeleted || !s.Closed() {
 				t.Fatalf("root deletion status: %+v closed=%v", root.Snapshot(), s.Closed())
 			}
 			if _, err = startTask(s, "again"); !errors.Is(err, sdk.ErrAgentDeleted) {
@@ -760,7 +760,7 @@ func TestCanceledAgentAcceptsConfigurationButRequiresExplicitStart(t *testing.T)
 			if _, err := task.Wait(ctx); !errors.Is(err, context.Canceled) {
 				t.Fatalf("canceled task: %v", err)
 			}
-			if s.Snapshot().Status != sdk.AgentStopped {
+			if s.Snapshot().State != sdk.AgentStopped {
 				t.Fatal("agent did not remain stopped")
 			}
 		}
@@ -780,7 +780,7 @@ func TestCanceledAgentAcceptsConfigurationButRequiresExplicitStart(t *testing.T)
 	if err != nil {
 		t.Fatalf("stopped update err=%v", err)
 	}
-	if s.Parameters().SystemPrompt != prompt || s.Snapshot().Status != sdk.AgentStopped {
+	if s.Parameters().SystemPrompt != prompt || s.Snapshot().State != sdk.AgentStopped {
 		t.Fatal("configuration resumed stopped agent or did not apply")
 	}
 	if err := s.WaitIdle(ctx); err != nil {
@@ -868,7 +868,7 @@ func TestStoppedAgentResumesWhenSubagentTreeIsFull(t *testing.T) {
 	}
 	_, occupying := assignChild(t, s, "worker", "occupy")
 	waitEntry("occupy")
-	if stopped.Snapshot().Status != sdk.AgentStopped {
+	if stopped.Snapshot().State != sdk.AgentStopped {
 		t.Fatal("stopped child lost its state")
 	}
 	message := "rejected message"

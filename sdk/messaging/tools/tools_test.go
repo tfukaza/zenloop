@@ -83,7 +83,7 @@ func newSession(t *testing.T, b messaging.Broker, selected ...tool.Tool) (*sdk.S
 		m.names = append(m.names, item.Definition().Name)
 	}
 	sort.Strings(m.names)
-	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: selected, Callbacks: sdk.AgentCallbacks{ShouldDeliver: func(sdk.DeliveryContext) (bool, error) { return false, nil }}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: b, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true, Limits: sdk.DeliveryLimits{MaxMessages: 4, MaxBytes: 1024}}})
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: selected, Callbacks: sdk.AgentCallbacks{ShouldDeliver: func(sdk.DeliveryContext) (bool, error) { return false, nil }}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: b, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true, Limits: sdk.WorkQueueLimits{MaxMessages: 4, MaxBytes: 1024}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestSelectedToolsBindSharedRecipeToActualCaller(t *testing.T) {
 	if err != nil || len(pending) != 2 || pending[0].ID != ids[0] || pending[1].ID != ids[1] || pending[0].From != a.ID() || pending[1].From != c.ID() || pending[0].Body != "first" || pending[1].Body != "second" {
 		t.Fatalf("caller binding: %+v %v", pending, err)
 	}
-	if receiver.History().Len() != 0 || receiver.Snapshot().Status != sdk.AgentUnassigned {
+	if receiver.History().Len() != 0 || receiver.Snapshot().State != sdk.AgentUnassigned {
 		t.Fatal("receipt unexpectedly processed messages")
 	}
 }

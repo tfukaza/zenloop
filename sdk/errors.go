@@ -10,13 +10,13 @@ import (
 // error with a single user lives beside that user.
 
 var (
-	ErrRunInterrupted    = errors.New("session run interrupted by shutdown")
+	ErrTaskInterrupted   = errors.New("session task interrupted by shutdown")
 	ErrResultUnavailable = errors.New("session result is only available in conversation history")
 	ErrNotStarted        = errors.New("session has not started")
 	ErrAgentDeleted      = errors.New("agent is deleted")
 	ErrSessionClosed     = errors.New("session is closed")
-	ErrBusy              = errors.New("agent already has an active task")
-	ErrAgentFailed       = errors.New("agent cannot resume after a failed task")
+	ErrBusy              = errors.New("session is busy")
+	ErrAgentFailed       = errors.New("session cannot resume after a runtime failure")
 	// ErrAgentStopped requires an explicit Start after task cancellation.
 	ErrAgentStopped    = errors.New("agent is stopped; call Start to resume")
 	ErrModelCallLimit  = errors.New("model-call limit exhausted")

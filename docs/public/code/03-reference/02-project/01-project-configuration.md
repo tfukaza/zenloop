@@ -153,6 +153,9 @@ session:
   work_limits:
     max_background_tools: 2
     max_subagents: 4
+  work_queue:
+    limits:
+      max_messages: 8
   policy:
     tools:
       deny: [bash]
@@ -174,6 +177,10 @@ Each YAML agent definition in `.zenloop/agents/` declares `version: 1`,
 `kind: Agent`, and a unique `name` along with agent settings such as
 `description` and `system_prompt`. The directory also accepts Markdown agents
 with YAML frontmatter and a prompt body.
+
+`resume_on_child_reply` is an agent setting that defaults to `true`. Set it to
+`false` on a parent so child answers enter its conversation while it stays
+idle. An active parent can read those answers at its next run boundary.
 
 Team definitions in `.zenloop/team/` and workflow definitions in
 `.zenloop/workflows/` are YAML files that declare `version: 1`, `kind: Team` or
@@ -237,7 +244,8 @@ Startup `Compaction` fields are inherited overrides. Runtime changes use
 silently resetting omitted settings hidden inside an existing callback.
 
 Working directory, transcript destination, credential sources, sandbox backend,
-broker, queue/delivery settings, and session policy are construction-time settings.
+broker, `session.queue_limits`, `session.work_queue`, and session policy are
+construction-time settings.
 `Session.SetWorkLimits` changes admission limits without canceling existing work.
 
 ## Embed Code in Go

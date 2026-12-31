@@ -92,6 +92,9 @@ func TestContextEditReservesAgentAndShutdownJoinsCallback(t *testing.T) {
 		})
 	}()
 	testkit.AwaitSignal(t, entered, "edit callback entry")
+	if state := s.Snapshot().State; state != sdk.AgentEditingContext {
+		t.Fatalf("state during edit = %s", state)
+	}
 	if err := s.Start("busy"); !errors.Is(err, sdk.ErrBusy) {
 		t.Errorf("start during edit: %v", err)
 	}
@@ -101,6 +104,9 @@ func TestContextEditReservesAgentAndShutdownJoinsCallback(t *testing.T) {
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- s.Close(context.Background()) }()
 	testkit.AwaitSignal(t, canceled, "edit callback cancellation")
+	if state := s.Snapshot().State; state != sdk.AgentClosing {
+		t.Fatalf("state during edit shutdown = %s", state)
+	}
 	closedEarly := false
 	select {
 	case err := <-closeDone:
@@ -117,6 +123,50 @@ func TestContextEditReservesAgentAndShutdownJoinsCallback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestStoppedSessionEditsContextBeforeExplicitResume(t *testing.T) {
+	firstCall := make(chan struct{})
+	m := testkit.NewScriptedModel(t, "edit stopped session", func(ctx context.Context, req model.Request) (model.Response, error) {
+		close(firstCall)
+		return testkit.BlocksUntilCanceled(ctx, req)
+	}, testkit.Receiving(t, testkit.Replies("resumed"), "prepared while stopped"))
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}})
+	if err := s.Start("initial"); err != nil {
+		t.Fatal(err)
+	}
+	testkit.AwaitSignal(t, firstCall, "first model call")
+	s.Stop()
+	if _, err := s.Wait(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stopped task: %v", err)
+	}
+	stopped := s.Snapshot()
+	if stopped.State != sdk.AgentStopped || stopped.Task == nil || stopped.Task.Outcome == nil {
+		t.Fatalf("stopped session: %+v", stopped)
+	}
+	if err := s.EditContext(t.Context(), func(edit sdk.ContextEditContext) error {
+		if state := s.Snapshot().State; state != sdk.AgentEditingContext {
+			t.Fatalf("state while editing stopped session = %s", state)
+		}
+		if err := s.Start("overlapping"); !errors.Is(err, sdk.ErrBusy) {
+			t.Fatalf("start while editing: %v", err)
+		}
+		_, err := edit.Editor.AppendUser("prepared while stopped")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	edited := s.Snapshot()
+	if edited.State != sdk.AgentStopped || !reflect.DeepEqual(edited.Task, stopped.Task) || m.Count() != 1 {
+		t.Fatalf("edit changed the stopped session's assignment: %+v", edited)
+	}
+	if err := s.Start("resume"); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := s.Wait(t.Context()); err != nil || result.Text != "resumed" {
+		t.Fatalf("resumed session: %+v %v", result, err)
+	}
+	m.Settled()
 }
 
 func TestContextPreparationNoticesAreRequestLocal(t *testing.T) {

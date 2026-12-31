@@ -7,23 +7,8 @@ import (
 	"sync"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
+
 	"github.com/tfukaza/zenloop/sdk/work"
-)
-
-type AgentStatus string
-
-const (
-	AgentUnassigned AgentStatus = lifecycle.StatusUnassigned
-	AgentIdle       AgentStatus = lifecycle.StatusIdle
-	AgentRunning    AgentStatus = lifecycle.StatusRunning
-	AgentStopping   AgentStatus = lifecycle.StatusStopping
-	AgentStopped    AgentStatus = lifecycle.StatusStopped
-	AgentFailed     AgentStatus = lifecycle.StatusFailed
-	AgentClosing    AgentStatus = lifecycle.StatusClosing
-	AgentClosed     AgentStatus = lifecycle.StatusClosed
-	AgentDeleting   AgentStatus = lifecycle.StatusDeleting
-	AgentDeleted    AgentStatus = lifecycle.StatusDeleted
 )
 
 type AgentSnapshot struct {
@@ -34,7 +19,8 @@ type AgentSnapshot struct {
 	Description string
 	Parameters  agentctx.AgentParameters
 	Subagents   []agentctx.SubagentInfo
-	Status      AgentStatus
+	State       AgentState
+	Task        *TaskCheckpoint // Most recent assignment and its outcome, when available.
 	// Activities lists the kinds of work currently in progress, in sorted order.
 	Activities []AgentActivity
 
@@ -45,11 +31,10 @@ type AgentSnapshot struct {
 func (a *Session) Snapshot() AgentSnapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	taskStatus := a.runStatusLocked()
 	snapshot := AgentSnapshot{
-		ParentID: a.parentID, ID: a.id, SessionID: a.runtime.id, Name: a.definition.baseline.name, Description: a.definition.baseline.description,
-		Parameters: a.definition.baseline.parameters.Clone(), Subagents: subagentInfos(a.definition.baseline),
-		Status: AgentStatus(a.state.Status(taskStatus)), Activities: a.activitiesLocked(taskStatus), Hibernated: a.conversation.sleeping,
+		ParentID: a.parentID, ID: a.id, SessionID: a.runtime.id, Name: a.configuration.baseline.name, Description: a.configuration.baseline.description,
+		Parameters: a.configuration.baseline.parameters.Clone(), Subagents: subagentInfos(a.configuration.baseline),
+		State: a.state, Task: a.taskCheckpointLocked(), Activities: a.activitiesLocked(), Hibernated: a.conversation.sleeping,
 	}
 	if a.conversation.residencyErr != nil {
 		snapshot.ResidencyError = a.conversation.residencyErr.Error()
@@ -148,7 +133,7 @@ func (s *sessionRuntime) subscribe(ctx context.Context, owner *Session) (*Subscr
 	}
 	s.observers[sub] = struct{}{}
 	sub.stop = context.AfterFunc(ctx, sub.Close)
-	sub.stopOwner = context.AfterFunc(owner.lifetime.Context, sub.Close)
+	sub.stopOwner = context.AfterFunc(owner.lifecycle.Context, sub.Close)
 	return sub, nil
 }
 
@@ -201,9 +186,7 @@ func (s *sessionRuntime) closeObservers() {
 	}
 }
 
-func (a *Session) failLocked() { a.state = a.state.FailedState() }
-
-func (a *Session) hasAssignmentLocked() bool { return a.currentTask != nil }
+func (a *Session) hasAssignmentLocked() bool { return a.activeTask != nil || a.finishedTask != nil }
 
 // AgentActivity describes work in progress. An agent can have several
 // activities at once, including multiple operations of the same kind.
@@ -228,9 +211,9 @@ const (
 	AgentActivityFinishingTask    AgentActivity = "finishing_task"
 )
 
-func (a *Session) activitiesLocked(taskStatus work.Status) []AgentActivity {
+func (a *Session) activitiesLocked() []AgentActivity {
 	activities := slices.Sorted(maps.Keys(a.activities))
-	if taskStatus == work.Running {
+	if a.state == AgentRunning {
 		index, _ := slices.BinarySearch(activities, AgentActivityRunningTask)
 		activities = slices.Insert(activities, index, AgentActivityRunningTask)
 	}

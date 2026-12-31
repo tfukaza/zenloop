@@ -48,7 +48,8 @@ func run() error {
 	root := &sdk.Agent{
 		Name: "lead",
 		Parameters: agentctx.AgentParameters{
-			Model: m,
+			Model:              m,
+			ResumeOnChildReply: new(false),
 			// The host prepares both reviews; the lead only summarizes their results.
 			SystemPrompt: "You summarize supplied website migration reviews. Read both reviews and consolidate their risks, validation checklist, and publication recommendation in one final answer. Explain missing or failed reviews. Do not launch additional reviewers.",
 		},
@@ -69,8 +70,8 @@ func run() error {
 	}()
 	// Prepare two child conversations without making model calls.
 	children, err := session.PrepareChildren(
-		sdk.SpawnRequest{RecordOnly: true, Name: "risk_reviewer", Instruction: "Identify operational risks in this plan: migrate a static website to Astro and publish it immediately."},
-		sdk.SpawnRequest{RecordOnly: true, Name: "validation_reviewer", Instruction: "Recommend validation checks for this plan: migrate a static website to Astro and publish it immediately."},
+		sdk.SpawnRequest{Name: "risk_reviewer", Instruction: "Identify operational risks in this plan: migrate a static website to Astro and publish it immediately."},
+		sdk.SpawnRequest{Name: "validation_reviewer", Instruction: "Recommend validation checks for this plan: migrate a static website to Astro and publish it immediately."},
 	)
 	if err != nil {
 		return err

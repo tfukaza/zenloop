@@ -46,7 +46,7 @@ func Snapshot(sessions []*sdk.Session) []api.ProjectAgent {
 			}
 			out = append(out, api.ProjectAgent{
 				ID: info.ID, SessionID: info.SessionID, ParentID: info.ParentID,
-				Name: info.Name, Description: info.Description, Status: string(info.Status),
+				Name: info.Name, Description: info.Description, State: info.State,
 				Residency: residency, ResidencyError: info.ResidencyError,
 			})
 		}

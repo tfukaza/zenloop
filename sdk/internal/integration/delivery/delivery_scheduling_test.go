@@ -73,7 +73,7 @@ func TestDeliveryLifecycleOutcomes(t *testing.T) {
 					return sdk.DefaultFormatDelivery(c)
 				}
 			}
-			s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+			s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 			receipt := testkit.PublishDelivery(t, sender, s, "original", messaging.Normal)
 			n, err := s.DeliverPending(ctx)
 			if n != tc.saved || (err != nil) != tc.fails || errors.Is(err, failure) != tc.fails {
@@ -128,7 +128,7 @@ func TestDeliveryCallbacksUpdateAtNextReservation(t *testing.T) {
 		}},
 		AfterDelivery: []sdk.AfterDeliveryCallback{func(sdk.DeliveryResultContext) { closed <- "old" }},
 	}
-	s := testkit.NewDeliverySession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}, Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	s := testkit.NewDeliverySession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}, Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	testkit.PublishDelivery(t, sender, s, "first", messaging.Normal)
 	delivered := make(chan error, 1)
 	go func() { _, err := s.DeliverPending(ctx); delivered <- err }()

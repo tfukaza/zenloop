@@ -13,8 +13,8 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
-// agentDelivery owns the agent's queued input, completed work, and inbox.
-type agentDelivery struct {
+// agentWorkQueue holds pending operations, work completions, and the agent's inbox.
+type agentWorkQueue struct {
 	pending         []pendingOperation
 	pendingBytes    int
 	completions     []background.Completion
@@ -26,26 +26,26 @@ type agentDelivery struct {
 	unrecordable bool
 }
 
-// DeliveryConfig is copied at session construction and applies to all its agents.
+// WorkQueueConfig is copied at session construction and applies to all its agents.
 // DisableIdleWakeup suppresses only broker-triggered idle tasks; active task
 // boundaries, explicit starts, local submissions and completions remain enabled.
 // Application-state changes alone do not trigger callbacks or scheduling.
-type DeliveryConfig struct {
-	Limits            DeliveryLimits
+type WorkQueueConfig struct {
+	Limits            WorkQueueLimits
 	DisableIdleWakeup bool
 }
 
-// DeliveryLimits bounds one broker batch. Zero fields select 32 messages, 4 MiB
+// WorkQueueLimits bounds one broker batch. Zero fields select 32 messages, 4 MiB
 // of bodies, and 4 MiB of rendered text. These are independent of QueueLimits.
-type DeliveryLimits struct {
+type WorkQueueLimits struct {
 	MaxMessages      int
 	MaxBytes         int
 	MaxRenderedBytes int
 }
 
-func (l DeliveryLimits) resolve() (DeliveryLimits, error) {
+func (l WorkQueueLimits) resolve() (WorkQueueLimits, error) {
 	if l.MaxMessages < 0 || l.MaxBytes < 0 || l.MaxRenderedBytes < 0 {
-		return l, fmt.Errorf("delivery limits must not be negative")
+		return l, fmt.Errorf("work queue limits must not be negative")
 	}
 	if l.MaxMessages == 0 {
 		l.MaxMessages = 32
@@ -120,12 +120,12 @@ func (a *Session) DeliverPending(ctx context.Context) (int, error) {
 		return 0, a.admissionError(err, agentFirst)
 	}
 	a.mu.Lock()
-	err = a.idleAdmissionErrorLocked(idleAdmission{order: agentFirst, conversation: true, resumed: true})
+	err = a.idleAdmissionErrorLocked(idleAdmission{order: agentFirst, action: actionDeliver, conversation: true})
 	if err == nil {
 		err = a.conversation.history.validate()
 	}
 	if err == nil {
-		a.reserved = true
+		a.beginExclusiveLocked(AgentProcessingQueue)
 	}
 	a.mu.Unlock()
 	if err != nil {
@@ -133,7 +133,7 @@ func (a *Session) DeliverPending(ctx context.Context) (int, error) {
 	}
 	defer func() {
 		a.mu.Lock()
-		a.reserved = false
+		a.finishExclusiveLocked(AgentProcessingQueue)
 		a.mu.Unlock()
 		a.runtime.signal()
 	}()
@@ -141,35 +141,35 @@ func (a *Session) DeliverPending(ctx context.Context) (int, error) {
 }
 
 func (a *Session) inboxCanWakeLocked() bool {
-	return !a.runtime.delivery.DisableIdleWakeup && !a.delivery.awaitAssignment && a.delivery.inbox != nil && a.delivery.inboxVersion != a.delivery.inboxChecked
+	return !a.runtime.workQueueConfig.DisableIdleWakeup && !a.workQueue.awaitAssignment && a.workQueue.inbox != nil && a.workQueue.inboxVersion != a.workQueue.inboxChecked
 }
 
 func (s *sessionRuntime) watchInbox(a *Session) {
 	s.inFlightWork.Add(1)
-	a.lifetime.InFlight.Add(1)
-	inbox := a.delivery.inbox
+	a.lifecycle.InFlight.Add(1)
+	inbox := a.workQueue.inbox
 	go func() {
 		defer s.inFlightWork.Done()
-		defer a.lifetime.InFlight.Done()
+		defer a.lifecycle.InFlight.Done()
 		for {
 			select {
-			case <-a.lifetime.Context.Done():
+			case <-a.lifecycle.Context.Done():
 				return
 			case _, ok := <-inbox.Notifications():
 				if !ok {
 					return
 				}
 				a.mu.Lock()
-				a.delivery.inboxVersion++
-				disabled := s.delivery.DisableIdleWakeup
+				a.workQueue.inboxVersion++
+				disabled := s.workQueueConfig.DisableIdleWakeup
 				idle := a.activeTaskLocked() == nil
 				if disabled {
-					a.delivery.inboxChecked = a.delivery.inboxVersion
+					a.workQueue.inboxChecked = a.workQueue.inboxVersion
 				}
 				a.mu.Unlock()
 				if disabled {
 					if idle {
-						a.emitDeliveryEvent(a.lifetime.Context, "", tracing.EventWakeSuppressed, deliveryEvent{Reason: IdleWakeupDelivery}, nil)
+						a.emitDeliveryEvent(a.lifecycle.Context, "", tracing.EventWakeSuppressed, deliveryEvent{Reason: IdleWakeupDelivery}, nil)
 					}
 					continue
 				}
@@ -188,7 +188,7 @@ var (
 // The private handler sentinels abort consumption without turning policy into an
 // SDK failure. Brokers may observe these as aborted save reservations.
 func (a *Session) deliverBatch(ctx context.Context, taskID string, reason DeliveryReason, urgentOnly bool) (int, error) {
-	if a.delivery.inbox == nil {
+	if a.workQueue.inbox == nil {
 		return 0, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -196,14 +196,14 @@ func (a *Session) deliverBatch(ctx context.Context, taskID string, reason Delive
 	}
 	defer a.beginActivity(AgentActivityReadingInbox)()
 	a.mu.Lock()
-	a.delivery.inboxChecked = a.delivery.inboxVersion
+	a.workQueue.inboxChecked = a.workQueue.inboxVersion
 	a.mu.Unlock()
-	cfg := a.runtime.delivery
-	definition := a.configuration()
+	cfg := a.runtime.workQueueConfig
+	definition := a.baselineDefinition()
 	callbacks := definition.callbacks
 	saved := 0
 	var observed DeliveryContext
-	batch, err := delivery.Consume(ctx, a.delivery.inbox, messaging.ReadOptions{
+	batch, err := delivery.Consume(ctx, a.workQueue.inbox, messaging.ReadOptions{
 		MaxMessages: cfg.Limits.MaxMessages, MaxBytes: cfg.Limits.MaxBytes, UrgentOnly: urgentOnly,
 	}, func(saveCtx context.Context, messages []messaging.Message) error {
 		if len(callbacks.AfterDelivery) > 0 {
@@ -298,18 +298,18 @@ func (a *Session) deliverBatch(ctx context.Context, taskID string, reason Delive
 }
 
 func (a *Session) deliveryContext(ctx context.Context, definition *preparedDefinition, reason DeliveryReason, messages []messaging.Message) DeliveryContext {
-	return DeliveryContext{Context: ctx, Agent: a.agentContext(definition),
-		Messages: slices.Clone(messages), Limits: a.runtime.delivery.Limits, Reason: reason}
+	return DeliveryContext{Context: ctx, Agent: a.agentMetadataSnapshot(definition),
+		Messages: slices.Clone(messages), Limits: a.runtime.workQueueConfig.Limits, Reason: reason}
 }
 
 // Inbox returns this agent's broker routing identity, or empty when unbound.
 func (a *Session) Inbox() messaging.QueueID {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.delivery.inbox == nil {
+	if a.workQueue.inbox == nil {
 		return ""
 	}
-	return a.delivery.inbox.Inbox()
+	return a.workQueue.inbox.Inbox()
 }
 
 // beginMessaging admits an identity-bound operation into both owners' lifetimes.
@@ -326,7 +326,7 @@ func (a *Session) beginMessaging(ctx context.Context) (messaging.Agent, context.
 	case err != nil:
 	case ctx.Err() != nil:
 		err = ctx.Err()
-	case a.delivery.inbox == nil:
+	case a.workQueue.inbox == nil:
 		err = messaging.ErrUnsupported
 	}
 	if err != nil {
@@ -334,17 +334,17 @@ func (a *Session) beginMessaging(ctx context.Context) (messaging.Agent, context.
 		s.mu.Unlock()
 		return nil, nil, nil, err
 	}
-	inbox := a.delivery.inbox
+	inbox := a.workQueue.inbox
 	s.inFlightWork.Add(1)
-	a.lifetime.InFlight.Add(1)
+	a.lifecycle.InFlight.Add(1)
 	a.mu.Unlock()
 	s.mu.Unlock()
 	opCtx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(a.lifetime.Context, cancel)
+	stop := context.AfterFunc(a.lifecycle.Context, cancel)
 	return inbox, opCtx, func() {
 		stop()
 		cancel()
-		a.lifetime.InFlight.Done()
+		a.lifecycle.InFlight.Done()
 		s.inFlightWork.Done()
 	}, nil
 }
@@ -424,19 +424,19 @@ func (a *Session) Channels(ctx context.Context) ([]messaging.ChannelInfo, error)
 	defer finish()
 	defer a.beginActivity(AgentActivityListingChannels)()
 	a.mu.Lock()
-	version := a.runtimeContext.channelVersion
+	version := a.agentContext.channelVersion
 	a.mu.Unlock()
 	channels, err := inbox.Channels(ctx)
 	if err == nil {
 		a.mu.Lock()
-		if a.runtimeContext.channelVersion == version {
-			a.runtimeContext.channels = make(map[string]RuntimeCatalogFact, len(channels))
-			a.runtimeContext.channelsListed = true
+		if a.agentContext.channelVersion == version {
+			a.agentContext.channels = make(map[string]RuntimeCatalogFact, len(channels))
+			a.agentContext.channelsListed = true
 			for _, channel := range channels {
 				fact := channelFact(channel.ID, channel.Name)
-				a.runtimeContext.channels[fact.Key] = fact
+				a.agentContext.channels[fact.Key] = fact
 			}
-			a.runtimeContext.channelVersion++
+			a.agentContext.channelVersion++
 		}
 		a.mu.Unlock()
 	}
@@ -463,7 +463,7 @@ func (a *Session) DeleteChannel(ctx context.Context, channelID messaging.QueueID
 // byte budgets must be positive and no greater than session delivery limits.
 // Like broker Peek, it does not wait, even when opts.Wait is true.
 func (a *Session) PeekMessages(ctx context.Context, opts messaging.ReadOptions) ([]messaging.Message, error) {
-	limits := a.runtime.delivery.Limits
+	limits := a.runtime.workQueueConfig.Limits
 	if opts.MaxMessages <= 0 || opts.MaxMessages > limits.MaxMessages || opts.MaxBytes <= 0 || opts.MaxBytes > limits.MaxBytes {
 		return nil, fmt.Errorf("%w: inspection exceeds delivery limits", messaging.ErrInvalidArgument)
 	}

@@ -21,6 +21,7 @@ type AgentConfigUpdate struct {
 	// OutputSchema replaces this agent's result schema; it is not inherited by children.
 	OutputSchema         *map[string]any               `yaml:"output_schema"`
 	RunEnd               *agentctx.RunEndAction        `yaml:"run_end"`
+	ResumeOnChildReply   *bool                         `yaml:"resume_on_child_reply"`
 	Name                 *string                       `yaml:"name"`
 	Description          *string                       `yaml:"description"`
 	Model                ModelOverrides                `yaml:"model"`

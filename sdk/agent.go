@@ -69,30 +69,32 @@ func newAgent(s *sessionRuntime, setup *Agent, id string) (*Session, error) {
 		}
 	}
 	a := newNode(s, "", id, s.ctx)
-	a.definition.baseline, a.definition.toolSessionBindings = definition, initialToolSessionBindings(definition)
-	definition.resources, err = a.resourceCatalog(a.lifetime.Context, definition)
+	a.configuration.baseline, a.configuration.toolSessionBindings = definition, initialToolSessionBindings(definition)
+	definition.resources, err = a.resourceCatalog(a.lifecycle.Context, definition)
 	if err != nil {
-		a.lifetime.Cancel()
+		a.lifecycle.Cancel()
 		return nil, err
 	}
 	s.reserveDefinitionPaths(definition)
-	a.runtimeContext.catalog = a.definitionFacts(definition, nil)
+	a.agentContext.catalog = a.definitionFacts(definition, nil)
 	return a, nil
 }
 
 // Name returns the currently configured baseline name.
-func (a *Session) Name() string { return a.configuration().name }
+func (a *Session) Name() string { return a.baselineDefinition().name }
 
 // Description returns the currently configured baseline delegation description.
-func (a *Session) Description() string { return a.configuration().description }
+func (a *Session) Description() string { return a.baselineDefinition().description }
 
 // Parameters returns resolved baseline settings. A turn may override them through
 // Configure. The model implementation remains shared.
-func (a *Session) Parameters() agentctx.AgentParameters { return a.configuration().parameters.Clone() }
+func (a *Session) Parameters() agentctx.AgentParameters {
+	return a.baselineDefinition().parameters.Clone()
+}
 
 // Subagents returns independently owned direct-child metadata in declaration
 // order. Definitions are not runtime instances, and recursive edges are not expanded.
-func (a *Session) Subagents() []agentctx.SubagentInfo { return subagentInfos(a.configuration()) }
+func (a *Session) Subagents() []agentctx.SubagentInfo { return subagentInfos(a.baselineDefinition()) }
 
 func subagentInfos(d *preparedDefinition) []agentctx.SubagentInfo {
 	if len(d.subagents) == 0 {
@@ -106,37 +108,37 @@ func subagentInfos(d *preparedDefinition) []agentctx.SubagentInfo {
 }
 
 // Clients returns the session agent's immutable provider client registry.
-func (a *Session) Clients() *model.ClientSet { return a.configuration().clients }
+func (a *Session) Clients() *model.ClientSet { return a.baselineDefinition().clients }
 
 // Definition returns an independently owned reusable recipe, including registered
 // disabled capabilities and effective selections, preserving cycles.
 // Mutating the returned recipe does not reconfigure this agent.
 func (a *Session) Definition() *Agent {
-	return a.configuration().snapshotDefinition(true, true)
+	return a.baselineDefinition().snapshotDefinition(true, true)
 }
 
 // EffectiveDefinition returns only enabled capabilities for inspection.
 // Use Definition when a reusable recipe is required.
-func (a *Session) EffectiveDefinition() *Agent { return a.configuration().definition() }
+func (a *Session) EffectiveDefinition() *Agent { return a.baselineDefinition().definition() }
 
 // Capabilities returns independently owned effective selections, including false
 // entries for registered capabilities that are disabled or forbidden.
 func (a *Session) Capabilities() capability.Update {
-	d := a.configuration()
+	d := a.baselineDefinition()
 	return d.selected.Clone()
 }
 
-func (a *Session) configuration() *preparedDefinition {
+func (a *Session) baselineDefinition() *preparedDefinition {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.definition.baseline
+	return a.configuration.baseline
 }
 
 func (a *Session) callbackAgentContext() *agentctx.Agent {
-	return a.agentContext(a.configuration())
+	return a.agentMetadataSnapshot(a.baselineDefinition())
 }
 
-func (a *Session) agentContext(d *preparedDefinition) *agentctx.Agent {
+func (a *Session) agentMetadataSnapshot(d *preparedDefinition) *agentctx.Agent {
 	return &agentctx.Agent{ClientSet: d.clients, ParentID: a.parentID, BackgroundWork: a.Background(), ID: a.id, Name: d.name, Description: d.description, Parameters: d.parameters.Clone(), Subagents: subagentInfos(d), Session: &agentctx.Session{ID: a.runtime.id, WorkingDir: a.WorkingDir()}}
 }
 

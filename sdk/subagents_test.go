@@ -164,7 +164,7 @@ func TestSubagentDefinitionGraphs(t *testing.T) {
 			if got := session.Subagents(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("direct children: %+v; want %+v", got, want)
 			}
-			if len(session.Agents()) != 1 || session.Snapshot().Status != sdk.AgentUnassigned || session.History().Len() != 0 || len(sdk.RunSlotForTest(session)) != 0 {
+			if len(session.Agents()) != 1 || session.Snapshot().State != sdk.AgentUnassigned || session.History().Len() != 0 || len(sdk.RunSlotForTest(session)) != 0 {
 				t.Fatal("declaration created runtime child work")
 			}
 			if forbidden.Load() != 0 {

@@ -58,6 +58,7 @@ type AgentUpdate struct {
 // the same defaults as initial configuration; a supplied nil model is invalid.
 type AgentParametersUpdate struct {
 	Images               *bool
+	ResumeOnChildReply   *bool
 	RunEnd               *agentctx.RunEndAction
 	SubagentLifetime     *work.Lifetime
 	Model                *model.Model
@@ -134,6 +135,7 @@ func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.Agen
 	}
 	p := &u.Parameters
 	p.Images = copyPointer(p.Images)
+	p.ResumeOnChildReply = copyPointer(p.ResumeOnChildReply)
 	p.RunEnd = copyPointer(p.RunEnd)
 	p.SubagentLifetime = copyPointer(p.SubagentLifetime)
 	p.Model = copyPointer(p.Model)
@@ -437,7 +439,7 @@ func (a *Session) prepareUpdateWithResources(ctx context.Context, base *prepared
 		return nil, err
 	}
 	a.mu.Lock()
-	_, _, err = providerbinding.BindToolSession(a.definition.toolSessionBindings, next.toolBinding)
+	_, _, err = providerbinding.BindToolSession(a.configuration.toolSessionBindings, next.toolBinding)
 	a.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -487,6 +489,9 @@ func (u AgentUpdate) apply(d *Agent) {
 	p := &d.Parameters
 	v := u.Parameters
 	assign(&p.Images, v.Images)
+	if v.ResumeOnChildReply != nil {
+		p.ResumeOnChildReply = v.ResumeOnChildReply
+	}
 	assign(&p.RunEnd, v.RunEnd)
 	assign(&p.SubagentLifetime, v.SubagentLifetime)
 	assign(&p.Model, v.Model)

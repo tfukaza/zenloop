@@ -455,7 +455,6 @@ func (e *Runner) admitAssignment(ctx context.Context, target RunTarget, scope, s
 	if len(target.Members) > 0 {
 		members := append([]sdk.SpawnRequest(nil), target.Members...)
 		for i := range members {
-			members[i].RecordOnly = true
 			members[i].Instruction += "\n\nTeam assignment:\n" + prompt
 		}
 		var err error

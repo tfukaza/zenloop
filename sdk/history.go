@@ -1,7 +1,6 @@
 package sdk
 
 import (
- "github.com/tfukaza/zenloop/sdk/internal/lifecycle"
 	"context"
 	"errors"
 	"path/filepath"
@@ -50,7 +49,7 @@ func (a *Session) requestHistory() []model.Message {
 // ContextWindow returns an immutable snapshot of conversation order and payloads.
 // For a hibernated agent, use ReadContextWindow to handle storage errors.
 func (a *Session) ContextWindow() ContextWindow {
-	window, err := a.ReadContextWindow(context.WithoutCancel(a.lifetime.Context))
+	window, err := a.ReadContextWindow(context.WithoutCancel(a.lifecycle.Context))
 	if err != nil && a.runtime.logger != nil {
 		a.runtime.logger.Error("reading hibernated context", "agent", a.id, "error", err)
 	}
@@ -86,26 +85,26 @@ func (a *Session) EditContext(ctx context.Context, edit ContextEditCallback) err
 	}
 	a.runtime.mu.Lock()
 	a.mu.Lock()
-	if err := a.idleAdmissionErrorLocked(idleAdmission{order: sessionFirst, conversation: true}); err != nil {
+	if err := a.idleAdmissionErrorLocked(idleAdmission{order: sessionFirst, action: actionEdit, conversation: true}); err != nil {
 		a.mu.Unlock()
 		a.runtime.mu.Unlock()
 		return err
 	}
-	a.reserved = true
+	a.beginExclusiveLocked(AgentEditingContext)
 	a.startActivityLocked(AgentActivityEditingContext)
-	a.lifetime.InFlight.Add(1)
+	a.lifecycle.InFlight.Add(1)
 	a.mu.Unlock()
 	a.runtime.mu.Unlock()
 	editCtx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(a.lifetime.Context, cancel)
+	stop := context.AfterFunc(a.lifecycle.Context, cancel)
 	defer func() {
-		defer a.lifetime.InFlight.Done()
+		defer a.lifecycle.InFlight.Done()
 		stop()
 		cancel()
 		a.mu.Lock()
-		a.reserved = false
+		a.finishExclusiveLocked(AgentEditingContext)
 		a.finishActivityLocked(AgentActivityEditingContext)
-		if a.state == lifecycle.Failed {
+		if a.state == AgentFailed {
 			a.rejectPending(ErrAgentFailed)
 		}
 		a.mu.Unlock()

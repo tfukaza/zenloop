@@ -13,15 +13,14 @@ import (
 )
 
 type Completion struct {
-	EndSource  agentctx.RunEndAction
-	RecordOnly bool
-	ID         string
-	Kind       work.Kind
-	Name       string
-	Status     work.Status
-	Text       string
-	Data       tool.Result
-	Err        error
+	EndSource agentctx.RunEndAction
+	ID        string
+	Kind      work.Kind
+	Name      string
+	Status    work.Status
+	Text      string
+	Data      tool.Result
+	Err       error
 }
 
 const CleanupKind work.Kind = "agent_cleanup"
@@ -34,9 +33,13 @@ func (c Completion) render() string {
 	_ = xml.EscapeText(&b, []byte(c.Kind))
 	b.WriteString("\" name=\"")
 	_ = xml.EscapeText(&b, []byte(c.Name))
-	b.WriteString("\"><status>")
-	b.WriteString(string(c.Status))
-	b.WriteString("</status><output>")
+	b.WriteString("\">")
+	if c.Status != "" {
+		b.WriteString("<status>")
+		b.WriteString(string(c.Status))
+		b.WriteString("</status>")
+	}
+	b.WriteString("<output>")
 	if c.Kind == work.ToolKind {
 		result := model.ToolResultInput{CallID: c.ID, Name: c.Name, Data: c.Data.Data, Content: c.Data.Content}
 		if c.Err != nil {
@@ -88,7 +91,13 @@ func Notice(running []work.Info) string {
 		_ = xml.EscapeText(&b, []byte(i.ID))
 		b.WriteString("\" name=\"")
 		_ = xml.EscapeText(&b, []byte(i.Name))
-		b.WriteString("\" status=\"running\" />\n")
+		if i.State != "" {
+			b.WriteString("\" state=\"")
+			_ = xml.EscapeText(&b, []byte(i.State))
+			b.WriteString("\" />\n")
+		} else {
+			b.WriteString("\" status=\"running\" />\n")
+		}
 	}
 	if b.Len() == 0 {
 		return ""

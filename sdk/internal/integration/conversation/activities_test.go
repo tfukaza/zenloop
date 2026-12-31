@@ -34,7 +34,7 @@ func TestAgentActivitiesTrackOverlappingWork(t *testing.T) {
 			delivery <- session.Snapshot()
 			return nil
 		}}},
-	}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 
 	testkit.PublishDelivery(t, sender, session, "queued message", messaging.Normal)
 	if err := session.Start("start"); err != nil {
@@ -43,8 +43,8 @@ func TestAgentActivitiesTrackOverlappingWork(t *testing.T) {
 	select {
 	case snapshot := <-delivery:
 		want := []sdk.AgentActivity{sdk.AgentActivityProcessingQueue, sdk.AgentActivityReadingInbox, sdk.AgentActivityRunningTask}
-		if snapshot.Status != sdk.AgentRunning || !slices.Equal(snapshot.Activities, want) {
-			t.Fatalf("during delivery: status=%s activities=%v, want running and %v", snapshot.Status, snapshot.Activities, want)
+		if snapshot.State != sdk.AgentRunning || !slices.Equal(snapshot.Activities, want) {
+			t.Fatalf("during delivery: status=%s activities=%v, want running and %v", snapshot.State, snapshot.Activities, want)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -79,8 +79,8 @@ func TestAgentActivitiesTrackOverlappingWork(t *testing.T) {
 		t.Helper()
 		want := []sdk.AgentActivity{sdk.AgentActivityCallingModel, sdk.AgentActivityReadingInbox, sdk.AgentActivityRunningTask}
 		snapshot := session.Snapshot()
-		if snapshot.Status != sdk.AgentRunning || !slices.Equal(snapshot.Activities, want) {
-			t.Fatalf("during model and peek: status=%s activities=%v, want running and %v", snapshot.Status, snapshot.Activities, want)
+		if snapshot.State != sdk.AgentRunning || !slices.Equal(snapshot.Activities, want) {
+			t.Fatalf("during model and peek: status=%s activities=%v, want running and %v", snapshot.State, snapshot.Activities, want)
 		}
 	}
 	first, second := startPeek(), startPeek()
@@ -107,8 +107,8 @@ func TestAgentActivitiesTrackOverlappingWork(t *testing.T) {
 	if _, err := session.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot := session.Snapshot(); snapshot.Status != sdk.AgentIdle || len(snapshot.Activities) != 0 {
-		t.Fatalf("after completion: status=%s activities=%v", snapshot.Status, snapshot.Activities)
+	if snapshot := session.Snapshot(); snapshot.State != sdk.AgentIdle || len(snapshot.Activities) != 0 {
+		t.Fatalf("after completion: status=%s activities=%v", snapshot.State, snapshot.Activities)
 	}
 }
 

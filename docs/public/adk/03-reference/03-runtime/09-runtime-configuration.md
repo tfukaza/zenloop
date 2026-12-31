@@ -169,7 +169,7 @@ unregisters its inbox while leaving the shared broker open. `SchedulingFailed`
 events expose readiness errors. Independent sources have no total ordering across
 one another; each source and urgency lane preserves its ordering.
 
-`SessionConfig.Delivery` adds construction-time idle wake controls and separate
+`SessionConfig.WorkQueue` adds construction-time idle wake controls and separate
 body/rendered/count limits. Per-agent `AgentCallbacks` customize whole-batch
 policy, formatting and wake decisions. `Agent.DeliverPending`
 commits one idle batch without inference; selected messaging tools bind to the

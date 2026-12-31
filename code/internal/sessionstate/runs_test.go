@@ -6,7 +6,6 @@ import (
 
 	"github.com/tfukaza/zenloop/code/api"
 	"github.com/tfukaza/zenloop/sdk"
-	"github.com/tfukaza/zenloop/sdk/work"
 )
 
 func TestRecoverRunRetainsAgentIdentity(t *testing.T) {
@@ -20,7 +19,7 @@ func TestRecoverRunRetainsAgentIdentity(t *testing.T) {
 	const id = "run-example"
 	initial, err := json.Marshal(record{
 		Recipe: json.RawMessage(`{}`),
-		Change: sdk.Checkpoint{SessionID: id, Agent: &sdk.AgentCheckpoint{ID: id, ForkKind: sdk.ForkNone}},
+		Change: sdk.Checkpoint{SessionID: id, Agent: &sdk.AgentCheckpoint{ID: id, DefinitionPath: []string{}, State: sdk.AgentUnassigned}},
 		Run:    &RunRecord{Start: &api.Run{ID: id, SessionID: id, Status: api.RunRunning}, Key: "key", Fingerprint: "fingerprint"},
 	})
 	if err != nil {
@@ -32,7 +31,7 @@ func TestRecoverRunRetainsAgentIdentity(t *testing.T) {
 	if err := store.AppendRun(id, RunRecord{Step: &api.RunStep{Path: "/invoke", Status: api.RunRunning, AgentIDs: []string{id}}}); err != nil {
 		t.Fatal(err)
 	}
-	agent := &sdk.AgentCheckpoint{ID: id, ForkKind: sdk.ForkNone, Status: sdk.AgentRunning, RunStatus: work.Running}
+	agent := &sdk.AgentCheckpoint{ID: id, DefinitionPath: []string{}, State: sdk.AgentRunning, Task: &sdk.TaskCheckpoint{ID: "task-1"}}
 	if err := store.append(sdk.Checkpoint{SessionID: id, Agent: agent}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,10 +58,13 @@ func TestRecoverRunRetainsAgentIdentity(t *testing.T) {
 	}
 }
 
-func TestJournalMetadataRejectsInvalidForkKind(t *testing.T) {
+func TestJournalMetadataRejectsInvalidRootDefinitionPath(t *testing.T) {
 	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
-	for _, kind := range []sdk.ForkKind{"", "unknown", sdk.ForkFromRootDefinition} {
-		t.Run(string(kind), func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path []string
+	}{{"missing", nil}, {"child", []string{"worker"}}} {
+		t.Run(tc.name, func(t *testing.T) {
 			store, err := Open(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -71,7 +73,7 @@ func TestJournalMetadataRejectsInvalidForkKind(t *testing.T) {
 			const id = "run-example"
 			payload, err := json.Marshal(record{
 				Recipe: json.RawMessage(`{}`),
-				Change: sdk.Checkpoint{SessionID: id, Agent: &sdk.AgentCheckpoint{ID: id, ForkKind: kind}},
+				Change: sdk.Checkpoint{SessionID: id, Agent: &sdk.AgentCheckpoint{ID: id, DefinitionPath: tc.path, State: sdk.AgentUnassigned}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -80,7 +82,7 @@ func TestJournalMetadataRejectsInvalidForkKind(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := store.AgentMetadata(t.Context(), id); err == nil {
-				t.Fatalf("metadata replay accepted root fork kind %q", kind)
+				t.Fatalf("metadata replay accepted root definition path %q", tc.path)
 			}
 		})
 	}

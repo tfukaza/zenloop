@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/tfukaza/zenloop/sdk/internal/background"
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
 
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -79,7 +78,7 @@ func (a *Session) Background() []work.Info { return scopedWork{a}.List() }
 func (a *Session) runningBackground() []work.Info {
 	var running []work.Info
 	for _, info := range a.Background() {
-		if info.Status == work.Running {
+		if info.Status == work.Running || AgentState(info.State) == AgentRunning {
 			running = append(running, info)
 		}
 	}
@@ -95,8 +94,25 @@ type childWork struct {
 
 func (h childWork) ID() string            { return h.child.id }
 func (h childWork) Done() <-chan struct{} { return h.run.Done() }
-func (h childWork) Snapshot() work.Info   { return h.run.Snapshot() }
-func (h childWork) Cancel()               { h.run.Cancel() }
+func (h childWork) Snapshot() work.Info {
+	h.child.mu.Lock()
+	defer h.child.mu.Unlock()
+	return h.snapshotLocked()
+}
+
+func (h childWork) snapshotLocked() work.Info {
+	info := h.run.info
+	info.State = string(h.child.state)
+	select {
+	case <-h.run.done:
+		if h.run.receipt.Err != nil && !errors.Is(h.run.receipt.Err, ErrResultUnavailable) {
+			info.Error = h.run.receipt.Err.Error()
+		}
+	default:
+	}
+	return info
+}
+func (h childWork) Cancel() { h.run.Cancel() }
 
 type scopedWork struct{ a *Session }
 
@@ -104,8 +120,8 @@ func (c scopedWork) List() []work.Info {
 	s := c.a.runtime
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]work.Info, 0, len(c.a.invoked))
-	for _, h := range c.a.invoked {
+	out := make([]work.Info, 0, len(c.a.backgroundToolRuns))
+	for _, h := range c.a.backgroundToolRuns {
 		out = append(out, h.Snapshot())
 	}
 	for _, child := range s.agents {
@@ -113,8 +129,8 @@ func (c scopedWork) List() []work.Info {
 			continue
 		}
 		child.mu.Lock()
-		if child.currentTask != nil {
-			out = append(out, child.currentTask.Snapshot())
+		if task := child.latestTaskLocked(); task != nil {
+			out = append(out, (childWork{child, task}).snapshotLocked())
 		}
 		child.mu.Unlock()
 	}
@@ -128,11 +144,11 @@ func (c scopedWork) Lookup(id string) (work.Handle, bool) {
 	if child := s.agentIndex[id]; child != nil && child.parentID == c.a.id {
 		child.mu.Lock()
 		defer child.mu.Unlock()
-		if child.currentTask != nil {
-			return childWork{child, child.currentTask}, true
+		if task := child.latestTaskLocked(); task != nil {
+			return childWork{child, task}, true
 		}
 	}
-	for _, h := range c.a.invoked {
+	for _, h := range c.a.backgroundToolRuns {
 		if h.ID() == id {
 			return h, true
 		}
@@ -163,18 +179,18 @@ func (a *Session) SetWorkLimits(l WorkLimits) error {
 func (a *Session) StartTool(name string, args json.RawMessage) (run *ToolRun, err error) {
 	defer func() {
 		if err != nil {
-			a.emitWorkEvent(a.lifetime.Context, "", diagnosticEvent{Kind: tracing.EventToolRejected, Stage: "host", ToolName: name, Err: err})
+			a.emitWorkEvent(a.lifecycle.Context, "", diagnosticEvent{Kind: tracing.EventToolRejected, Stage: "host", ToolName: name, Err: err})
 		}
 	}()
 	if err := a.lifecycleError(agentFirst); err != nil {
 		return nil, err
 	}
-	d := a.configuration()
+	d := a.baselineDefinition()
 	prepared, err := d.tools.PrepareBackground(name, args)
 	if err != nil {
 		return nil, err
 	}
-	id, err := a.runtime.NewID(a.lifetime.Context, name)
+	id, err := a.runtime.NewID(a.lifecycle.Context, name)
 	if err != nil {
 		return nil, a.admissionError(err, agentFirst)
 	}
@@ -194,13 +210,13 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 		return nil, ErrWorkCapacity
 	}
 	a.mu.Lock()
-	task, retiring := a.activeTaskLocked(), a.state == lifecycle.Retiring
+	task, admissionErr := a.activeTaskLocked(), a.state.admit(actionBackground)
 	a.mu.Unlock()
-	if retiring {
+	if admissionErr != nil {
 		s.mu.Unlock()
-		return nil, ErrBusy
+		return nil, admissionErr
 	}
-	owner := a.lifetime.Context
+	owner := a.lifecycle.Context
 	if p.Options.Lifetime == work.RunLifetime {
 		if task == nil {
 			s.mu.Unlock()
@@ -228,20 +244,17 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 	}
 	s.runningTools++
 	s.work = append(s.work, r)
-	a.invoked = append(a.invoked, r)
+	a.backgroundToolRuns = append(a.backgroundToolRuns, r)
 	s.inFlightWork.Add(1)
-	a.lifetime.InFlight.Add(1)
+	a.lifecycle.InFlight.Add(1)
 	s.mu.Unlock()
 	s.signal()
 	go func() {
 		defer s.inFlightWork.Done()
-		defer a.lifetime.InFlight.Done()
+		defer a.lifecycle.InFlight.Done()
 		if task != nil {
 			<-task.traceReady
-			task.mu.Lock()
-			identity := task.traceIdentity
-			task.mu.Unlock()
-			ctx = tracing.WithContext(ctx, identity)
+			ctx = tracing.WithContext(ctx, task.traceIdentity)
 		}
 		started := time.Now()
 		a.emitWorkEvent(ctx, origin, diagnosticEvent{Kind: tracing.EventWorkStart, WorkID: r.ID(), ToolName: call.Name(), CallID: call.ID()})
@@ -274,7 +287,7 @@ func (a *Session) startTool(d *preparedDefinition, call model.ToolCall, p tool.P
 		s.mu.Lock()
 		a.mu.Lock()
 		if !a.state.Deleting() {
-			a.delivery.completions = append(a.delivery.completions, background.Completion{ID: r.ID(), Kind: work.ToolKind, Name: call.Name(), Status: status, Data: text, Err: err})
+			a.workQueue.completions = append(a.workQueue.completions, background.Completion{ID: r.ID(), Kind: work.ToolKind, Name: call.Name(), Status: status, Data: text, Err: err})
 		}
 		a.mu.Unlock()
 		s.runningTools--
@@ -294,8 +307,9 @@ func (a *Session) drainCompletions(ctx context.Context) (bool, error) {
 			a.mu.Unlock()
 			return applied, nil
 		}
-		c := a.delivery.completions[i]
-		wake := a.activeTaskLocked() != nil || !c.RecordOnly && (c.Kind != work.AgentKind || a.hasAssignmentLocked())
+		c := a.workQueue.completions[i]
+		wake := a.activeTaskLocked() != nil || c.Kind != work.AgentKind ||
+			a.hasAssignmentLocked() && *a.configuration.baseline.parameters.ResumeOnChildReply
 		a.mu.Unlock()
 		if err := ctx.Err(); err != nil {
 			return applied, err
@@ -304,9 +318,9 @@ func (a *Session) drainCompletions(ctx context.Context) (bool, error) {
 			return applied, err
 		}
 		a.mu.Lock()
-		a.delivery.completions = slices.Delete(a.delivery.completions, i, i+1)
-		if len(a.delivery.completions) == 0 {
-			a.delivery.completions = nil
+		a.workQueue.completions = slices.Delete(a.workQueue.completions, i, i+1)
+		if len(a.workQueue.completions) == 0 {
+			a.workQueue.completions = nil
 		}
 		a.mu.Unlock()
 		if c.EndSource != "" {
@@ -324,10 +338,10 @@ func (a *Session) drainCompletions(ctx context.Context) (bool, error) {
 // An unstarted child can receive results from its own children. Its other
 // background work stays queued until its first run.
 func (a *Session) nextCompletionLocked() int {
-	if a.eligibleForWorkLocked() && len(a.delivery.completions) != 0 {
+	if a.eligibleForWorkLocked() && len(a.workQueue.completions) != 0 {
 		return 0
 	}
-	return slices.IndexFunc(a.delivery.completions, func(c background.Completion) bool {
+	return slices.IndexFunc(a.workQueue.completions, func(c background.Completion) bool {
 		return c.Kind == work.AgentKind
 	})
 }

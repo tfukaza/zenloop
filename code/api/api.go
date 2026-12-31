@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 
+	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
@@ -31,13 +32,13 @@ type MessageInput struct {
 	Urgency string              `json:"urgency,omitempty"`
 }
 type Agent struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	ParentID       string `json:"parent_id,omitempty"`
-	Status         string `json:"status"`
-	RunStatus      string `json:"run_status,omitempty"`
-	Residency      string `json:"residency,omitempty"`
-	ResidencyError string `json:"residency_error,omitempty"`
+	ID             string              `json:"id"`
+	Name           string              `json:"name"`
+	ParentID       string              `json:"parent_id,omitempty"`
+	State          sdk.AgentState      `json:"state"`
+	Task           *sdk.TaskCheckpoint `json:"task,omitempty"`
+	Residency      string              `json:"residency,omitempty"`
+	ResidencyError string              `json:"residency_error,omitempty"`
 
 	Model string `json:"model"`
 }
@@ -102,14 +103,14 @@ type Changed struct {
 
 // ProjectAgent is metadata for an agent registered with the project backend.
 type ProjectAgent struct {
-	ID             string `json:"id"`
-	SessionID      string `json:"session_id"`
-	ParentID       string `json:"parent_id,omitempty"`
-	Name           string `json:"name"`
-	Description    string `json:"description"`
-	Status         string `json:"status"`
-	Residency      string `json:"residency"`
-	ResidencyError string `json:"residency_error,omitempty"`
+	ID             string         `json:"id"`
+	SessionID      string         `json:"session_id"`
+	ParentID       string         `json:"parent_id,omitempty"`
+	Name           string         `json:"name"`
+	Description    string         `json:"description"`
+	State          sdk.AgentState `json:"state"`
+	Residency      string         `json:"residency"`
+	ResidencyError string         `json:"residency_error,omitempty"`
 }
 
 // Definition describes a named project agent, team, or workflow.
@@ -227,6 +228,7 @@ type AgentSettings struct {
 	Client             string        `json:"client,omitempty"`
 	Provider           string        `json:"provider,omitempty"`
 	Images             bool          `json:"images"`
+	ResumeOnChildReply bool          `json:"resume_on_child_reply"`
 	MaxOutputTokens    int           `json:"max_output_tokens"`
 	MaxModelCalls      int           `json:"max_model_calls"`
 	MaxConcurrentTools int           `json:"max_concurrent_tools"`

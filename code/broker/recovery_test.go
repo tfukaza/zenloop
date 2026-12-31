@@ -916,7 +916,7 @@ func TestBroadcastReceivesOneCopyPerSDKSession(t *testing.T) {
 		if err := s.Close(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if counts[i].Load() != 1 || s.Snapshot().Status == sdk.AgentUnassigned || s.History().Len() != 2 || !strings.Contains(s.History().At(0).Text(), "exact team payload") {
+		if counts[i].Load() != 1 || s.Snapshot().State == sdk.AgentUnassigned || s.History().Len() != 2 || !strings.Contains(s.History().At(0).Text(), "exact team payload") {
 			t.Fatal("channel deletion changed delivered history or repeated inference")
 		}
 	}

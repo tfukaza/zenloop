@@ -24,8 +24,9 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
-// agentDefinitionState holds the configured baseline and request-scoped tool bindings.
-type agentDefinitionState struct {
+// agentConfiguration holds the baseline definition and the session's tool bindings and exposure state.
+type agentConfiguration struct {
+	path                 []string // Immutable declaration path, shared by forks.
 	baseline             *preparedDefinition
 	turnBase             *preparedDefinition
 	turnPrepared         *preparedDefinition
@@ -407,8 +408,8 @@ func snapshotToolList(r *tool.Registry, names map[string]bool) []tool.Tool {
 
 func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, error) {
 	a.mu.Lock()
-	if a.definition.turnBase == d {
-		prepared := a.definition.turnPrepared
+	if a.configuration.turnBase == d {
+		prepared := a.configuration.turnPrepared
 		a.mu.Unlock()
 		return prepared, nil
 	}
@@ -422,7 +423,7 @@ func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, er
 	}
 	if len(d.subagents) == 0 && !bound {
 		a.mu.Lock()
-		a.definition.turnBase, a.definition.turnPrepared = d, d
+		a.configuration.turnBase, a.configuration.turnPrepared = d, d
 		a.mu.Unlock()
 		return d, nil
 	}
@@ -441,8 +442,8 @@ func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, er
 	next.subagents = d.subagents
 	next.catalogSubagents = d.catalogSubagents
 	a.mu.Lock()
-	a.definition.turnBase = d
-	a.definition.turnPrepared = next
+	a.configuration.turnBase = d
+	a.configuration.turnPrepared = next
 	a.mu.Unlock()
 	return next, nil
 }

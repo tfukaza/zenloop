@@ -47,7 +47,7 @@ func run(ctx context.Context) (err error) {
 	}
 	defer func() { err = errors.Join(err, closeOwned(broker)) }()
 	var formatted atomic.Int32
-	delivery := sdk.DeliveryConfig{DisableIdleWakeup: true}
+	workQueue := sdk.WorkQueueConfig{DisableIdleWakeup: true}
 	callbacks := sdk.AgentCallbacks{
 		ShouldDeliver: sdk.DefaultShouldDeliver,
 		ShouldWake:    sdk.DefaultShouldWake,
@@ -89,7 +89,7 @@ func run(ctx context.Context) (err error) {
 			return completed("Published one direct message and one channel message."), nil
 		},
 	}
-	leader, err := sdk.NewSession(ctx, &sdk.Agent{Name: "lead", Parameters: agentctx.AgentParameters{Model: leaderModel}, Tools: []tool.Tool{messagingtools.Subscribe{}, messagingtools.SendDM{}, messagingtools.Publish{}}, Callbacks: callbacks}, sdk.SessionConfig{Delivery: delivery, Messaging: broker})
+	leader, err := sdk.NewSession(ctx, &sdk.Agent{Name: "lead", Parameters: agentctx.AgentParameters{Model: leaderModel}, Tools: []tool.Tool{messagingtools.Subscribe{}, messagingtools.SendDM{}, messagingtools.Publish{}}, Callbacks: callbacks}, sdk.SessionConfig{WorkQueue: workQueue, Messaging: broker})
 	if err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func run(ctx context.Context) (err error) {
 			return completed("Both messages are retained; the inbox is empty."), nil
 		},
 	}
-	receiver, err = sdk.NewSession(ctx, &sdk.Agent{Name: "reviewer", Parameters: agentctx.AgentParameters{Model: receiverModel}, Tools: []tool.Tool{messagingtools.PeekMessages{}}, Callbacks: callbacks}, sdk.SessionConfig{Delivery: delivery, Messaging: broker})
+	receiver, err = sdk.NewSession(ctx, &sdk.Agent{Name: "reviewer", Parameters: agentctx.AgentParameters{Model: receiverModel}, Tools: []tool.Tool{messagingtools.PeekMessages{}}, Callbacks: callbacks}, sdk.SessionConfig{WorkQueue: workQueue, Messaging: broker})
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if count != 2 || receiver.Snapshot().Status != sdk.AgentUnassigned {
+	if count != 2 || receiver.Snapshot().State != sdk.AgentUnassigned {
 		return errors.New("manual delivery did not insert two messages without inference")
 	}
 	fmt.Printf("Inserted %d messages without starting a model task.\n", count)
@@ -204,19 +204,21 @@ func completed(text string) model.Response {
 	return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: text}), StopReason: model.Complete}
 }
 func result(r model.Request, id string) (json.RawMessage, error) {
-	if r.Messages().Len() < 2 {
-		return nil, fmt.Errorf("expected tool result %q", id)
+	messages := r.Messages()
+	for i := messages.Len() - 1; i > 0; i-- {
+		results := messages.At(i).ToolResults()
+		calls := messages.At(i - 1).ToolCalls()
+		if calls.Len() != 1 || calls.At(0).ProviderID() != id ||
+			results.Len() != 1 || results.At(0).CallID() != calls.At(0).ID() {
+			continue
+		}
+		result := results.At(0)
+		if result.HasError() {
+			return nil, fmt.Errorf("tool %s: %s", id, result.Error().Message)
+		}
+		return json.RawMessage(result.Data().String()), nil
 	}
-	last := r.Messages().At(r.Messages().Len() - 1)
-	calls := r.Messages().At(r.Messages().Len() - 2).ToolCalls()
-	if calls.Len() != 1 || calls.At(0).ProviderID() != id ||
-		last.ToolResults().Len() != 1 || last.ToolResults().At(0).CallID() != calls.At(0).ID() {
-		return nil, fmt.Errorf("expected tool result %q", id)
-	}
-	if last.ToolResults().At(0).HasError() {
-		return nil, fmt.Errorf("tool %s: %s", id, last.ToolResults().At(0).Error().Message)
-	}
-	return json.RawMessage(last.ToolResults().At(0).Data().String()), nil
+	return nil, fmt.Errorf("expected tool result %q", id)
 }
 func checkReceipt(r model.Request, id string) error {
 	data, err := result(r, id)

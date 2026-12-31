@@ -178,19 +178,19 @@ type sessionDocument struct {
 		MaxBackgroundTools int `yaml:"max_background_tools"`
 		MaxSubagents       int `yaml:"max_subagents"`
 	} `yaml:"work_limits"`
-	Delivery struct {
+	WorkQueue struct {
 		DisableIdleWakeup bool `yaml:"disable_idle_wakeup"`
 		Limits            struct {
 			MaxMessages      int `yaml:"max_messages"`
 			MaxBytes         int `yaml:"max_bytes"`
 			MaxRenderedBytes int `yaml:"max_rendered_bytes"`
 		} `yaml:"limits"`
-	} `yaml:"delivery"`
+	} `yaml:"work_queue"`
 	Clients map[string]clientDefinition `yaml:"clients"`
 }
 
 func (s sessionDocument) settings() code.SessionSettings {
-	return code.SessionSettings{ModelRuns: s.ModelRuns, IdleHibernateAfter: s.IdleHibernateAfter, Policy: s.Policy, QueueLimits: sdk.QueueLimits{MaxPending: s.QueueLimits.MaxPending, MaxBytes: s.QueueLimits.MaxBytes, BatchSize: s.QueueLimits.BatchSize}, WorkLimits: sdk.WorkLimits{MaxBackgroundTools: s.WorkLimits.MaxBackgroundTools, MaxSubagents: s.WorkLimits.MaxSubagents}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: s.Delivery.DisableIdleWakeup, Limits: sdk.DeliveryLimits{MaxMessages: s.Delivery.Limits.MaxMessages, MaxBytes: s.Delivery.Limits.MaxBytes, MaxRenderedBytes: s.Delivery.Limits.MaxRenderedBytes}}}
+	return code.SessionSettings{ModelRuns: s.ModelRuns, IdleHibernateAfter: s.IdleHibernateAfter, Policy: s.Policy, QueueLimits: sdk.QueueLimits{MaxPending: s.QueueLimits.MaxPending, MaxBytes: s.QueueLimits.MaxBytes, BatchSize: s.QueueLimits.BatchSize}, WorkLimits: sdk.WorkLimits{MaxBackgroundTools: s.WorkLimits.MaxBackgroundTools, MaxSubagents: s.WorkLimits.MaxSubagents}, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: s.WorkQueue.DisableIdleWakeup, Limits: sdk.WorkQueueLimits{MaxMessages: s.WorkQueue.Limits.MaxMessages, MaxBytes: s.WorkQueue.Limits.MaxBytes, MaxRenderedBytes: s.WorkQueue.Limits.MaxRenderedBytes}}}
 }
 
 type rootConfig struct {

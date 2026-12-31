@@ -141,7 +141,7 @@ func TestBridgeUsesRegisteredExecutionPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := a.invokeBridgeTool(ctx, a.configuration(), "", bridge, deferredCall("nested", "content", `{"background":true}`))
+	result, err := a.invokeBridgeTool(ctx, a.baselineDefinition(), "", bridge, deferredCall("nested", "content", `{"background":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}

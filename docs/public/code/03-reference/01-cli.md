@@ -133,7 +133,7 @@ Start `zlc serve --cwd /path/to/project --listen 127.0.0.1:0` under a supervisor
 | `--broker-endpoint`, `--broker-ca`, `--broker-cert`, `--broker-key` | Joins over authenticated HTTPS instead of a socket. Still requires the namespace. |
 | `--enable-model-runs` | Approves configured grants when the worker starts. |
 
-Use the URL and token with `code/client.New`. The client exposes session inspection, task startup, message receipts, run controls, and SSE state invalidations. Reread authoritative state on reconnect. The [worker client example](../../../examples/worker-client/main.go) reads `ZENLOOP_WORKER_URL` and `ZENLOOP_WORKER_TOKEN`.
+Use the URL and token with `code/client.New`. The client exposes session inspection, task startup, message receipts, run controls, and SSE state invalidations. Reread authoritative state on reconnect. Agent records report the lifecycle in `state`. The optional `task` contains the latest assignment ID and, once it ends, its outcome. The [worker client example](../../../examples/worker-client/main.go) reads `ZENLOOP_WORKER_URL` and `ZENLOOP_WORKER_TOKEN`.
 
 | Worker route | Go client method |
 | --- | --- |

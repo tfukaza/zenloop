@@ -17,6 +17,7 @@ kind: Agent
 name: reviewer
 description: Reviews code
 images: true
+resume_on_child_reply: false
 policy:
   tools: {allow: [read], deny: [bash]}
   skills: {allow: [review], deny: [deploy]}
@@ -141,7 +142,8 @@ output:
 func TestDefinitionSchemaKeys(t *testing.T) {
 	invoke := func(definition string) *workflow.Invoke { return &workflow.Invoke{Definition: definition} }
 	wantAgent := agentrecipe.AgentConfigUpdate{
-		Images: new(true),
+		Images:             new(true),
+		ResumeOnChildReply: new(false),
 		Policy: &capability.Policy{
 			Tools:     capability.Rules{Allow: &[]string{"read"}, Deny: []string{"bash"}},
 			Skills:    capability.Rules{Allow: &[]string{"review"}, Deny: []string{"deploy"}},

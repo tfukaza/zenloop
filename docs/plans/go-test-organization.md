@@ -99,7 +99,7 @@ These are file-level distinctions within a public package:
   declarations, updates, replay positions, and which deferred tools were
   exposed. The runtime selects retained messages and stores the replay state
   in their checkpoints.
-- [Workspace views](../../sdk/internal/workspaceview/) own shared path
+- [Workspace views](../../sdk/internal/view/workspace.go) own shared path
   reservations, scope ordering, and per-agent view caching. The runtime
   supplies the selected definitions and skills for each agent.
 - [Tool schemas](../../sdk/internal/toolschema/) include both derivation and

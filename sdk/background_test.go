@@ -518,7 +518,7 @@ func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 	childAgent, _ := assignChild(t, s, "child", "child task")
 	testkit.AwaitSignal(t, childEntered, "child request")
 	testkit.AwaitSignal(t, leafEntered, "leaf request")
-	leafAgent, leafTask := spawnedChild(t, childAgent, "leaf")
+	leafAgent, _ := spawnedChild(t, childAgent, "leaf")
 	childID, leafID = childAgent.ID(), leafAgent.ID()
 	if list := s.Background(); len(list) != 1 || list[0].ID != childID {
 		t.Fatalf("parent scope %+v", list)
@@ -539,7 +539,7 @@ func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 	if _, err = task.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if leafTask.Status() != work.Running {
+	if leafAgent.Snapshot().State != sdk.AgentRunning {
 		t.Fatal("parent canceled work it did not invoke")
 	}
 	close(release)
@@ -616,7 +616,7 @@ func TestShrinkingAgentLimitDuringInitializationRejectsPublication(t *testing.T)
 		}
 	}
 	firstAgent, first := spawnedChild(t, s, "child")
-	if len(s.Agents()) != 2 || first.Status() != work.Running {
+	if len(s.Agents()) != 2 || firstAgent.Snapshot().State != sdk.AgentRunning {
 		t.Fatal("limit shrink published or preempted a child")
 	}
 	// The full limit refuses the third spawn before it registers, and the
@@ -790,17 +790,17 @@ func TestSpawnedChildTaskAndSessionLifetimes(t *testing.T) {
 			}
 			testkit.AwaitSignal(t, parentEntered, "parent model after spawn")
 			testkit.AwaitSignal(t, childEntered, "child model")
-			_, childTask := spawnedChild(t, s, "child")
+			childSession, childTask := spawnedChild(t, s, "child")
 			close(finishParent)
 			if _, err = parentTask.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if lifetime == work.RunLifetime {
-				if _, err = childTask.Wait(ctx); !errors.Is(err, context.Canceled) || childTask.Status() != work.Canceled {
-					t.Fatalf("task-owned child status=%s err=%v", childTask.Status(), err)
+				if _, err = childTask.Wait(ctx); !errors.Is(err, context.Canceled) || childSession.Snapshot().State != sdk.AgentStopped {
+					t.Fatalf("task-owned child status=%s err=%v", childSession.Snapshot().State, err)
 				}
 			} else {
-				if childTask.Status() != work.Running {
+				if childSession.Snapshot().State != sdk.AgentRunning {
 					t.Fatal("session-owned child stopped with parent")
 				}
 				close(releaseChild)
@@ -1085,7 +1085,7 @@ func TestConfigureRejectsTaskAndDeliveryCallbackPatches(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				if _, err := task.Wait(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) || task.Status() != work.Failed {
+				if _, err := task.Wait(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) || s.Snapshot().State != sdk.AgentFailed {
 					t.Fatalf("Configure patch error = %v; want rejected %s", err, tc.name)
 				}
 				definition := s.Definition()

@@ -139,7 +139,7 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 			return fmt.Errorf("session %q checkpoint %d is invalid", id, i+1)
 		}
 		if i == 0 {
-			if c.Agent == nil || c.Agent.ID != id || len(entry.Recipe) == 0 {
+			if c.Agent == nil || c.Agent.ID != id || c.Agent.State == "" || len(entry.Recipe) == 0 {
 				return fmt.Errorf("session %q has an invalid initial checkpoint", id)
 			}
 			saved.Recipe = entry.Recipe
@@ -149,7 +149,7 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 			if (agent.ID == id) != (agent.ParentID == "") {
 				return fmt.Errorf("session %q: invalid parent for agent %q", id, agent.ID)
 			}
-			if err := agent.ValidateForkKind(); err != nil {
+			if err := agent.ValidateDefinitionPath(); err != nil {
 				return err
 			}
 			if !options.includesContext(agent.ID) {
@@ -161,14 +161,14 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 			index := slices.IndexFunc(saved.State.Agents, func(a sdk.AgentCheckpoint) bool { return a.ID == agent.ID })
 			if index == -1 {
 				saved.State.Agents = append(saved.State.Agents, agent)
-			} else if saved.State.Agents[index].Status != sdk.AgentDeleted {
+			} else if saved.State.Agents[index].State != sdk.AgentDeleted {
 				previous := saved.State.Agents[index]
-				if agent.ForkKind != previous.ForkKind {
-					return fmt.Errorf("session %q: fork kind changed for agent %q", id, agent.ID)
+				if !slices.Equal(agent.DefinitionPath, previous.DefinitionPath) {
+					return fmt.Errorf("session %q: definition path changed for agent %q", id, agent.ID)
 				}
 				agent.Messages = previous.Messages
-				if agent.Status == "" {
-					agent.Status, agent.RunStatus = previous.Status, previous.RunStatus
+				if agent.State == "" {
+					agent.State, agent.Task = previous.State, previous.Task
 				}
 				if agent.Binding == nil {
 					agent.Binding = previous.Binding
@@ -180,10 +180,10 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 			}
 		}
 		for _, agent := range c.CreatedAgents {
-			if agent.ID == id || agent.ParentID == "" {
+			if agent.ID == id || agent.ParentID == "" || agent.State == "" {
 				return fmt.Errorf("session %q: invalid created child %q", id, agent.ID)
 			}
-			if err := agent.ValidateForkKind(); err != nil {
+			if err := agent.ValidateDefinitionPath(); err != nil {
 				return err
 			}
 			if !options.includesContext(agent.ID) {
@@ -197,7 +197,7 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 				return fmt.Errorf("session %q deletes an unknown agent %q", saved.ID, id)
 			}
 			agent := &saved.State.Agents[index]
-			agent.Status, agent.RunStatus, agent.Messages = sdk.AgentDeleted, "", nil
+			agent.State, agent.Task, agent.Messages = sdk.AgentDeleted, nil, nil
 		}
 		if c.Context != nil {
 			index := slices.IndexFunc(saved.State.Agents, func(a sdk.AgentCheckpoint) bool { return a.ID == c.Context.AgentID })
@@ -205,7 +205,7 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 				return fmt.Errorf("session %q has context for an unknown agent", id)
 			}
 			agent := &saved.State.Agents[index]
-			if agent.Status != sdk.AgentDeleted {
+			if agent.State != sdk.AgentDeleted {
 				if c.Context.Replace {
 					agent.Messages = nil
 				}
@@ -266,12 +266,8 @@ func (s *Saved) Interrupt() []sdk.Checkpoint {
 		}
 	}
 	for i, agent := range s.State.Agents {
-		if agent.RunStatus != work.Running && agent.Status != sdk.AgentRunning {
+		if !agent.InterruptTask() {
 			continue
-		}
-		agent.RunStatus = work.Interrupted
-		if agent.Status == sdk.AgentRunning {
-			agent.Status = sdk.AgentIdle
 		}
 		s.State.Agents[i] = agent
 		agent.Messages = nil

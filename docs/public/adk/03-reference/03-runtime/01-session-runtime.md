@@ -35,7 +35,11 @@ Each declared child needs a model, name, and description. Sibling names must be 
 
 `Session.Wait` returns the target's latest result once its subtree settles. Canceling the wait context ends only that wait. `Session.Cancel` closes admission and requests shutdown. `Session.Close` also waits for subtree cleanup. Closing the root releases shared resources.
 
-`Session.Snapshot()` reports lifecycle status and the activities currently in progress. A running task can report both `AgentActivityRunningTask` and `AgentActivityReadingInbox` at a delivery boundary. A host can also peek at the inbox during a model call, so a snapshot can show both inbox and model activity. Each kind appears once in `AgentSnapshot.Activities`, in sorted order. Use `Session.Observe` to be notified when a snapshot may have changed. Activity is live information, so checkpoints do not store it.
+`Session.Snapshot().State` is the lifecycle state for the session and its active task. See [agent states](../../02-architecture/01-overview/01-agents.md#agent-states) for all values. `Session.Stop` ends the active task and leaves the session stopped until an explicit `Start`. The host can edit the conversation or update configuration while stopped. Finishing an edit leaves the session stopped.
+
+`AgentSnapshot.Activities` reports operations that can overlap. A running task can read its inbox at a delivery boundary. A host can also peek at the inbox during a model call, so a snapshot can show both inbox and model activity. Each kind appears once, in sorted order. Use `Session.Observe` to be notified when a snapshot may have changed.
+
+The task receipt records the result and why the assignment ended. Refusal, content blocking, and model or output limits end the attempt and allow a later task. A runtime failure such as a failed checkpoint fences the session in `AgentFailed`.
 
 ## Model requests
 
@@ -52,25 +56,23 @@ Use `Session.RegisterSystemNotice` for continuously changing state, such as a ta
 `Session.History` returns an immutable snapshot of the working conversation. `Session.EditContext` lets the application edit it while idle. During a model call, the context hooks can edit it before generation. Set `SessionConfig.TranscriptDir` to record original messages and edits for inspection.
 
 Applications can persist checkpoints and use `sdk.RestoreSession` to rebind
-saved conversations to agent definitions. The restore state includes retained
-run status. An interrupted run is reported by `Session.Wait` as `ErrRunInterrupted`,
-and the application decides when to start new work. An agent stopped before
-shutdown still requires an explicit start. A checkpoint with `DeletedAgents`
-records removal of the whole subtree in one transition. A metadata update with
-an empty agent status preserves the last recoverable lifecycle and run status.
+saved conversations to agent definitions. A checkpoint records the recoverable
+session state and the current or latest task. When recovery finds a running task,
+it restores the session to idle and records the interruption. `Session.Wait`
+then returns `ErrTaskInterrupted`. An agent stopped before shutdown still
+requires an explicit start. A checkpoint with `DeletedAgents` records removal
+of the whole subtree in one transition. A metadata update with an empty agent
+state preserves the last recoverable state and task receipt.
 
-Every agent checkpoint includes `fork_kind`. It identifies the definition used
-to restore or inspect the agent. Each fork stays a child of the agent that
-created it. A fork of a fork keeps its definition origin.
+Every agent checkpoint includes `definition_path`, the sequence of declared
+subagent names from the root definition. An empty path selects the root
+definition. A fork copies the source agent's settings and definition path at
+creation and becomes its child. On restore, a fork uses its own saved binding
+when a host provides one. SDK hosts with programmatically changed definitions
+can supply a checkpoint binding and a restore resolver to recover those
+definitions.
 
-| Value | Definition origin |
-| --- | --- |
-| `none` | The ordinary root or a declared child. |
-| `root_definition` | A fork using the root definition. |
-| `child_definition` | A fork using a named child definition. |
-
-Saved state from before this schema change needs a new session and checkpoint
-journal. A missing or unknown kind is rejected on restore.
+Journals created before this schema change require a new session.
 
 ## Workspace
 

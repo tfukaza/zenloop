@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
-
 	"github.com/tfukaza/zenloop/sdk/internal/checkpoint"
 
 	"github.com/tfukaza/zenloop/sdk/capability"
@@ -16,46 +14,46 @@ import (
 	"github.com/tfukaza/zenloop/sdk/internal/scheduler"
 	"github.com/tfukaza/zenloop/sdk/internal/subagents"
 	"github.com/tfukaza/zenloop/sdk/internal/telemetry"
-	"github.com/tfukaza/zenloop/sdk/internal/workspaceview"
+	"github.com/tfukaza/zenloop/sdk/internal/view"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
 
-// Session is one live agent and its retained conversation.
+// Session is an instance of an agent
 type Session struct {
 	runtime     *sessionRuntime // Reference to global runtime
 	id          string          // Session ID
 	parentID    string          // Parent session ID
 	instruction string          // Initial agent instruction
+	mu          sync.Mutex
 
-	forkKind   ForkKind
-	recordOnly bool
-
-	lifetime  agentlifetime.Lifetime
+	lifecycle agentlifetime.Lifetime // Cancellation, in-flight work, and cleanup completion.
 	telemetry telemetry.Agent
-	fileView  workspaceview.Cache
 
-	// With both locks held, the runtime lock comes first.
-	mu               sync.Mutex
-	state            lifecycle.State // Current state of the agent session
-	currentTask      *sessionTask    // Currently running task, nil if no active task
-	reserved         bool            // An operation holds exclusive access outside a running task.
-	activities       map[AgentActivity]int
-	definition       agentDefinitionState
-	conversation     agentConversation
-	delivery         agentDelivery
-	runtimeContext   agentRuntimeContext
+	activities map[AgentActivity]int // Dictionary of currently ongoing activities
+
+	state              AgentState   // Current state of the agent session
+	baseState          AgentState   // State to return to after an operation.
+	activeTask         *sessionTask // Currently active task
+	finishedTask       *sessionTask // Most recent completed task.
+	backgroundToolRuns []*ToolRun   // Currently running background tools
+
+	configuration agentConfiguration // Static configuration of the agent
+	conversation  agentConversation  // Context window
+	workQueue     agentWorkQueue     // Queue for incoming jobs like reading inbox
+	agentContext  agentContext       // Metadata about the session and agent, such as agent ID
+
+	cleanup agentCleanup // Coordinates cleanup state and events
+
 	sessionCallbacks []*SessionCallbacks
 
-	// Guarded by runtime.mu.
-	invoked []*ToolRun
-	cleanup agentCleanup
+	views view.Agent
 }
 
 // newNode creates an unassigned agent that is not yet published.
 func newNode(s *sessionRuntime, parentID, id string, parentCtx context.Context) *Session {
-	return &Session{runtime: s, parentID: parentID, id: id, lifetime: agentlifetime.New(parentCtx), forkKind: ForkNone}
+	return &Session{state: AgentUnassigned, runtime: s, parentID: parentID, id: id, lifecycle: agentlifetime.New(parentCtx)}
 }
 
 // ID returns the immutable readable identity of this runtime instance.
@@ -120,14 +118,14 @@ type SessionConfig struct {
 	TranscriptDir string
 	QueueLimits   QueueLimits
 	Messaging     messaging.Broker
-	Delivery      DeliveryConfig
+	WorkQueue     WorkQueueConfig
 	WorkLimits    WorkLimits
 }
 
 // sessionRuntime is an in-process task context. Its backend context, rather than a
 // request or Wait context, owns the lifetime of its background work. Do not copy.
 type sessionRuntime struct {
-	managedPaths workspaceview.Registry
+	managedPaths view.WorkspaceRegistry
 	checkpoint   *checkpoint.Sink[Checkpoint]
 	hibernation  HibernationConfig
 
@@ -153,10 +151,10 @@ type sessionRuntime struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	mu              sync.Mutex
-	closed          bool
+	shutdownStarted bool
 	root            *Session
 	limits          QueueLimits
-	delivery        DeliveryConfig
+	workQueueConfig WorkQueueConfig
 	broker          messaging.Broker
 
 	inFlightWork sync.WaitGroup
@@ -177,7 +175,7 @@ func RestoreSession(backendCtx context.Context, root *Agent, cfg SessionConfig, 
 		return nil, &ConfigError{fmt.Errorf("restore requires a saved root agent")}
 	}
 	for _, agent := range state.Agents {
-		if err := agent.ValidateForkKind(); err != nil {
+		if err := agent.ValidateDefinitionPath(); err != nil {
 			return nil, &ConfigError{err}
 		}
 	}
@@ -208,8 +206,8 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 	if err != nil {
 		return nil, &ConfigError{err}
 	}
-	delivery := cfg.Delivery
-	delivery.Limits, err = delivery.Limits.resolve()
+	workQueueConfig := cfg.WorkQueue
+	workQueueConfig.Limits, err = workQueueConfig.Limits.resolve()
 	if err != nil {
 		return nil, &ConfigError{err}
 	}
@@ -225,7 +223,7 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 		}
 	}
 	ctx, cancel := context.WithCancel(backendCtx)
-	s := &sessionRuntime{tracing: cfg.Tracing, logger: cfg.Logger, done: make(chan struct{}), policy: cfg.Policy.Clone(), files: files, docsRoot: cfg.DocsRoot, id: identity.Opaque(), ctx: ctx, cancel: cancel, limits: limits, delivery: delivery, workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
+	s := &sessionRuntime{tracing: cfg.Tracing, logger: cfg.Logger, done: make(chan struct{}), policy: cfg.Policy.Clone(), files: files, docsRoot: cfg.DocsRoot, id: identity.Opaque(), ctx: ctx, cancel: cancel, limits: limits, workQueueConfig: workQueueConfig, workLimits: workLimits, transcriptDir: cfg.TranscriptDir, agentIndex: make(map[string]*Session)}
 	s.managedPaths.ReserveHost(cfg.ManagedPaths)
 	var reserveIDs func(context.Context, int) ([]string, error)
 	if cfg.Messaging != nil {
@@ -261,7 +259,7 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 	s.agents = []*Session{a}
 	s.agentIndex[a.id] = a
 	if saved != nil {
-		if saved.Agents[0].Status == AgentDeleted {
+		if saved.Agents[0].State == AgentDeleted {
 			return nil, fmt.Errorf("saved root agent was deleted")
 		}
 		if err := a.restoreCheckpoint(saved.Agents[0]); err != nil {
@@ -278,8 +276,8 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 		if err := agent.openTranscript(cfg.TranscriptDir); err != nil {
 			return nil, err
 		}
-		if s.broker != nil && agent.state != lifecycle.Failed {
-			agent.delivery.inbox, err = s.broker.Register(ctx, agent.id)
+		if s.broker != nil && agent.state != AgentFailed {
+			agent.workQueue.inbox, err = s.broker.Register(ctx, agent.id)
 			if err != nil {
 				return nil, err
 			}
@@ -292,9 +290,9 @@ func openSession(backendCtx context.Context, root *Agent, cfg SessionConfig, sav
 	}
 	s.ctx, s.trace = cfg.Tracing.StartTrace(s.ctx, a.id)
 	for _, agent := range s.agents {
-		agent.lifetime.Context = tracing.WithContext(agent.lifetime.Context, tracing.Context(s.ctx))
-		agent.lifetime.Context = agent.telemetry.Start(agent.lifetime.Context, s.tracing, agent.id, "")
-		if agent.delivery.inbox != nil {
+		agent.lifecycle.Context = tracing.WithContext(agent.lifecycle.Context, tracing.Context(s.ctx))
+		agent.lifecycle.Context = agent.telemetry.Start(agent.lifecycle.Context, s.tracing, agent.id, "")
+		if agent.workQueue.inbox != nil {
 			s.watchInbox(agent)
 		}
 	}

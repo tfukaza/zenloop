@@ -103,7 +103,7 @@ func TestAsyncRunRetentionAndWaitIsolation(t *testing.T) {
 	}
 	testkit.AwaitSignal(t, entered, "provider entry") // Start returned before provider completion.
 	roster := s.Agents()
-	if len(roster) != 1 || roster[0].ID != rootID || roster[0].Status != sdk.AgentRunning || s.Closed() {
+	if len(roster) != 1 || roster[0].ID != rootID || roster[0].State != sdk.AgentRunning || s.Closed() {
 		t.Fatal("incorrect active roster")
 	}
 	roster[0].Name = "changed"
@@ -115,7 +115,7 @@ func TestAsyncRunRetentionAndWaitIsolation(t *testing.T) {
 	if _, err := s.Wait(waitCtx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("wait: %v", err)
 	}
-	if s.Snapshot().Status != sdk.AgentRunning {
+	if s.Snapshot().State != sdk.AgentRunning {
 		t.Fatal("wait canceled work")
 	}
 	if err := s.Start("rejected"); !errors.Is(err, sdk.ErrBusy) {
@@ -126,7 +126,7 @@ func TestAsyncRunRetentionAndWaitIsolation(t *testing.T) {
 	if err != nil || first.Text != "first" {
 		t.Fatalf("result: %+v %v", first, err)
 	}
-	if s.Snapshot().Status != sdk.AgentIdle || s.ID() != rootID {
+	if s.Snapshot().State != sdk.AgentIdle || s.ID() != rootID {
 		t.Fatal("root not retained idle")
 	}
 	if err := s.StartInput(sdk.UserMessage{Text: "invalid", Content: []model.ContentPart{{Text: "also invalid"}}}); err == nil {
@@ -158,7 +158,7 @@ func TestSessionCloseAfterBrokerClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.NewScriptedModel(t, "root")}}, sdk.SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: t.TempDir(), Messaging: b, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.NewScriptedModel(t, "root")}}, sdk.SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: t.TempDir(), Messaging: b, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

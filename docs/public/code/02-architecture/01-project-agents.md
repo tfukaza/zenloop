@@ -14,6 +14,11 @@ call `wait_agent` when it needs to join the child. The child sends its final
 answer to its direct parent's conversation. It can then wait for another
 instruction or be closed or deleted according to `run_end`.
 
+An idle parent that has already run can resume automatically when a child
+replies. Set `resume_on_child_reply: false` on the parent agent to keep it idle
+while its history collects the answers. Team leads use this setting so the
+workflow can start them after the selected members finish.
+
 An agent reports `unassigned` before its first run, `running` during work, and
 `idle` once it can take another instruction. Stopping a run leaves its agent
 available for a later start. Closing or deleting an agent ends its subtree.

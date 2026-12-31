@@ -41,17 +41,17 @@ adapter against the embedded and Code broker contract.
 
 ## SDK delivery and configuration
 
-`SessionConfig.Delivery` is copied at construction and applies to every agent in
+`SessionConfig.WorkQueue` is copied at construction and applies to every agent in
 that session. The zero value preserves automatic delivery and idle wakeups.
-`Delivery.Limits` independently bounds each broker batch: zero fields select
+`WorkQueue.Limits` independently bounds each broker batch: zero fields select
 32 messages, 4 MiB of bodies and 4 MiB of rendered text. Negative values fail
 construction. `QueueLimits` bounds local submitted operations only; changing it
 does not change broker-delivery limits.
 
 ```go
-cfg.Delivery = sdk.DeliveryConfig{
+cfg.WorkQueue = sdk.WorkQueueConfig{
     DisableIdleWakeup: true,
-    Limits: sdk.DeliveryLimits{
+    Limits: sdk.WorkQueueLimits{
         MaxMessages: 8, MaxBytes: 32 << 10, MaxRenderedBytes: 40 << 10,
     },
 }

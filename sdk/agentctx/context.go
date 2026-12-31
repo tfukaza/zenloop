@@ -27,6 +27,9 @@ func (a RunEndAction) Valid() bool {
 // Runtime updates are applied at model-turn boundaries.
 type AgentParameters struct {
 	Images bool
+	// ResumeOnChildReply allows a child's answer to start a new run on an idle
+	// agent that has already run. Nil enables automatic resumption.
+	ResumeOnChildReply *bool
 	// RunEnd defaults to idle. Close and delete run after any final answer is recorded by the parent.
 	RunEnd           RunEndAction
 	SubagentLifetime work.Lifetime
@@ -40,8 +43,11 @@ type AgentParameters struct {
 	ToolTimeout          time.Duration
 }
 
-// Clone makes the mutable prompt selection independent of its owner.
+// Clone copies mutable settings.
 func (p AgentParameters) Clone() AgentParameters {
+	if p.ResumeOnChildReply != nil {
+		p.ResumeOnChildReply = new(*p.ResumeOnChildReply)
+	}
 	p.SystemPromptSections = slices.Clone(p.SystemPromptSections)
 	return p
 }

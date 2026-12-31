@@ -118,7 +118,7 @@ func TestPromptErrorsAndCancellationPreventProviderCall(t *testing.T) {
 			if cancelPrompt {
 				expectedStatus = sdk.AgentStopped
 			}
-			if s.History().Len() != 1 || s.Snapshot().Status != expectedStatus {
+			if s.History().Len() != 1 || s.Snapshot().State != expectedStatus {
 				t.Fatal("failed agent not retained")
 			}
 			if !cancelPrompt {

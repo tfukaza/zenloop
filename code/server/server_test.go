@@ -227,8 +227,8 @@ func TestStopAndShutdownCancelOwnedWork(t *testing.T) {
 	s.mu.Lock()
 	live := s.sessions[session.ID].session
 	s.mu.Unlock()
-	if _, err := live.Wait(wait); !errors.Is(err, context.Canceled) || live.Snapshot().Status != sdk.AgentStopped {
-		t.Fatalf("stop: %v status=%s", err, live.Snapshot().Status)
+	if _, err := live.Wait(wait); !errors.Is(err, context.Canceled) || live.Snapshot().State != sdk.AgentStopped {
+		t.Fatalf("stop: %v status=%s", err, live.Snapshot().State)
 	}
 	if response := post(wait, route+"/start", `{"text":"resume"}`); response.Code != 202 {
 		t.Fatalf("resume: %d %s", response.Code, response.Body)
@@ -325,7 +325,7 @@ func TestProjectMessaging(t *testing.T) {
 	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
 	newBackend := func() *Server {
 		t.Helper()
-		cfg := testProjectConfig(t, "test", fakeModel{}, "session:\n  delivery: {disable_idle_wakeup: true}\n")
+		cfg := testProjectConfig(t, "test", fakeModel{}, "session:\n  work_queue: {disable_idle_wakeup: true}\n")
 		s, err := New(t.Context(), cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -606,7 +606,7 @@ func TestWorkerForkRestoresRootRecipeAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newConfig := strings.Replace(string(data), "root:\n", "root:\n  system_prompt: Parent only\n", 1)
+	newConfig := strings.Replace(string(data), "root:\n", "root:\n  system_prompt: Parent only\n  resume_on_child_reply: false\n", 1)
 	if err := os.WriteFile(project, []byte(newConfig), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +628,10 @@ func TestWorkerForkRestoresRootRecipeAndHistory(t *testing.T) {
 	if child.Parameters().SystemPrompt == restored.Parameters().SystemPrompt {
 		t.Fatal("restored branch inherited the updated parent recipe")
 	}
-	if child.Snapshot().Status != sdk.AgentUnassigned {
+	if !*child.Parameters().ResumeOnChildReply || *restored.Parameters().ResumeOnChildReply {
+		t.Fatal("restore lost the fork's original reply policy or the parent's reloaded policy")
+	}
+	if child.Snapshot().State != sdk.AgentUnassigned {
 		t.Fatal("restored fork started without an assignment")
 	}
 }

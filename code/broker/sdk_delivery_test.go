@@ -35,10 +35,10 @@ func historyText(messages model.List[model.Message]) string {
 	return text.String()
 }
 
-func deliverySession(t *testing.T, broker messaging.Broker, delivery sdk.DeliveryConfig, callbacks sdk.AgentCallbacks, m model.Model, tools ...tool.Tool) *sdk.Session {
+func deliverySession(t *testing.T, broker messaging.Broker, workQueue sdk.WorkQueueConfig, callbacks sdk.AgentCallbacks, m model.Model, tools ...tool.Tool) *sdk.Session {
 	t.Helper()
 	s, err := sdk.NewSession(t.Context(),
-		&sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: tools, Callbacks: callbacks}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker, Delivery: delivery})
+		&sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: tools, Callbacks: callbacks}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker, WorkQueue: workQueue})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +61,8 @@ func TestSDKRemoteManualDeliveryAndChannelControls(t *testing.T) {
 		return model.Response{}, errors.New("unexpected model call")
 	})
 	var allow atomic.Bool
-	sender := deliverySession(t, g.client(t), sdk.DeliveryConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{}, noModel)
-	receiver := deliverySession(t, g.client(t), sdk.DeliveryConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{
+	sender := deliverySession(t, g.client(t), sdk.WorkQueueConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{}, noModel)
+	receiver := deliverySession(t, g.client(t), sdk.WorkQueueConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{
 		ShouldDeliver: func(sdk.DeliveryContext) (bool, error) { return allow.Load(), nil },
 	}, noModel)
 	receipt, err := sender.Send(ctx, receiver.ID(), messaging.Outgoing{Body: "durable direct"})
@@ -108,7 +108,7 @@ func TestSDKRemoteManualDeliveryAndChannelControls(t *testing.T) {
 	if messages, err := receiver.PeekMessages(ctx, opts); err != nil || len(messages) != 0 {
 		t.Fatalf("discard left pending: %+v %v", messages, err)
 	}
-	if sender.History().Len() != 0 || receiver.History().Len() != 1 || receiver.Snapshot().Status != sdk.AgentUnassigned {
+	if sender.History().Len() != 0 || receiver.History().Len() != 1 || receiver.Snapshot().State != sdk.AgentUnassigned {
 		t.Fatal("broker operations changed unrelated history or created a task")
 	}
 }
@@ -121,7 +121,7 @@ func TestSDKRemoteWakePolicyAndBoundToolIdentity(t *testing.T) {
 	var receiverCalls atomic.Int32
 	suppressed := make(chan struct{}, 2)
 	requests := make(chan model.Request, 2)
-	receiver := deliverySession(t, g.client(t), sdk.DeliveryConfig{}, sdk.AgentCallbacks{
+	receiver := deliverySession(t, g.client(t), sdk.WorkQueueConfig{}, sdk.AgentCallbacks{
 		ShouldWake: func(c sdk.DeliveryContext) (bool, error) {
 			if !allow.Load() {
 				select {
@@ -140,7 +140,7 @@ func TestSDKRemoteWakePolicyAndBoundToolIdentity(t *testing.T) {
 		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "received"}), StopReason: model.Complete}, nil
 	}))
 	var calls atomic.Int32
-	sender := deliverySession(t, g.client(t), sdk.DeliveryConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{}, sdkDeliveryModel(func(_ context.Context, request model.Request) (model.Response, error) {
+	sender := deliverySession(t, g.client(t), sdk.WorkQueueConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{}, sdkDeliveryModel(func(_ context.Context, request model.Request) (model.Response, error) {
 		switch calls.Add(1) {
 		case 1:
 			if request.Tools().Len() != 1 || request.Tools().At(0).Name() != "send_dm" {
@@ -173,7 +173,7 @@ func TestSDKRemoteWakePolicyAndBoundToolIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	messages, err := receiver.PeekMessages(ctx, messaging.ReadOptions{MaxMessages: 2, MaxBytes: 1024})
-	if err != nil || len(messages) != 1 || messages[0].From != sender.ID() || receiver.Snapshot().Status != sdk.AgentUnassigned {
+	if err != nil || len(messages) != 1 || messages[0].From != sender.ID() || receiver.Snapshot().State != sdk.AgentUnassigned {
 		t.Fatalf("remote tool identity/suppression: %+v %v", messages, err)
 	}
 	allow.Store(true)
@@ -193,8 +193,8 @@ func TestSDKRemoteWakePolicyAndBoundToolIdentity(t *testing.T) {
 	if err := receiver.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if receiver.Snapshot().Status == sdk.AgentUnassigned {
-		t.Fatalf("remote wake status %s", receiver.Snapshot().Status)
+	if receiver.Snapshot().State == sdk.AgentUnassigned {
+		t.Fatalf("remote wake status %s", receiver.Snapshot().State)
 	}
 }
 
@@ -209,7 +209,7 @@ func TestSDKManualDeliveryTeardownJoinsRemoteAbort(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			entered := make(chan struct{})
-			s := deliverySession(t, client, sdk.DeliveryConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{
+			s := deliverySession(t, client, sdk.WorkQueueConfig{DisableIdleWakeup: true}, sdk.AgentCallbacks{
 				ShouldDeliver: func(c sdk.DeliveryContext) (bool, error) {
 					close(entered)
 					<-c.Done()
@@ -256,7 +256,7 @@ func TestSDKManualDeliveryTeardownJoinsRemoteAbort(t *testing.T) {
 			if _, err := other.CreateChannel(ctx, "shared-client-survives", messaging.ChannelOptions{}); err != nil {
 				t.Fatalf("SDK teardown closed the shared client: %v", err)
 			}
-			if s.History().Len() != 0 || s.Snapshot().Status != sdk.AgentUnassigned {
+			if s.History().Len() != 0 || s.Snapshot().State != sdk.AgentUnassigned {
 				t.Fatal("canceled manual delivery retained history or admitted a task")
 			}
 		})
@@ -383,7 +383,7 @@ func TestSDKRemoteDeferredPolicyStaysIdleAcrossSharedClientConsume(t *testing.T)
 				return model.Response{}, errors.New("unexpected sibling inference")
 			})},
 		}, sdk.SessionConfig{Tracing: provider, WorkingDir: t.TempDir(), Messaging: shared,
-			Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true},
+			WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true},
 		})
 	if err != nil {
 		t.Fatal(err)
@@ -404,7 +404,7 @@ func TestSDKRemoteDeferredPolicyStaysIdleAcrossSharedClientConsume(t *testing.T)
 	requests := make(chan model.Request, 1)
 	initialRead := make(chan struct{})
 	observed := initialReadBroker{Broker: shared, done: initialRead}
-	receiver := deliverySession(t, observed, sdk.DeliveryConfig{}, sdk.AgentCallbacks{
+	receiver := deliverySession(t, observed, sdk.WorkQueueConfig{}, sdk.AgentCallbacks{
 		ShouldDeliver: func(sdk.DeliveryContext) (bool, error) {
 			decisions.Add(1)
 			select {
@@ -431,7 +431,7 @@ func TestSDKRemoteDeferredPolicyStaysIdleAcrossSharedClientConsume(t *testing.T)
 	first := sent(t, producer, receiver.ID(), "first deferred", messaging.Normal)
 	awaitArrival(t, ctx, decided)
 	assertArrivalQuiet(t, ctx, decided)
-	if receiver.Snapshot().Status != sdk.AgentUnassigned || receiver.History().Len() != 0 || calls.Load() != 0 {
+	if receiver.Snapshot().State != sdk.AgentUnassigned || receiver.History().Len() != 0 || calls.Load() != 0 {
 		t.Fatal("deferred remote batch admitted work")
 	}
 	if n, err := sibling.DeliverPending(ctx); n != 1 || err != nil {
@@ -457,8 +457,8 @@ func TestSDKRemoteDeferredPolicyStaysIdleAcrossSharedClientConsume(t *testing.T)
 		t.Fatal(err)
 	}
 	assertArrivalQuiet(t, ctx, decided)
-	if decisions.Load() != 2 || calls.Load() != 1 || receiver.Snapshot().Status == sdk.AgentUnassigned {
-		t.Fatalf("unexpected post-arrival work: decisions=%d calls=%d status=%s", decisions.Load(), calls.Load(), receiver.Snapshot().Status)
+	if decisions.Load() != 2 || calls.Load() != 1 || receiver.Snapshot().State == sdk.AgentUnassigned {
+		t.Fatalf("unexpected post-arrival work: decisions=%d calls=%d status=%s", decisions.Load(), calls.Load(), receiver.Snapshot().State)
 	}
 }
 

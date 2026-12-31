@@ -87,10 +87,11 @@ and does not enter conversation history.
 
 Each tool completion and each child's final answer is delivered once as an
 escaped `<background-result>` message. Child answers are attributed by agent ID. Delivery respects complete tool-call/result units
-and context-editing scopes. An active agent sees the completion at a safe boundary;
-an idle agent can start another run in response. A `RecordOnly` child still
-delivers its answer without waking an idle parent. Several available results
-can be delivered together.
+and context-editing scopes. An active agent sees the completion at a safe
+boundary. By default, an idle parent that has already run can resume when a
+child replies. Set the parent's `AgentParameters.ResumeOnChildReply` to
+`new(false)` to record answers while keeping it idle. Several available
+results can be delivered together.
 
 Explicit cancellation suppresses automatic continuation until a new explicit
 start. Work follows its configured lifetime independently. Failed histories are

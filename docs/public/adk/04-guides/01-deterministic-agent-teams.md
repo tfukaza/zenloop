@@ -21,11 +21,13 @@ When every request needs one risk review and one validation review, host code
 can choose those delegates directly. `PrepareChildren` selects declared
 `Agent.Subagents` recipes and creates separate conversations in request order.
 An oversized or invalid batch fails before publishing any children.
+Set the lead definition's `Parameters.ResumeOnChildReply` to `new(false)`
+before creating its session.
 
 ```go
 children, err := root.PrepareChildren(
-    sdk.SpawnRequest{Name: "risk_reviewer", Instruction: "Identify risks.", RecordOnly: true},
-    sdk.SpawnRequest{Name: "validation_reviewer", Instruction: "Propose checks.", RecordOnly: true},
+    sdk.SpawnRequest{Name: "risk_reviewer", Instruction: "Identify risks."},
+    sdk.SpawnRequest{Name: "validation_reviewer", Instruction: "Propose checks."},
 )
 if err != nil {
     return err
@@ -38,10 +40,9 @@ result, err := root.Wait(ctx)
 
 `workflow.StartTeam` calls `Start("")` on each child to run its prepared
 instruction, waits for those runs, and then starts the lead. The lead records
-any queued answers before its first model call. `RecordOnly` allows the parent to collect answers without waking an idle
-lead early. This matters when the lead already has a conversation from a
-previous assignment. Reports arrive through the parent's history in delivery
-order.
+any queued answers before its first model call. With automatic resumption
+disabled, a lead reused from a previous assignment stays idle while it
+collects reports. The reports appear in the parent's history in delivery order.
 
 ## Waiting and follow-ups
 
@@ -64,9 +65,9 @@ if err != nil {
 fmt.Println(review.Text)
 ```
 
-The existing conversation is retained. Later child results also enter the parent's conversation.
-With `RecordOnly`, the host still decides when to start an idle parent.
-Repeated waits return retained results until further work completes. A later submission can start new work.
+The existing conversation is retained. Later child results also enter the
+parent's conversation. Repeated waits return retained results until further
+work completes. A later submission can start new work.
 
 ## Shutdown is separate from waiting for an answer
 

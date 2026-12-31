@@ -27,7 +27,7 @@
 | [Runtime](internal/runtime/) | Model-visible catalog keys, revisions, and rendering. The [SDK runtime catalog](runtime.go) publishes those revisions. |
 | [Request](internal/request/) and [prompt](internal/prompt/) | Model-facing tool declarations and system guidance. |
 | [Tools](internal/tools/), [provider bindings](internal/providerbinding/), [tool replay](internal/toolreplay/), and [tool schemas](internal/toolschema/) | Batch execution, discovery contracts, provider protocols, retained exposures, and schema validation. |
-| [Resources](internal/resources/) and [workspace views](internal/workspaceview/) | Skills and docs catalogs and scoped filesystem views. |
+| [Resources](internal/resources/) and [views](internal/view/) | Skills and docs catalogs and scoped agent views of the workspace. |
 | [Identity](internal/identity/) and [telemetry](internal/telemetry/) | Identity allocation and per-agent trace measurements. |
 
 [Integration tests](internal/integration/) cover the public entry points by

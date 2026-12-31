@@ -102,9 +102,9 @@ the configured shutdown begins. See [after a run ends](#after-a-run-ends).
 - **From a model turn**, `spawn_agent` creates and starts a child and returns its
   agent ID. The parent can keep running or call `wait_agent` to wait for that
   direct child. Its final answer arrives through the normal conversation path.
-- **For child-first workflows**, prepare the selected children with
-  `SpawnRequest.RecordOnly`. Their answers enter the parent history without
-  waking an idle parent, so the host can wait for the reviews and then start the
+- **For child-first workflows**, set `AgentParameters.ResumeOnChildReply` to
+  `new(false)` on the parent. Child answers enter its history while it stays
+  idle, so the host can wait for the reviews and then start the
   lead. See [deterministic orchestration](../../04-guides/01-deterministic-agent-teams.md).
 
 `WorkLimits.MaxSubagents` counts all retained children in the runtime tree,

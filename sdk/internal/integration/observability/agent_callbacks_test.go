@@ -150,7 +150,7 @@ func TestHookListsDeliveryGateAndObserverIsolation(t *testing.T) {
 					},
 				},
 			}
-			s := testkit.NewDeliverySession(t, &sdk.Agent{Name: "recipient", Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
+			s := testkit.NewDeliverySession(t, &sdk.Agent{Name: "recipient", Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, WorkQueue: sdk.WorkQueueConfig{DisableIdleWakeup: true}})
 			receipt := testkit.PublishDelivery(t, sender, s, "original", messaging.Normal)
 			saved, err := s.DeliverPending(ctx)
 			wantSaved, wantPending := 1, 0

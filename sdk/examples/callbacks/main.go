@@ -68,7 +68,7 @@ func run() error {
 		},
 	}, sdk.SessionConfig{Callbacks: sdk.SessionCallbacks{
 		AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) {
-			fmt.Printf("Task %s after %d model calls\n", c.Status, c.Result.ModelCalls)
+			fmt.Printf("Task %s ended after %d model calls (error %v)\n", c.TaskID, c.Result.ModelCalls, c.Err)
 		}},
 		AfterClose: []sdk.AfterCloseCallback{func(c sdk.SessionCloseContext) {
 			fmt.Printf("Session %s closed\n", c.AgentID)

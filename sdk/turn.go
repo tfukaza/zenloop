@@ -18,11 +18,10 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
-func (a *Session) executeTask(ctx context.Context, task *sessionTask, d *preparedDefinition, callbacks []BeforeTaskCallback, delivered bool) (result SessionResult, err error, canceled bool) {
-	started := time.Now()
+func (a *Session) executeTask(ctx context.Context, task *sessionTask, d *preparedDefinition, callbacks []BeforeTaskCallback, delivered bool) (result SessionResult, err error) {
 	a.emitWorkEvent(ctx, task.id, diagnosticEvent{Kind: tracing.EventTaskStart})
 	for _, before := range callbacks {
-		if err = before(TaskContext{Context: ctx, Agent: a.agentContext(d)}); err != nil {
+		if err = before(TaskContext{Context: ctx, Agent: a.agentMetadataSnapshot(d)}); err != nil {
 			err = fmt.Errorf("before task callback: %w", err)
 			break
 		}
@@ -33,25 +32,19 @@ func (a *Session) executeTask(ctx context.Context, task *sessionTask, d *prepare
 	if err == nil {
 		result, err = a.execute(ctx, task, delivered)
 	}
-	canceled = ctx.Err() != nil
-	if canceled {
+	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
 	err = errors.Join(err, a.flushTranscript())
 	if err != nil {
 		result.Text, result.Output = "", nil
 	}
-	if a.runtime.tracing != nil {
-		a.emitWorkEvent(ctx, task.id, diagnosticEvent{
-			Kind: tracing.EventTaskEnd, Duration: time.Since(started), Usage: result.Usage.Clone(),
-			ModelCalls: result.ModelCalls, ToolCalls: result.ToolCalls, Err: err,
-		})
-	}
-	return result, err, canceled
+
+	return result, err
 }
 
 func (a *Session) execute(ctx context.Context, task *sessionTask, delivered bool) (result SessionResult, taskErr error) {
-	definition := a.configuration()
+	definition := a.baselineDefinition()
 
 	emit := func(e diagnosticEvent) { a.emitWorkEvent(ctx, task.id, e) }
 	var turnPending bool
@@ -203,6 +196,12 @@ func (a *Session) execute(ctx context.Context, task *sessionTask, delivered bool
 			}
 			return result, &ProviderError{err}
 		}
+		// A terminal response may contain calls that will never execute. Keep
+		// its text without leaving unmatched calls in the next task's history.
+		calls := response.Message.ToolCalls()
+		if calls.Len() != 0 && !executesResponseCalls(definition, response, result.ModelCalls) {
+			responseMessage.Message = responseMessage.Message.WithToolCalls(nil).WithReplay(model.Replay{})
+		}
 		if appendErr := a.commitTransition(responseMessage, nil); appendErr != nil {
 			return result, appendErr
 		}
@@ -286,12 +285,12 @@ func (a *Session) execute(ctx context.Context, task *sessionTask, delivered bool
 }
 
 func (a *Session) configureTurn(ctx context.Context, run *sessionTask, call int) (*preparedDefinition, error) {
-	base := a.configuration()
+	base := a.baselineDefinition()
 	if base.callbacks.Configure == nil {
 		return base, ctx.Err()
 	}
 	defer a.beginActivity(AgentActivityConfiguring)()
-	patch, err := base.callbacks.Configure(ConfigurationContext{Context: ctx, Agent: a.agentContext(base), Definition: *base.definition(), ModelCall: call})
+	patch, err := base.callbacks.Configure(ConfigurationContext{Context: ctx, Agent: a.agentMetadataSnapshot(base), Definition: *base.definition(), ModelCall: call})
 	if err != nil {
 		return nil, fmt.Errorf("configure callback: %w", err)
 	}
@@ -318,7 +317,7 @@ func (a *Session) prepareContext(ctx context.Context, run *sessionTask, call int
 		var err error
 		out, err = func() (ContextPreparation, error) {
 			defer expire()
-			return definition.callbacks.PrepareContext(ModelCallContext{Context: ctx, Agent: a.agentContext(definition), ModelCall: call, Editor: editor})
+			return definition.callbacks.PrepareContext(ModelCallContext{Context: ctx, Agent: a.agentMetadataSnapshot(definition), ModelCall: call, Editor: editor})
 		}()
 		if err != nil {
 			return out, fmt.Errorf("prepare context callback: %w", err)
@@ -370,7 +369,7 @@ func (a *Session) manageContext(ctx context.Context, task *sessionTask, call int
 			return now.Deferred() && now.ExposureVersion() == exposure.Definition.ExposureVersion()
 		}
 	}
-	c := ContextManagementContext{Context: ctx, Agent: a.agentContext(d), runID: task.id, ModelCall: call, Request: request, Window: a.ContextWindow(), RequestOnlyMessages: notices, Previous: previous, recordUsage: record, Editor: editor, baseSystemPrompt: base,
+	c := ContextManagementContext{Context: ctx, Agent: a.agentMetadataSnapshot(d), runID: task.id, ModelCall: call, Request: request, Window: a.ContextWindow(), RequestOnlyMessages: notices, Previous: previous, recordUsage: record, Editor: editor, baseSystemPrompt: base,
 		currentToolExposure: currentToolExposure,
 		prepareWindow: func(window ContextWindow) (*model.PreparedRequest, error) {
 			if err := editor.apply(func() error { return nil }); err != nil {
@@ -416,7 +415,7 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 				}
 				after(ModelResultContext{
 					ModelRequestContext: ModelRequestContext{
-						Context: ctx, Agent: a.agentContext(d), ModelCall: call, Request: request,
+						Context: ctx, Agent: a.agentMetadataSnapshot(d), ModelCall: call, Request: request,
 					},
 					Response: snapshot, Invoked: invoked, Err: err,
 				})
@@ -424,7 +423,7 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 		}()
 	}
 	for _, before := range d.callbacks.BeforeModel {
-		if err = before(ModelRequestContext{Context: ctx, Agent: a.agentContext(d), ModelCall: call, Request: request}); err != nil {
+		if err = before(ModelRequestContext{Context: ctx, Agent: a.agentMetadataSnapshot(d), ModelCall: call, Request: request}); err != nil {
 			err = fmt.Errorf("before model callback: %w", err)
 			break
 		}
@@ -467,7 +466,7 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 	if err == nil {
 		err = validateResponse(response)
 	}
-	if err == nil && response.Message.ToolCalls().Len() > 0 {
+	if err == nil && executesResponseCalls(d, response, call) {
 		calls := make([]model.ToolCall, response.Message.ToolCalls().Len())
 		for i, call := range response.Message.ToolCalls().All() {
 			calls[i] = call
@@ -485,6 +484,11 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 		response.Message = response.Message.WithToolCalls(calls)
 	}
 	return response, err, invoked
+}
+
+func executesResponseCalls(d *preparedDefinition, response model.Response, modelCall int) bool {
+	return response.StopReason == model.ToolCalls &&
+		(modelCall < d.parameters.MaxModelCalls || d.outputSchema != nil && hasSubmission(response.Message.ToolCalls()))
 }
 
 // validateResponse rejects malformed primary output before observers or history see it.
@@ -539,7 +543,7 @@ func (a *Session) taskBoundary(ctx context.Context, task *sessionTask, all bool,
 			return false, nil
 		}
 		a.mu.Lock()
-		pending := len(a.delivery.pending) > 0 || len(a.delivery.completions) > 0
+		pending := len(a.workQueue.pending) > 0 || len(a.workQueue.completions) > 0
 		a.mu.Unlock()
 		if !pending {
 			return false, nil
@@ -558,7 +562,7 @@ func (a *Session) tryEndTask(ctx context.Context, task *sessionTask, definition 
 	}
 	defer a.beginActivity(AgentActivityReviewingResult)()
 	candidate = candidate.clone()
-	decision, err := callback(TaskReviewContext{Context: ctx, Agent: a.agentContext(definition),
+	decision, err := callback(TaskReviewContext{Context: ctx, Agent: a.agentMetadataSnapshot(definition),
 		Messages: a.History(), Result: candidate})
 	if ctx.Err() != nil {
 		return false, nil, ctx.Err()

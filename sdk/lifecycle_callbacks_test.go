@@ -17,7 +17,6 @@ import (
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
-	"github.com/tfukaza/zenloop/sdk/work"
 
 	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
@@ -62,7 +61,7 @@ func TestLifecycleCallbackOrderAndSnapshots(t *testing.T) {
 		}},
 		AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) {
 			order = append(order, "after-task")
-			if c.Status != work.Completed || c.Err != nil || c.Result.Text != "answer" {
+			if c.Err != nil || c.Result.Text != "answer" {
 				t.Errorf("outcome: %+v", c)
 			}
 			c.Result.Text = "changed"
@@ -241,8 +240,8 @@ func TestAfterModelObservesProviderAndValidationFailure(t *testing.T) {
 
 func TestAfterTaskJoinsAndFreezesOutcome(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
-	var status work.Status
-	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) { status = c.Status; close(entered); <-release }}}})
+	var receipt sdk.TaskReceipt
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) { receipt = c.TaskReceipt; close(entered); <-release }}}})
 	defer func() {
 		select {
 		case <-release:
@@ -263,8 +262,8 @@ func TestAfterTaskJoinsAndFreezesOutcome(t *testing.T) {
 	}
 	close(release)
 	result, err := task.Wait(t.Context())
-	if err != nil || result.Text != "done" || status != work.Completed || task.Status() != status {
-		t.Fatalf("result=%+v err=%v observed=%s stored=%s", result, err, status, task.Status())
+	if err != nil || result.Text != "done" || receipt.Err != nil || receipt.TaskID != task.ID() || receipt.Result.Text != result.Text {
+		t.Fatalf("result=%+v err=%v receipt=%+v", result, err, receipt)
 	}
 }
 

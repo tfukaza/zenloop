@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"sync"
-
-	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
+	"sync/atomic"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -32,31 +30,32 @@ func (r SessionResult) clone() SessionResult {
 	return r
 }
 
-func terminalStatus(err error, canceled bool) work.Status {
-	if err == nil {
-		return work.Completed
-	}
-	if canceled {
-		return work.Canceled
-	}
-	return work.Failed
+// TaskReceipt is the immutable outcome of one assignment once the session
+// has finished it. A receipt carries the result and any reason it ended early.
+type TaskReceipt struct {
+	TaskID string
+	Result SessionResult
+	Err    error
 }
 
-// sessionTask owns one stretch of execution and the latest result within a
-// session. Its identity stays inside the executor and diagnostic events.
+func (r TaskReceipt) clone() TaskReceipt {
+	r.Result = r.Result.clone()
+	return r
+}
+
+// sessionTask binds execution and waiters to one assignment. The owning
+// session controls live transitions and publishes the final receipt once.
 type sessionTask struct {
 	traceReady    chan struct{}
 	traceIdentity tracing.SpanContext
 	runEnd        agentctx.RunEndAction
 	ctx           context.Context
-	owner         *Session
+	owner         atomic.Pointer[Session]
 	info          work.Info
 	id            string
 	cancel        context.CancelFunc
 	done          chan struct{}
-	mu            sync.Mutex
-	result        SessionResult
-	err           error
+	receipt       TaskReceipt // Published by closing done.
 }
 
 func (r *sessionTask) ID() string { return r.id }
@@ -64,31 +63,22 @@ func (r *sessionTask) ID() string { return r.id }
 func (r *sessionTask) AgentID() string { return r.info.AgentID }
 
 func (r *sessionTask) Cancel() {
-	r.mu.Lock()
-	owner := r.owner
-	r.mu.Unlock()
-	if owner != nil {
-		owner.mu.Lock()
-		if owner.activeTaskLocked() == r {
-			owner.stopTaskLocked(r)
-		}
-		owner.mu.Unlock()
+	owner := r.owner.Load()
+	if owner == nil {
 		return
 	}
-	r.cancel()
+	owner.mu.Lock()
+	if owner.activeTask == r {
+		owner.stopTaskLocked(r)
+	}
+	owner.mu.Unlock()
+	owner.runtime.notifyObservers()
 }
 
 func (r *sessionTask) Done() <-chan struct{} { return r.done }
 
-func (r *sessionTask) Status() work.Status {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.info.Status
-}
-
-// Wait includes work consumed at text or structured completion boundaries.
-// Wait cancellation affects only this waiter. Repeated waits return the retained
-// result. On wait cancellation, no partial result is published.
+// Wait returns the retained receipt once the task is complete. Its context
+// limits waiting only.
 func (r *sessionTask) Wait(ctx context.Context) (SessionResult, error) {
 	select {
 	case <-r.done:
@@ -99,30 +89,18 @@ func (r *sessionTask) Wait(ctx context.Context) (SessionResult, error) {
 			return SessionResult{}, ctx.Err()
 		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	result := r.result
-	result = result.clone()
-	return result, r.err
+	return r.receipt.Result.clone(), r.receipt.Err
 }
 
-func (r *sessionTask) finish(result SessionResult, err error, canceled bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	result = result.clone()
-	r.result, r.err = result, err
-	r.owner = nil
-	r.info.Status = terminalStatus(err, canceled)
+// finishTaskLocked publishes the receipt under the session lock. Task
+// completion is signaled after the result has been handed to the parent.
+func (a *Session) finishTaskLocked(task *sessionTask, receipt TaskReceipt) {
+	task.receipt = receipt.clone()
+	task.owner.Store(nil)
+	a.activeTask, a.finishedTask = nil, task
 }
 
-// Snapshot returns background identity and retained execution status.
-func (r *sessionTask) Snapshot() work.Info {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.info
-}
-
-// Stop requests cancellation of the current run and leaves the session available
+// Stop requests cancellation of the current task and leaves the session available
 // for another Start. Use Cancel to shut down the session.
 func (a *Session) Stop() {
 	a.mu.Lock()
@@ -134,38 +112,35 @@ func (a *Session) Stop() {
 }
 
 func (a *Session) stopTaskLocked(task *sessionTask) {
-	if a.state == lifecycle.Open {
-		a.state = lifecycle.Stopping
+	if a.state.admit(actionStop) != nil {
+		return
+	}
+	if a.state == AgentRunning {
+		a.setStateLocked(AgentStopping)
 	}
 	task.cancel()
 }
 
-func (a *Session) runStatusLocked() work.Status {
-	if task := a.currentTask; task != nil {
-		return task.Status()
+func (a *Session) activeTaskLocked() *sessionTask { return a.activeTask }
+
+func (a *Session) latestTaskLocked() *sessionTask {
+	if a.activeTask != nil {
+		return a.activeTask
 	}
-	return ""
+	return a.finishedTask
 }
 
-// activeTaskLocked returns the task only while it owns execution.
-func (a *Session) activeTaskLocked() *sessionTask {
-	if task := a.currentTask; a.runStatusLocked() == work.Running {
-		return task
-	}
-	return nil
-}
-
-// Wait waits for the current run and the session's subtree to settle. It returns
+// Wait waits for the current task and the session's subtree to settle. It returns
 // the latest result available in this session. Canceling ctx affects the wait.
 func (a *Session) Wait(ctx context.Context) (SessionResult, error) {
 	if ctx == nil {
 		return SessionResult{}, errNilContext
 	}
 	a.mu.Lock()
-	task := a.currentTask
+	task := a.latestTaskLocked()
 	a.mu.Unlock()
 	if task == nil {
-		if a.Snapshot().Status == AgentDeleted {
+		if a.Snapshot().State == AgentDeleted {
 			return SessionResult{}, ErrAgentDeleted
 		}
 		return SessionResult{}, ErrNotStarted
@@ -174,7 +149,7 @@ func (a *Session) Wait(ctx context.Context) (SessionResult, error) {
 		return SessionResult{}, err
 	}
 	a.mu.Lock()
-	task = a.currentTask
+	task = a.latestTaskLocked()
 	a.mu.Unlock()
 	if task == nil {
 		return SessionResult{}, ErrAgentDeleted
