@@ -22,7 +22,7 @@ tests, and additional local microbenchmarks. No paid inference was used.
 **1. Internal history ownership is the first target.**
 
 [Agent execution](../../../sdk/turn.go) calls public `History()` for every generation.
-[messageList.messages](../../../sdk/message_list.go) deep-clones each message,
+[messageList.messages](../../../sdk/context_window.go) deep-clones each message,
 including every old tool result's byte slice. With a fixed-size result appended
 each round, the accumulated payload copied across requests grows quadratically
 with the number of rounds. This cost exists without any provider or HTTP.
@@ -182,7 +182,7 @@ limits. Do not add a file-content cache: edits must be visible. Streaming `grep`
 would also need to preserve whole-file binary rejection, so it is not a trivial
 replacement for the current bounded read.
 
-[Transcript writes](../../../sdk/transcript.go) use one persistent file and incremental
+[Transcript writes](../../../sdk/internal/transcript/log.go) use one persistent file and incremental
 records, not full-history rewrites. They report write failure before committing
 history changes. Buffering across records would delay that failure and visibility,
 so it is not a free optimization. Keep synchronous errors; investigate per-record

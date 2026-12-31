@@ -13,34 +13,11 @@ var _ tool.Tool = (*resultSubmissionToolDefinition)(nil)
 func (t resultSubmissionToolDefinition) Definition() tool.Definition {
 	d := tool.Definition{Name: "submit_result", Description: "Receive a structured completion proposal.", Parameters: map[string]any{"type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "type": "object"}}
 	t.ConfigureDefinition(&d)
-	d.DescriptionCallback = t.Describe
+	d.Callbacks.Describe = t.Describe
 	return d
 }
 func (t resultSubmissionToolDefinition) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
 	input := raw
-	output, err := t.Run(ctx, input)
-	data, encodeErr := json.Marshal(output)
-	if encodeErr != nil {
-		return tool.Result{}, fmt.Errorf("cannot encode tool result")
-	}
-	if string(data) == "null" && err != nil {
-		return tool.Result{}, err
-	}
-	return tool.Result{Data: data}, err
-}
-
-var _ tool.Tool = (*spawnAgentTool)(nil)
-
-func (t spawnAgentTool) Definition() tool.Definition {
-	d := tool.Definition{Name: "spawn_agent", Description: "Start a declared subagent asynchronously.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"instruction": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "required": []any{"name", "instruction"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"agent_id": map[string]any{"type": "string"}, "task_id": map[string]any{"type": "string"}}, "required": []any{"agent_id", "task_id"}, "type": "object"}}
-	t.ConfigureDefinition(&d)
-	return d
-}
-func (t spawnAgentTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
-	var input spawnAgentInput
-	if err := tool.DecodeArguments(raw, &input); err != nil {
-		return tool.Result{}, err
-	}
 	output, err := t.Run(ctx, input)
 	data, encodeErr := json.Marshal(output)
 	if encodeErr != nil {

@@ -24,6 +24,7 @@ type Context struct {
 	context.Context
 	Agent     *agentctx.Agent
 	CallID    string
+	WorkID    string // Set for background execution.
 	Resources *resource.FS
 	Files     *workspace.FS
 	// DiskSkills records assigned disk-backed resource sources for worker handoff.
@@ -43,11 +44,11 @@ type Context struct {
 // Definition describes an executable tool. Schemas are snapshotted at registration;
 // callback captures remain application-owned and shared across agents.
 type Definition struct {
-	Name                string              `json:"name"`
-	Description         string              `json:"description"`
-	DescriptionCallback DescriptionCallback `json:"-"`
-	Parameters          map[string]any      `json:"parameters"`
-	OutputSchema        map[string]any      `json:"output_schema"`
+	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	Callbacks    Callbacks      `json:"-"`
+	Parameters   map[string]any `json:"parameters"`
+	OutputSchema map[string]any `json:"output_schema"`
 }
 
 // DescriptionContext supplies an owned agent snapshot, including the upcoming

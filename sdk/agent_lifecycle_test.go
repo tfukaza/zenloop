@@ -17,35 +17,26 @@ import (
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
-	"github.com/tfukaza/zenloop/sdk/messaging/embedded"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
-)
 
-func lifecycleBroker(t *testing.T) messaging.Broker {
-	t.Helper()
-	b, err := embedded.New(t.Context(), messaging.Config{Limits: messaging.Limits{MaxAgents: 16, MaxChannels: 16, MaxPendingMessages: 64, MaxPendingBytes: 100000, MaxInboxMessages: 16, MaxInboxBytes: 10000, MaxMessageBytes: 1000}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = b.Close(context.Background()) })
-	return b
-}
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
+)
 
 func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 	for _, childCase := range []bool{false, true} {
 		t.Run(map[bool]string{false: "root", true: "child"}[childCase], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			broker := lifecycleBroker(t)
+			broker := testkit.LifecycleBroker(t)
 			sender, err := broker.Register(ctx, "sender")
 			if err != nil {
 				t.Fatal(err)
 			}
 			var calls atomic.Int32
 			delivered := make(chan struct{})
-			worker := &sdk.Agent{Name: "worker", Description: "worker", Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			worker := &sdk.Agent{Name: "worker", Description: "worker", Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				n := calls.Add(1)
 				if r.Messages().Len() != int(2*n-1) || r.Messages().At(0).Text() != "first" {
 					t.Errorf("call %d lost conversation: %+v", n, r.Messages())
@@ -64,11 +55,11 @@ func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 				default:
 					t.Errorf("unsolicited model call %d", n)
 				}
-				return completion("response"), nil
+				return testkit.Completion("response"), nil
 			})}}
 			root := worker
 			if childCase {
-				root = &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("ack"), nil })}, Subagents: []*sdk.Agent{worker}}
+				root = &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("ack"), nil })}, Subagents: []*sdk.Agent{worker}}
 			}
 			s, err := sdk.NewSession(t.Context(), root, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker})
 			if err != nil {
@@ -76,7 +67,7 @@ func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = s.Close(context.Background()) })
 			a := s
-			var first *sdk.Task
+			var first *sdk.TestRun
 			if childCase {
 				a, first = assignChild(t, a, "worker", "first")
 			} else if first, err = startTask(a, "first"); err != nil {
@@ -97,7 +88,9 @@ func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			task, err := queued.Wait(ctx)
+			taskErr := queued.Wait(ctx)
+			task := a.CurrentRunForTest()
+			err = taskErr
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,11 +103,11 @@ func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 			if _, err = sender.Send(ctx, a.ID(), messaging.Outgoing{Body: "third"}); err != nil {
 				t.Fatal(err)
 			}
-			awaitSignal(t, delivered, "idle broker wake")
+			testkit.AwaitSignal(t, delivered, "idle broker wake")
 			if err = s.WaitIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if a.ID() != id || a.Snapshot().Status != sdk.AgentIdle || len(a.Tasks()) != 3 || calls.Load() != 3 || a.History().Len() != 6 {
+			if a.ID() != id || a.Snapshot().Status != sdk.AgentIdle || len(sdk.RunSlotForTest(a)) != 1 || calls.Load() != 3 || a.History().Len() != 6 {
 				t.Fatalf("retained agent: %+v calls=%d history=%+v", a.Snapshot(), calls.Load(), a.History())
 			}
 		})
@@ -124,15 +117,15 @@ func TestIdleAgentWakesWithItsExistingConversation(t *testing.T) {
 func TestDeleteIdleAgentReleasesStateAndRejectsStaleAdmission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	broker := lifecycleBroker(t)
+	broker := testkit.LifecycleBroker(t)
 	sender, err := broker.Register(ctx, "sender")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		return completion("retained outcome"), nil
+	m := testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return testkit.Completion("retained outcome"), nil
 	})
-	bg, err := tool.WithExecution(tooltest.Fixture{Spec: spec("background"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+	bg, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("background"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		t.Error("deleted tool ran")
 		return nil, nil
 	}}, tool.ExecutionOptions{Mode: tool.BackgroundOnly})
@@ -164,7 +157,7 @@ func TestDeleteIdleAgentReleasesStateAndRejectsStaleAdmission(t *testing.T) {
 	if _, ok := s.Agent(a.ID()); ok {
 		t.Fatal("deleted agent remains indexed")
 	}
-	if len(s.Agents()) != 1 || a.History().Len() != 0 || a.ContextWindow().Len() != 0 || len(a.Tasks()) != 1 || a.Snapshot().Status != sdk.AgentDeleted {
+	if len(s.Agents()) != 1 || a.History().Len() != 0 || a.ContextWindow().Len() != 0 || a.CurrentRunForTest() != nil || a.Snapshot().Status != sdk.AgentDeleted {
 		t.Fatalf("deleted state retained: %+v", a.Snapshot())
 	}
 	if _, err = os.Stat(transcript); !errors.Is(err, os.ErrNotExist) {
@@ -187,7 +180,10 @@ func TestDeleteIdleAgentReleasesStateAndRejectsStaleAdmission(t *testing.T) {
 		{"edit", func() error {
 			return a.EditContext(ctx, func(sdk.ContextEditContext) error { t.Error("deleted editor ran"); return nil })
 		}},
-		{"spawn", func() error { _, err := a.Spawn(sdk.SpawnRequest{Name: "unknown", Instruction: "late"}); return err }},
+		{"spawn", func() error {
+			_, err := a.PrepareChildren(sdk.SpawnRequest{Name: "unknown", Instruction: "late"})
+			return err
+		}},
 		{"tool", func() error { _, err := a.StartTool("background", json.RawMessage(`{}`)); return err }},
 	}
 	for _, check := range checks {
@@ -214,14 +210,14 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered := make(chan struct{}, 2)
-	blocked := modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+	blocked := testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 		entered <- struct{}{}
 		<-c.Done()
 		return model.Response{}, c.Err()
 	})
-	plain := modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("ok"), nil })
+	plain := testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("ok"), nil })
 	toolEntered, toolCanceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("held"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("held"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		close(toolEntered)
 		<-c.Done()
 		close(toolCanceled)
@@ -232,10 +228,10 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 	leaf := &sdk.Agent{Name: "leaf", Description: "leaf", Parameters: agentctx.AgentParameters{Model: blocked}}
-	spawnsLeaf := newScriptedModel(t, "branch", callsTool("spawn_agent", map[string]string{"name": "leaf", "instruction": "work"}), modelStep(blocked))
+	spawnsLeaf := testkit.NewScriptedModel(t, "branch", testkit.CallsTool("spawn_agent", map[string]string{"name": "leaf", "instruction": "work"}), testkit.ModelStep(blocked))
 	branch := &sdk.Agent{Name: "branch", Description: "branch", Parameters: agentctx.AgentParameters{Model: spawnsLeaf}, Tools: []tool.Tool{wrapped}, Subagents: []*sdk.Agent{leaf}}
 	sibling := &sdk.Agent{Name: "sibling", Description: "sibling", Parameters: agentctx.AgentParameters{Model: plain}}
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: plain}, Subagents: []*sdk.Agent{branch, sibling}})
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: plain}, Subagents: []*sdk.Agent{branch, sibling}})
 	t.Cleanup(func() {
 		select {
 		case <-release:
@@ -246,8 +242,8 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 
 	// The branch's model spawns the leaf, then both block in their next model calls.
 	a, first := assignChild(t, s, "branch", "work")
-	awaitSignal(t, entered, "first blocked model")
-	awaitSignal(t, entered, "second blocked model")
+	testkit.AwaitSignal(t, entered, "first blocked model")
+	testkit.AwaitSignal(t, entered, "second blocked model")
 	descendant, second := spawnedChild(t, a, "leaf")
 	other, otherTask := assignChild(t, s, "sibling", "work")
 	if _, err = otherTask.Wait(ctx); err != nil {
@@ -257,7 +253,7 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, toolEntered, "owned tool")
+	testkit.AwaitSignal(t, toolEntered, "owned tool")
 	message := "must not run"
 	pending, err := a.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: message}})
 	if err != nil {
@@ -268,8 +264,8 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 	if err = a.Delete(expired); !errors.Is(err, context.Canceled) {
 		t.Fatalf("wait cancellation: %v", err)
 	}
-	awaitSignal(t, toolCanceled, "tool cancellation")
-	if _, err = pending.Wait(ctx); !errors.Is(err, sdk.ErrAgentDeleted) {
+	testkit.AwaitSignal(t, toolCanceled, "tool cancellation")
+	if err = pending.Wait(ctx); !errors.Is(err, sdk.ErrAgentDeleted) {
 		t.Fatalf("pending admission result: %v", err)
 	}
 	if _, err = startTask(descendant, "late"); !errors.Is(err, sdk.ErrAgentDeleted) {
@@ -283,10 +279,10 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 	default:
 	}
 	close(release)
-	if err = awaitError(t, joined, "subtree cleanup"); err != nil {
+	if err = testkit.AwaitError(t, joined, "subtree cleanup"); err != nil {
 		t.Fatal(err)
 	}
-	for _, task := range []*sdk.Task{first, second} {
+	for _, task := range []*sdk.TestRun{first, second} {
 		if _, err = task.Wait(ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("task cancellation: %v", err)
 		}
@@ -307,7 +303,9 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := op.Wait(ctx)
+	nextErr := op.Wait(ctx)
+	next := other.CurrentRunForTest()
+	err = nextErr
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,14 +317,14 @@ func TestDeleteSubtreeCancelsOwnedWorkAndPreservesSibling(t *testing.T) {
 	}
 }
 
-func TestDeleteOnTaskEndForAllOutcomes(t *testing.T) {
+func TestRunEndDeleteForAllOutcomes(t *testing.T) {
 	failure := errors.New("provider failed")
 	for _, outcome := range []string{"success", "failure", "cancel"} {
 		t.Run(outcome, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			entered := make(chan struct{})
-			m := modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+			m := testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 				close(entered)
 				switch outcome {
 				case "failure":
@@ -335,16 +333,16 @@ func TestDeleteOnTaskEndForAllOutcomes(t *testing.T) {
 					<-c.Done()
 					return model.Response{}, c.Err()
 				default:
-					return completion("final"), nil
+					return testkit.Completion("final"), nil
 				}
 			})
-			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m, DeleteOnTaskEnd: true}})
+			s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m, RunEnd: agentctx.RunEndDelete}})
 			root := s
 			task, err := startTask(s, "work")
 			if err != nil {
 				t.Fatal(err)
 			}
-			awaitSignal(t, entered, "model entry")
+			testkit.AwaitSignal(t, entered, "model entry")
 			if outcome == "cancel" {
 				task.Cancel()
 			}
@@ -379,29 +377,33 @@ func TestDeleteOnTaskEndForAllOutcomes(t *testing.T) {
 	}
 }
 
-func TestDeleteOnTaskEndUsesConfigurationAndQueuedUpdates(t *testing.T) {
+func TestRunEndDeleteUsesConfigurationAndQueuedUpdates(t *testing.T) {
 	for _, source := range []string{"configure", "update"} {
-		for _, value := range []bool{false, true} {
-			t.Run(source+"/"+map[bool]string{false: "retain", true: "delete"}[value], func(t *testing.T) {
+		for _, value := range []agentctx.RunEndAction{agentctx.RunEndIdle, agentctx.RunEndDelete} {
+			t.Run(source+"/"+string(value), func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				definition := sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil }), DeleteOnTaskEnd: !value}}
+				opposite := agentctx.RunEndDelete
+				if value == agentctx.RunEndDelete {
+					opposite = agentctx.RunEndIdle
+				}
+				definition := sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil }), RunEnd: opposite}}
 				if source == "configure" {
 					definition.Callbacks.Configure = func(sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
-						return sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{DeleteOnTaskEnd: &value}}, nil
+						return sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{RunEnd: &value}}, nil
 					}
 				}
-				s := mustSession(t, definition)
-				var task *sdk.Task
+				s := testkit.MustSession(t, definition)
+				var task *sdk.TestRun
 				var err error
 				if source == "update" {
 					desired := value
-					op, e := s.Update(ctx, sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{DeleteOnTaskEnd: &desired}})
+					op, e := s.Update(ctx, sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{RunEnd: &desired}})
 					if e != nil {
 						t.Fatal(e)
 					}
-					desired = !desired // Admission must own the patch value.
-					_, err = op.Wait(ctx)
+					desired = opposite // Admission must own the patch value.
+					err = op.Wait(ctx)
 					if err == nil {
 						task, err = startTask(s, "work")
 					}
@@ -418,8 +420,8 @@ func TestDeleteOnTaskEndUsesConfigurationAndQueuedUpdates(t *testing.T) {
 					t.Fatal(err)
 				}
 				_, exists := s.Agent(s.ID())
-				if exists == value {
-					t.Fatalf("source %s value %v roster %+v", source, value, s.Agents())
+				if exists == (value == agentctx.RunEndDelete) {
+					t.Fatalf("source %s value %s roster %+v", source, value, s.Agents())
 				}
 			})
 		}
@@ -430,10 +432,12 @@ func TestDisposableChildPublishesItsResultOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var calls atomic.Int32
-	child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{DeleteOnTaskEnd: true, Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("unique finding"), nil })}}
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{RunEnd: agentctx.RunEndDelete, Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return testkit.Completion("unique finding"), nil
+	})}}
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		if calls.Add(1) == 1 {
-			return completion("ready"), nil
+			return testkit.Completion("ready"), nil
 		}
 		count := 0
 		for _, m := range r.Messages().All() {
@@ -444,7 +448,7 @@ func TestDisposableChildPublishesItsResultOnce(t *testing.T) {
 		if count != 1 {
 			t.Errorf("terminal deliveries=%d messages=%+v", count, r.Messages())
 		}
-		return completion("ack"), nil
+		return testkit.Completion("ack"), nil
 	})}, Subagents: []*sdk.Agent{child}})
 	// The parent has started, so the child's ended task is reported to it.
 	ready, err := startTask(s, "ready")
@@ -490,26 +494,26 @@ func TestEndingJoinsChildInitialization(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				gate := &gatedChildRegistration{Broker: lifecycleBroker(t), entered: make(chan struct{}), canceled: make(chan struct{}), release: make(chan struct{})}
-				child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "child")}}
-				root := newScriptedModel(t, "root")
+				gate := &testkit.GatedChildRegistration{Broker: testkit.LifecycleBroker(t), Entered: make(chan struct{}), Canceled: make(chan struct{}), Release: make(chan struct{})}
+				child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: testkit.NewScriptedModel(t, "child")}}
+				root := testkit.NewScriptedModel(t, "root")
 				if tc.spawned {
-					root.then(callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "work"}))
+					root.Then(testkit.CallsTool("spawn_agent", map[string]string{"name": "child", "instruction": "work"}))
 				}
 				rejected := make(chan error, 1)
 				s, err := sdk.NewSession(t.Context(), &sdk.Agent{
 					Parameters: agentctx.AgentParameters{Model: root},
 					Subagents:  []*sdk.Agent{child},
-					Callbacks:  sdk.AgentCallbacks{AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) { rejected <- c.Err }}},
+					Callbacks:  sdk.AgentCallbacks{AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) { rejected <- c.Err }}},
 				}, sdk.SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: t.TempDir(), Messaging: gate})
 				if err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {
 					select {
-					case <-gate.release:
+					case <-gate.Release:
 					default:
-						close(gate.release)
+						close(gate.Release)
 					}
 					_ = s.Close(context.Background())
 				})
@@ -523,7 +527,7 @@ func TestEndingJoinsChildInitialization(t *testing.T) {
 						rejected <- err
 					}()
 				}
-				awaitSignal(t, gate.entered, "initializing child")
+				testkit.AwaitSignal(t, gate.Entered, "initializing child")
 				end := s.Close
 				if tc.delete {
 					end = s.Delete
@@ -533,7 +537,7 @@ func TestEndingJoinsChildInitialization(t *testing.T) {
 				if err = end(expired); !errors.Is(err, context.Canceled) {
 					t.Fatalf("expired wait: %v", err)
 				}
-				awaitSignal(t, gate.canceled, "initialization cancellation")
+				testkit.AwaitSignal(t, gate.Canceled, "initialization cancellation")
 				done := make(chan error, 1)
 				go func() { done <- end(ctx) }()
 				// With every other goroutine blocked, an ending that skipped the join has returned.
@@ -543,11 +547,11 @@ func TestEndingJoinsChildInitialization(t *testing.T) {
 					t.Fatalf("ending did not join initialization: %v", err)
 				default:
 				}
-				close(gate.release)
-				if err = awaitError(t, rejected, "initialization rejection"); !errors.Is(err, tc.rejection) {
+				close(gate.Release)
+				if err = testkit.AwaitError(t, rejected, "initialization rejection"); !errors.Is(err, tc.rejection) {
 					t.Fatalf("interrupted initialization: %v, want %v", err, tc.rejection)
 				}
-				if err = awaitError(t, done, "ending cleanup"); err != nil {
+				if err = testkit.AwaitError(t, done, "ending cleanup"); err != nil {
 					t.Fatal(err)
 				}
 				if len(s.Agents()) != tc.remaining {
@@ -558,64 +562,11 @@ func TestEndingJoinsChildInitialization(t *testing.T) {
 	}
 }
 
-func TestDeleteCancelsAndJoinsContextEditing(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		t.Error("unexpected inference")
-		return completion("unexpected"), nil
-	})}})
-	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	})
-	edited := make(chan error, 1)
-	go func() {
-		edited <- s.EditContext(ctx, func(c sdk.ContextEditContext) error {
-			close(entered)
-			<-c.Done()
-			close(canceled)
-			<-release
-			return c.Err()
-		})
-	}()
-	awaitSignal(t, entered, "editor")
-	expired, expire := context.WithCancel(ctx)
-	expire()
-	if err := s.Delete(expired); !errors.Is(err, context.Canceled) {
-		t.Fatalf("deletion wait: %v", err)
-	}
-	awaitSignal(t, canceled, "editor cancellation")
-	deleted := make(chan error, 1)
-	closed := make(chan error, 1)
-	go func() { deleted <- s.Delete(ctx) }()
-	go func() { closed <- s.Close(ctx) }()
-	select {
-	case err := <-deleted:
-		t.Fatalf("deletion skipped editor: %v", err)
-	default:
-	}
-	close(release)
-	if err := awaitError(t, edited, "editor exit"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("editor cancellation: %v", err)
-	}
-	if err := awaitError(t, deleted, "agent deletion"); err != nil {
-		t.Fatal(err)
-	}
-	if err := awaitError(t, closed, "session close"); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestDeleteJoinsAnExecutingProcessor(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{}}, testkit.TraceEvents(t, []func(testkit.TraceObservation){func(c testkit.TraceObservation) {
 		if c.Event.Kind == "task_end" {
 			close(entered)
 			<-c.Done()
@@ -634,13 +585,13 @@ func TestDeleteJoinsAnExecutingProcessor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "task-end callback")
+	testkit.AwaitSignal(t, entered, "task-end callback")
 	expired, expire := context.WithCancel(ctx)
 	expire()
 	if err = s.Delete(expired); !errors.Is(err, context.Canceled) {
 		t.Fatalf("deletion wait: %v", err)
 	}
-	awaitSignal(t, canceled, "callback cancellation")
+	testkit.AwaitSignal(t, canceled, "callback cancellation")
 	if _, err = startTask(s, "late"); !errors.Is(err, sdk.ErrAgentDeleted) {
 		t.Fatalf("admission during callback cleanup: %v", err)
 	}
@@ -657,25 +608,26 @@ func TestDeleteJoinsAnExecutingProcessor(t *testing.T) {
 	default:
 	}
 	close(release)
-	if err = awaitError(t, joined, "callback cleanup"); err != nil {
+	if err = testkit.AwaitError(t, joined, "callback cleanup"); err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, task.Done(), "retained task completion")
+	testkit.AwaitSignal(t, task.Done(), "retained task completion")
 }
 
 func TestAutomaticDeletionReportsCleanupFailureWithoutChangingTaskResult(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	cleanupErr := errors.New("unregister cleanup failed")
-	hooks := &inboxHooks{}
-	broker := hookedBroker{Broker: lifecycleBroker(t), hooks: hooks}
-	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{DeleteOnTaskEnd: true, Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("finished"), nil })}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker})
+	hooks := &testkit.InboxHooks{}
+	broker := testkit.HookedBroker{Broker: testkit.LifecycleBroker(t), Hooks: hooks}
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{RunEnd: agentctx.RunEndDelete, Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return testkit.Completion("finished"), nil
+	})}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
-	hooks.failUnregister(s.ID(), cleanupErr)
-	root := s
+	hooks.FailUnregister(s.ID(), cleanupErr)
 	task, err := startTask(s, "work")
 	if err != nil {
 		t.Fatal(err)
@@ -684,14 +636,8 @@ func TestAutomaticDeletionReportsCleanupFailureWithoutChangingTaskResult(t *test
 	if err != nil || result.Text != "finished" {
 		t.Fatalf("task result: %+v %v", result, err)
 	}
-	if err = s.WaitIdle(ctx); !errors.Is(err, cleanupErr) {
-		t.Fatalf("idle cleanup error: %v", err)
-	}
-	if err = root.Delete(ctx); !errors.Is(err, cleanupErr) {
-		t.Fatalf("agent cleanup error: %v", err)
-	}
-	if err = s.Close(ctx); !errors.Is(err, cleanupErr) {
-		t.Fatalf("session cleanup error: %v", err)
+	if err = errors.Join(s.WaitIdle(ctx), s.Delete(ctx), s.WaitClosed(ctx), s.CleanupError()); err != nil {
+		t.Fatalf("later queries reported automatic deletion cleanup: %v", err)
 	}
 	if again, err := task.Wait(ctx); err != nil || !reflect.DeepEqual(again, result) {
 		t.Fatalf("cleanup changed successful task: %+v %v", again, err)
@@ -726,17 +672,17 @@ func TestDeleteDoesNotReportCanceledSchedulingAsFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered := make(chan struct{})
-	base := lifecycleBroker(t)
+	base := testkit.LifecycleBroker(t)
 	broker := lifecycleConsumeGate{Broker: base, entered: entered}
 	sender, err := base.Register(ctx, "sender")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var failures atomic.Int32
-	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		t.Error("deleted queued task inferred")
-		return completion("unexpected"), nil
-	})}, Callbacks: sdk.AgentCallbacks{}}, withTraceConfig(sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+		return testkit.Completion("unexpected"), nil
+	})}, Callbacks: sdk.AgentCallbacks{}}, testkit.WithTraceConfig(sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker}, testkit.TraceEvents(t, []func(testkit.TraceObservation){func(c testkit.TraceObservation) {
 		if c.Event.Kind == "scheduling_failed" {
 			failures.Add(1)
 		}
@@ -748,14 +694,14 @@ func TestDeleteDoesNotReportCanceledSchedulingAsFailure(t *testing.T) {
 	if _, err := sender.Send(ctx, s.ID(), messaging.Outgoing{Body: "queued"}); err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "scheduler inbox reservation")
-	if tasks := s.Tasks(); len(tasks) != 0 {
+	testkit.AwaitSignal(t, entered, "scheduler inbox reservation")
+	if tasks := sdk.RunSlotForTest(s); len(tasks) != 0 {
 		t.Fatalf("idle reservation admitted %d tasks before delivery", len(tasks))
 	}
 	if err = s.Delete(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if tasks := s.Tasks(); len(tasks) != 0 {
+	if tasks := sdk.RunSlotForTest(s); len(tasks) != 0 {
 		t.Fatalf("canceled idle admission created %d tasks", len(tasks))
 	}
 	if failures.Load() != 0 {
@@ -770,9 +716,9 @@ func TestCanceledAgentAcceptsConfigurationButRequiresExplicitStart(t *testing.T)
 	var unblock sync.Once
 	defer unblock.Do(func() { close(release) })
 	var calls atomic.Int32
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{
 		SystemPrompt: "original prompt",
-		Model: modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+		Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 			switch calls.Add(1) {
 			case 1:
 				close(entered)
@@ -790,15 +736,15 @@ func TestCanceledAgentAcceptsConfigurationButRequiresExplicitStart(t *testing.T)
 			default:
 				t.Error("unexpected automatic model call")
 			}
-			return completion("done"), nil
+			return testkit.Completion("done"), nil
 		}),
 	}})
 	task, err := startTask(s, "begin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "initial model request")
-	task.Cancel()
+	testkit.AwaitSignal(t, entered, "initial model request")
+	s.Stop()
 
 	message := "rejected message"
 	operations := []struct {
@@ -830,9 +776,9 @@ func TestCanceledAgentAcceptsConfigurationButRequiresExplicitStart(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	consuming, err := update.Wait(ctx)
-	if err != nil || consuming != nil {
-		t.Fatalf("stopped update task=%v err=%v", consuming, err)
+	err = update.Wait(ctx)
+	if err != nil {
+		t.Fatalf("stopped update err=%v", err)
 	}
 	if s.Parameters().SystemPrompt != prompt || s.Snapshot().Status != sdk.AgentStopped {
 		t.Fatal("configuration resumed stopped agent or did not apply")
@@ -855,7 +801,9 @@ func TestCanceledAgentAcceptsConfigurationButRequiresExplicitStart(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	followup, err := op.Wait(ctx)
+	followupErr := op.Wait(ctx)
+	followup := s.CurrentRunForTest()
+	err = followupErr
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -870,21 +818,21 @@ func TestCanceledAgentAcceptsConfigurationButRequiresExplicitStart(t *testing.T)
 	}
 }
 
-func TestFailedRestartPreservesStoppedAgent(t *testing.T) {
+func TestStoppedAgentResumesWhenSubagentTreeIsFull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered := make(chan string, 2)
-	childModel := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	childModel := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		if r.Messages().Len() == 0 {
 			t.Error("child received empty history")
-			return completion("unexpected"), nil
+			return testkit.Completion("unexpected"), nil
 		}
 		instruction := r.Messages().At(r.Messages().Len() - 1).Text()
 		if instruction == "resume" {
 			if r.Messages().Len() != 2 || r.Messages().At(0).Text() != "cancel me" {
 				t.Errorf("failed restart changed history: %+v", r.Messages())
 			}
-			return completion("resumed"), nil
+			return testkit.Completion("resumed"), nil
 		}
 		select {
 		case entered <- instruction:
@@ -894,11 +842,11 @@ func TestFailedRestartPreservesStoppedAgent(t *testing.T) {
 		<-c.Done()
 		return model.Response{}, c.Err()
 	})
-	s := mustSession(t, sdk.Agent{
-		Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })},
+	s := testkit.MustSession(t, sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })},
 		Subagents:  []*sdk.Agent{{Name: "worker", Description: "Worker", Parameters: agentctx.AgentParameters{Model: childModel}}},
 	})
-	if err := s.SetWorkLimits(sdk.WorkLimits{MaxSubagentTasks: 1}); err != nil {
+	if err := s.SetWorkLimits(sdk.WorkLimits{MaxSubagents: 2}); err != nil {
 		t.Fatal(err)
 	}
 	waitEntry := func(want string) {
@@ -920,19 +868,12 @@ func TestFailedRestartPreservesStoppedAgent(t *testing.T) {
 	}
 	_, occupying := assignChild(t, s, "worker", "occupy")
 	waitEntry("occupy")
-	if task, err := startTask(stopped, "rejected start"); task != nil || !errors.Is(err, sdk.ErrWorkCapacity) {
-		t.Fatalf("capacity rejection: task=%v error=%v", task, err)
-	}
 	if stopped.Snapshot().Status != sdk.AgentStopped {
-		t.Fatal("failed restart removed stopped state")
+		t.Fatal("stopped child lost its state")
 	}
 	message := "rejected message"
 	if handle, err := stopped.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: message}}); handle != nil || !errors.Is(err, sdk.ErrAgentStopped) {
 		t.Fatalf("stopped admission: handle=%v error=%v", handle, err)
-	}
-	occupying.Cancel()
-	if _, err := occupying.Wait(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
 	}
 	resumed, err := startTask(stopped, "resume")
 	if err != nil {
@@ -940,6 +881,10 @@ func TestFailedRestartPreservesStoppedAgent(t *testing.T) {
 	}
 	if result, err := resumed.Wait(ctx); err != nil || result.Text != "resumed" {
 		t.Fatalf("resume: %+v %v", result, err)
+	}
+	occupying.Cancel()
+	if _, err := occupying.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 	if err := s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)

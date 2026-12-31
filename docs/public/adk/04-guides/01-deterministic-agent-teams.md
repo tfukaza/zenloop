@@ -5,7 +5,9 @@ api: sdk
 
 # Deterministic agent teams
 
-Prepare a fixed team in Go when delegation is known ahead of time. Spawn stores each assignment without making model calls. Starting the root recursively starts its prepared descendants, runs sibling reviews concurrently, and waits for all reviews before asking the lead to summarize.
+Prepare a fixed team in Go when delegation is known ahead of time. The host can
+start specialist reviews concurrently and then start the lead after their
+answers enter its conversation.
 
 You need Go 1.26+ and an OpenAI credential to run the example. The lead prints a summary after the prepared reviewers finish.
 
@@ -15,48 +17,31 @@ You need Go 1.26+ and an OpenAI credential to run the example. The lead prints a
 
 ## Why prepare the team in Go?
 
-When every request needs exactly one risk review and one validation review, asking
-the lead to choose those same delegates spends a model call on a fixed decision.
-Prepare both child sessions with `Spawn`, then call `Start` on the root. The SDK
-runs the sibling reviews concurrently and gives the lead both terminal results
-before its first model call.
-
-`SpawnRequest.Name` selects a declared `Agent.Subagents` recipe; `Instruction`
-is the child's stored initial assignment. `Spawn` returns one `*sdk.Session` per
-request, in request order. It does not call a model. Repeated recipe names create
-distinct child conversations. Empty batches are rejected.
-
-The handles expose the same API, but ownership follows the tree: `Wait`, work
-inspection, and state snapshots are scoped to the target subtree. `Observe`
-subscriptions close with their target session; shared-runtime activity can cause
-extra coalesced invalidations, so reread the scoped snapshots. `Files` and
-`WorkingDir` expose shared runtime resources, and `SetWorkLimits` changes the
-shared runtime budget. A child must not close the borrowed filesystem.
-
-## One API for roots and children
+When every request needs one risk review and one validation review, host code
+can choose those delegates directly. `PrepareChildren` selects declared
+`Agent.Subagents` recipes and creates separate conversations in request order.
+An oversized or invalid batch fails before publishing any children.
 
 ```go
-func (s *Session) Spawn(requests ...SpawnRequest) ([]*Session, error)
-func (s *Session) Start(instruction string) error
-func (s *Session) Wait(ctx context.Context) (TaskResult, error)
-func (s *Session) Close(ctx context.Context) error
+children, err := root.PrepareChildren(
+    sdk.SpawnRequest{Name: "risk_reviewer", Instruction: "Identify risks.", RecordOnly: true},
+    sdk.SpawnRequest{Name: "validation_reviewer", Instruction: "Propose checks.", RecordOnly: true},
+)
+if err != nil {
+    return err
+}
+if err := workflow.StartTeam(ctx, root, children, "Summarize both reviews."); err != nil {
+    return err
+}
+result, err := root.Wait(ctx)
 ```
 
-Starting a conversation recursively starts its already prepared, never-started
-descendants. It does not create every registered recipe. Completed children are
-not restarted; already running children are joined. Each parent waits for its
-participating children before its own model call. New input stays queued while
-that barrier is active.
-
-Starting a child directly before its parent has successfully started returns
-`ErrParentNotStarted`. A recursive start admits the parent first, so it can start
-its children without violating that rule. Unknown recipes, invalid batches,
-insufficient capacity, and initialization failures reject admission without
-launching a partial batch.
-
-A failed or canceled child counts as terminal. Its siblings continue, and the
-parent receives the child's status and error so it can explain an incomplete
-review instead of inventing findings. Results are delivered once in request order.
+`workflow.StartTeam` calls `Start("")` on each child to run its prepared
+instruction, waits for those runs, and then starts the lead. The lead records
+any queued answers before its first model call. `RecordOnly` allows the parent to collect answers without waking an idle
+lead early. This matters when the lead already has a conversation from a
+previous assignment. Reports arrive through the parent's history in delivery
+order.
 
 ## Waiting and follow-ups
 
@@ -66,7 +51,7 @@ that child's subtree. It does not wait for the parent or unrelated siblings.
 The wait context controls only waiting; canceling it does not cancel execution.
 Waiting on an unstarted session returns `ErrNotStarted`.
 
-After the parent has started once, an open, healthy child can accept follow-ups:
+An open, healthy child can accept follow-ups:
 
 ```go
 if err := children[0].Start("Expand on the rollback risks."); err != nil {
@@ -79,10 +64,9 @@ if err != nil {
 fmt.Println(review.Text)
 ```
 
-The existing conversation is retained. Later child results notify the parent
-automatically; the initial group does not permanently bind the children together.
-Repeated waits return retained results until further work completes. Quiescence
-is a barrier for current work, not a guarantee against future submissions.
+The existing conversation is retained. Later child results also enter the parent's conversation.
+With `RecordOnly`, the host still decides when to start an idle parent.
+Repeated waits return retained results until further work completes. A later submission can start new work.
 
 ## Shutdown is separate from waiting for an answer
 

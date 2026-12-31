@@ -26,6 +26,9 @@ implementation reviews.
 
 | Plans | Status at review |
 | --- | --- |
+| [SDK session cleanup](sdk-session.md) | Agent phases, close signals, and agent-owned cleanup errors shipped. |
+| [SDK session ownership](sdk-session-state.md) | Private task state, session field groups, agent telemetry, and the fork checkpoint schema shipped. |
+| [SDK directory organization](sdk-directory-organization.md) | Feature packages and public-API integration suites shipped. |
 | [Provider client plan](provider-client-model-api-plan.md) and [discussion draft](provider-client-model-api-draft.md) | Named clients and typed model selection shipped. The discussion draft was superseded by the implementation plan. |
 | [Skills, MCP, and images](skills-and-mcp-plan.md), [bundled resources draft](bundled-resources-plan.md), and [MCP integration draft](mcp-integration-plan.md) | Skills, resource reloads, deferred tools, optional MCP, and image input shipped under the consolidated plan. It superseded both standalone drafts. |
 | [Forks and compiled skills](feature-ideas.md) | Both shipped. The SDK has `Session.Fork`, the optional `fork_agent` tool, and compiled skill instructions, assets, and script handlers. |

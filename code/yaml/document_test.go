@@ -6,6 +6,7 @@ import (
 	"time"
 
 	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/workflow"
@@ -25,7 +26,7 @@ capabilities:
   skills: {review: true}
   subagents: {helper: true}
 output_schema: {type: object}
-delete_on_task_end: true
+run_end: delete
 model:
   discovery: provider
   reasoning_effort: high
@@ -53,8 +54,8 @@ limits:
   model_timeout: 90s
   tool_timeout: 30s
 execution:
-  bash: {mode: model-choice, lifetime: task, timeout: 15m}
-subagent_lifetime: task
+  bash: {mode: model-choice, lifetime: run, timeout: 15m}
+subagent_lifetime: run
 compaction:
   images: true
   enabled: true
@@ -151,10 +152,10 @@ func TestDefinitionSchemaKeys(t *testing.T) {
 			Skills:    map[string]bool{"review": true},
 			Subagents: map[string]bool{"helper": true},
 		},
-		OutputSchema:    &map[string]any{"type": "object"},
-		DeleteOnTaskEnd: new(true),
-		Name:            new("reviewer"),
-		Description:     new("Reviews code"),
+		OutputSchema: &map[string]any{"type": "object"},
+		RunEnd:       new(agentctx.RunEndDelete),
+		Name:         new("reviewer"),
+		Description:  new("Reviews code"),
 		Model: agentrecipe.ModelOverrides{
 			Discovery: new(model.ToolDiscoveryProvider), ReasoningEffort: new("high"), Effort: new("medium"), ThinkingLevel: new("low"),
 			Options: map[string]any{"seed": 7}, Client: new("openai"), ID: new("primary"),
@@ -173,9 +174,9 @@ func TestDefinitionSchemaKeys(t *testing.T) {
 			ModelTimeout: new(90 * time.Second), ToolTimeout: new(30 * time.Second),
 		},
 		Execution: map[string]agentrecipe.ExecutionOverrides{
-			"bash": {Mode: new("model-choice"), Lifetime: new("task"), Timeout: new(15 * time.Minute)},
+			"bash": {Mode: new("model-choice"), Lifetime: new("run"), Timeout: new(15 * time.Minute)},
 		},
-		SubagentLifetime: new("task"),
+		SubagentLifetime: new("run"),
 		Compaction: agentrecipe.CompactionOverrides{
 			Images: new(true), Enabled: new(true), InputWindowTokens: new(int64(64000)), TargetTokens: new(int64(32000)),
 			KeepRecentMessages: new(4), SummaryTokens: new(int64(2000)), MaxSummaryCalls: new(3),

@@ -177,9 +177,9 @@ func (c *Client) Work(ctx context.Context, session, id string) (api.Work, error)
 	return receive[api.Work](ctx, c, http.MethodGet, sessionPath(session)+"/work/"+url.PathEscape(id), nil)
 }
 
-// CancelTask requests cancellation of a task.
-func (c *Client) CancelTask(ctx context.Context, session, id string) error {
-	_, err := receive[json.RawMessage](ctx, c, http.MethodPost, sessionPath(session)+"/tasks/"+url.PathEscape(id)+"/cancel", struct{}{})
+// Stop requests cancellation of the current run on an agent.
+func (c *Client) Stop(ctx context.Context, session, agent string) error {
+	_, err := receive[json.RawMessage](ctx, c, http.MethodPost, agentPath(session, agent)+"/stop", struct{}{})
 	return err
 }
 

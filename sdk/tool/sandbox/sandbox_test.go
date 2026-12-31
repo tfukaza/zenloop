@@ -523,19 +523,17 @@ func TestAgentBridgeUsesPolicyAndHooksWithoutNativeLoading(t *testing.T) {
 			}
 			var mu sync.Mutex
 			before, after := map[string]int{}, map[string]int{}
-			taskID, identityError := "", ""
+			identityError := ""
 			agent := &sdk.Agent{DeferredTools: []sdk.DeferredTool{{Tool: lookup}, {Tool: blocked}}, Tools: []tool.Tool{executor.CodeTool()},
 				Callbacks: sdk.AgentCallbacks{
-					BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+					BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 						mu.Lock()
 						defer mu.Unlock()
 						before[c.ToolName]++
-						if c.TaskID == "" || c.CallID == "" {
+						if c.CallID == "" {
 							identityError = "missing callback identity"
 						}
-						if taskID == "" {
-							taskID = c.TaskID
-						} else if taskID != c.TaskID {
+						if c.Agent.ID == "" {
 							identityError = "child task identity changed"
 						}
 						if c.ToolName == "lookup" && strings.Contains(string(c.Arguments), "reject") {
@@ -543,7 +541,7 @@ func TestAgentBridgeUsesPolicyAndHooksWithoutNativeLoading(t *testing.T) {
 						}
 						return nil
 					}},
-					AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) {
+					AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) {
 						mu.Lock()
 						defer mu.Unlock()
 						after[c.ToolName]++
@@ -665,12 +663,12 @@ func TestSandboxCatalogUsesInvokingModel(t *testing.T) {
 					return (&wire.Writer{W: output}).Write(wire.Frame{Type: "exit", Output: &shell.ShellOutput{Stdout: "ok"}})
 				})
 				return process, nil
-			}), Tools: []tool.Tool{tooltest.Fixture{Spec: tool.Definition{Name: "dynamic", Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema(), DescriptionCallback: func(c tool.DescriptionContext) (string, error) {
+			}), Tools: []tool.Tool{tooltest.Fixture{Spec: tool.Definition{Name: "dynamic", Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema(), Callbacks: tool.Callbacks{Describe: func(c tool.DescriptionContext) (string, error) {
 				if fail {
 					return "", failure
 				}
 				return c.Agent.Parameters.Model.ModelID(), nil
-			}}}}})
+			}}}}}})
 			if err != nil {
 				t.Fatal(err)
 			}

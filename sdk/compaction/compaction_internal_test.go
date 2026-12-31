@@ -51,7 +51,7 @@ func TestCompactionUsesOnlyOfferedDiscardIDs(t *testing.T) {
 	}
 	long := strings.Repeat("🌲", 70)
 	entries := []sdk.ContextMessage{
-		{ID: "protected", Runtime: sdk.RuntimeContextRecord{TaskID: "active"}},
+		{ID: "protected", Runtime: sdk.RuntimeContextRecord{Revision: 100}},
 		{ID: "configured-result", Runtime: sdk.RuntimeContextRecord{Key: "result/submission"}},
 		{ID: "running-tool", Runtime: sdk.RuntimeContextRecord{Key: "deferred_tools/build"}},
 		{ID: "running-agent", Runtime: sdk.RuntimeContextRecord{Key: "agents/instance/agent-1"}},
@@ -67,11 +67,12 @@ func TestCompactionUsesOnlyOfferedDiscardIDs(t *testing.T) {
 		{Kind: work.AgentKind, Name: "reviewer", AgentID: "agent-1", Status: work.Running},
 	}}}
 	protected := ctx.ProtectedRuntimeKeys()
-	result := runtimeCandidates(entries, 0, "active", protected, toolExposures{})
+	active := func(record sdk.RuntimeContextRecord) bool { return record.Revision == 100 }
+	result := runtimeCandidates(entries, 0, active, protected, toolExposures{})
 	if len(result) != 32 || result[0].ID != "long" || !strings.HasSuffix(result[0].Context, "🌲…") || len(result[0].Context) >= len(long) {
 		t.Fatalf("unexpected bounded candidates: %+v", result)
 	}
-	rotated := runtimeCandidates(entries, len(entries)-1, "active", protected, toolExposures{})
+	rotated := runtimeCandidates(entries, len(entries)-1, active, protected, toolExposures{})
 	if len(rotated) != 32 || rotated[0].ID != "last" || rotated[1].ID != "long" {
 		t.Fatalf("rotated candidates did not wrap: %+v", rotated)
 	}
@@ -79,7 +80,7 @@ func TestCompactionUsesOnlyOfferedDiscardIDs(t *testing.T) {
 
 func TestRetentionSeparatesTaskControlFromConversation(t *testing.T) {
 	entry := func(id, kind string, role model.Role, task string, call int) sdk.ContextMessage {
-		meta := sdk.RuntimeContextRecord{TaskID: task, ModelCall: call}
+		meta := sdk.RuntimeContextRecord{Key: task, ModelCall: call}
 		if kind == sdk.RuntimeContextKind {
 			meta.Key, meta.Revision = id, 1
 		}
@@ -95,7 +96,7 @@ func TestRetentionSeparatesTaskControlFromConversation(t *testing.T) {
 		entry("old-continuation", sdk.RuntimeContinuationKind, model.Developer, "current", 1),
 		entry("continuation", sdk.RuntimeContinuationKind, model.Developer, "current", 2),
 	}})
-	kept, protected, err := retention(window, 2, "current", 2)
+	kept, protected, err := retention(window, 2, func(r sdk.RuntimeContextRecord) bool { return r.Key == "current" }, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestRetentionKeepsPairAndProtectsLatestUser(t *testing.T) {
 		{ID: "call", Message: model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{call}})},
 		{ID: "result", Message: model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "call", Name: "echo", Data: []byte(`{}`)})}})},
 	}})
-	kept, protected, err := retention(window, 1, "", 0)
+	kept, protected, err := retention(window, 1, noActiveRun, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +408,7 @@ func BenchmarkRetention(b *testing.B) {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, err := retention(w, 10, "", 0); err != nil {
+				if _, _, err := retention(w, 10, noActiveRun, 0); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -450,7 +451,7 @@ func BenchmarkHybridMeasurement(b *testing.B) {
 func TestRetentionZeroProtectsNewestUserAndFinalBatch(t *testing.T) {
 	w := benchmarkWindow(2)
 	w = sdk.NewContextWindow(sdk.ContextWindowInput{Messages: append([]sdk.ContextMessage{{ID: "checkpoint", Kind: checkpointKind, Message: model.NewMessage(model.MessageInput{Role: model.User, Text: "old checkpoint"})}}, w.Input().Messages...)})
-	kept, protected, err := retention(w, 0, "", 0)
+	kept, protected, err := retention(w, 0, noActiveRun, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -809,3 +810,5 @@ func TestRuntimeBaselineDropsLoadedDeferredName(t *testing.T) {
 		t.Fatalf("unexpected deferred names in baseline: %v", baseline)
 	}
 }
+
+func noActiveRun(sdk.RuntimeContextRecord) bool { return false }

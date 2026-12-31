@@ -24,7 +24,7 @@ type progressProcessor struct{ tracing.ProcessorBase }
 func (progressProcessor) OnEvent(_ context.Context, e tracing.Event) {
 	switch e.Kind {
 	case tracing.EventModelStart, tracing.EventModelEnd, tracing.EventToolStart, tracing.EventToolEnd, tracing.EventWorkStart, tracing.EventWorkEnd, tracing.EventTurnEnd, tracing.EventTaskEnd:
-		fmt.Printf("%s agent=%s task=%s model_call=%.0f tool=%s outcome=%s\n", e.Kind, e.Attributes["agent_id"], e.Attributes["task_id"], e.Measurements["model_call"], e.Attributes["tool"], e.Attributes["outcome"])
+		fmt.Printf("%s agent=%s execution=%s model_call=%.0f tool=%s outcome=%s\n", e.Kind, e.Attributes["agent_id"], e.Attributes["task_id"], e.Measurements["model_call"], e.Attributes["tool"], e.Attributes["outcome"])
 	}
 }
 
@@ -45,9 +45,9 @@ func run() error {
 		Tools: []tool.Tool{filetools.ReadFile{}},
 
 		Parameters: agentctx.AgentParameters{
-			Model:           m,
-			DeleteOnTaskEnd: false,
-			SystemPrompt:    "Help the user with clear, practical answers.",
+			Model:        m,
+			RunEnd:       agentctx.RunEndIdle,
+			SystemPrompt: "Help the user with clear, practical answers.",
 		},
 	}
 	provider, err := tracing.NewProvider(tracing.Config{Processors: []tracing.Processor{progressProcessor{}}})

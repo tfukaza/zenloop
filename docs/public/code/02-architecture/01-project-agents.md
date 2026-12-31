@@ -6,6 +6,20 @@ slug: harness/architecture/agents
 
 ZenLoop Code resolves an ADK agent definition for a project directory. The definition selects the model, instructions, and capabilities for the root agent. A project can also declare named child agents, each with its own settings and conversation once it starts work.
 
+## Parent and child agents
+
+A model can use `spawn_agent` to delegate to a declared child. The child has its
+own conversation and can run while the parent keeps working. The parent can
+call `wait_agent` when it needs to join the child. The child sends its final
+answer to its direct parent's conversation. It can then wait for another
+instruction or be closed or deleted according to `run_end`.
+
+An agent reports `unassigned` before its first run, `running` during work, and
+`idle` once it can take another instruction. Stopping a run leaves its agent
+available for a later start. Closing or deleting an agent ends its subtree.
+See the [ADK session lifecycle](../../adk/03-reference/03-runtime/02-session-lifecycle.md)
+for the complete state transitions.
+
 ## Configuration layers
 
 Session settings establish shared resources, such as messaging and work limits. Project defaults supply starting values for each agent. Settings for the selected agent then override those defaults. A child resolves its settings from the defaults and its own declaration.

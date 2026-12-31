@@ -112,7 +112,7 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 	}
 	before, err := c.measure(ctx, ctx.Request, true)
 	if err != nil {
-		c.config.Logger.ErrorContext(ctx, "compaction measurement failed", "agent_id", ctx.Agent.ID, "task_id", ctx.TaskID)
+		c.config.Logger.ErrorContext(ctx, "compaction measurement failed", "agent_id", ctx.Agent.ID)
 		return fmt.Errorf("compaction: measure request: %w", err)
 	}
 	if before.Tokens <= c.config.InputWindowTokens {
@@ -137,7 +137,7 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 			return errors.New("compaction: summary model does not support images")
 		}
 	}
-	a := attempt{compactor: c, callback: ctx, model: selected, reference: ctx.BaseSystemPrompt(), logger: c.config.Logger.With("agent_id", ctx.Agent.ID, "session_id", ctx.Agent.Session.ID, "task_id", ctx.TaskID, "model_call", ctx.ModelCall, "summary_model", selected.ModelID())}
+	a := attempt{compactor: c, callback: ctx, model: selected, reference: ctx.BaseSystemPrompt(), logger: c.config.Logger.With("agent_id", ctx.Agent.ID, "session_id", ctx.Agent.Session.ID, "model_call", ctx.ModelCall, "summary_model", selected.ModelID())}
 	started := time.Now()
 	a.logger.InfoContext(ctx, "compaction started", "input_tokens", before.Tokens, "accuracy", before.Accuracy, "source", before.Source)
 	defer func() {
@@ -146,7 +146,7 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 			a.logger.ErrorContext(ctx, "compaction failed", attrs...)
 		}
 	}()
-	keep, protected, err := retention(ctx.Window, c.config.KeepRecentMessages, ctx.TaskID, ctx.ModelCall)
+	keep, protected, err := retention(ctx.Window, c.config.KeepRecentMessages, ctx.InCurrentRun, ctx.ModelCall)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,7 @@ func (c *Compactor) Compact(ctx sdk.ContextManagementContext) (err error) {
 	}
 	baseline := runtimeBaseline(ctx.Window)
 	start := runtimeCandidateStart(ctx.Window, len(baseline)+exposures.candidateCount())
-	candidates := runtimeCandidates(baseline, start, ctx.TaskID, ctx.ProtectedRuntimeKeys(), exposures)
+	candidates := runtimeCandidates(baseline, start, ctx.InCurrentRun, ctx.ProtectedRuntimeKeys(), exposures)
 	decision, err := a.summarize(source, c.config.SummaryTokens, candidates)
 	if err != nil {
 		return err

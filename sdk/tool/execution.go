@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -161,6 +162,30 @@ type PreparedCall struct {
 	Background         bool
 	Options            ExecutionOptions
 }
+
+// Execute invokes a prepared binding and reports whether the implementation
+// was called. The caller supplies the execution context and scheduling.
+func (p PreparedCall) Execute(ctx Context) (result Result, err error, invoked bool) {
+	args := slices.Clone(p.Arguments)
+	if binding, ok := p.Tool.(*registeredTool); ok {
+		return binding.invoke(ctx, args)
+	}
+	defer func() {
+		if recover() != nil {
+			err = fmt.Errorf("tool panic")
+		}
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return Result{}, err, false
+	}
+	invoked = true
+	result, err = p.Tool.Execute(ctx, args)
+	return result, err, invoked
+}
+
 type executionTool struct {
 	inner      Tool
 	foreground bool
@@ -221,7 +246,7 @@ func WithExecution(t Tool, options ExecutionOptions) (Tool, error) {
 	}
 	if exposesLifetime(options) {
 		if err := addSchedulingArgument(&spec, "lifetime", map[string]any{
-			"type": []string{"string", "null"}, "enum": []any{"task", "session", nil}, "description": lifetimeGuidance(options),
+			"type": []string{"string", "null"}, "enum": []any{"run", "session", nil}, "description": lifetimeGuidance(options),
 		}); err != nil {
 			return nil, err
 		}
@@ -229,8 +254,8 @@ func WithExecution(t Tool, options ExecutionOptions) (Tool, error) {
 	if options.ModelChoosesLifetime {
 		guidance := schedulingGuidance(options)
 		spec.Description = appendGuidance(spec.Description, guidance)
-		if describe := spec.DescriptionCallback; describe != nil {
-			spec.DescriptionCallback = func(ctx DescriptionContext) (string, error) {
+		if describe := spec.Callbacks.Describe; describe != nil {
+			spec.Callbacks.Describe = func(ctx DescriptionContext) (string, error) {
 				description, err := describe(ctx)
 				return appendGuidance(description, guidance), err
 			}
@@ -310,10 +335,10 @@ func addSchedulingArgument(spec *Definition, name string, schema map[string]any)
 
 func lifetimeGuidance(options ExecutionOptions) string {
 	fallback := "session"
-	if options.Lifetime == work.TaskLifetime {
-		fallback = "task"
+	if options.Lifetime == work.RunLifetime {
+		fallback = "run"
 	}
-	return "For background calls, set lifetime to 'task' to stop when the launching task ends or 'session' to allow work to continue until the session closes. Omit lifetime or use null. Lifetime defaults to '" + fallback + "'."
+	return "For background calls, set lifetime to 'run' to stop when the current run ends or 'session' to allow work to continue until the session closes. Omit lifetime or use null. Lifetime defaults to '" + fallback + "'."
 }
 
 func schedulingGuidance(options ExecutionOptions) string {
@@ -371,19 +396,19 @@ func (t executionPolicy) PrepareArguments(args json.RawMessage) (PreparedCall, e
 		if raw, ok := fields["lifetime"]; ok && exposesLifetime(t.options) {
 			var lifetime *string
 			if err := json.Unmarshal(raw, &lifetime); err != nil {
-				return PreparedCall{}, fmt.Errorf("lifetime must be task or session")
+				return PreparedCall{}, fmt.Errorf("lifetime must be run or session")
 			}
 			if lifetime != nil {
 				if !call.Background {
 					return PreparedCall{}, fmt.Errorf("lifetime requires a background call")
 				}
 				switch *lifetime {
-				case "task":
-					call.Options.Lifetime = work.TaskLifetime
+				case "run":
+					call.Options.Lifetime = work.RunLifetime
 				case "session":
 					call.Options.Lifetime = work.SessionLifetime
 				default:
-					return PreparedCall{}, fmt.Errorf("lifetime must be task or session")
+					return PreparedCall{}, fmt.Errorf("lifetime must be run or session")
 				}
 			}
 			delete(fields, "lifetime")

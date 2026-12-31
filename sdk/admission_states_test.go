@@ -14,7 +14,9 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
@@ -30,17 +32,19 @@ type stateHarness struct {
 	t      *testing.T
 	ctx    context.Context
 	state  string
-	hooks  *inboxHooks
+	hooks  *testkit.InboxHooks
 	root   *sdk.Session
 	sink   messaging.Agent
-	models map[string]*scriptedModel
+	models map[string]*testkit.ScriptedModel
 	recipe map[string]string
 
 	// holdAfterDelivery blocks the root's next AfterDelivery callback.
 	holdAfterDelivery atomic.Pointer[chan struct{}]
 }
 
-func (h *stateHarness) modelOf(a *sdk.Session) *scriptedModel { return h.models[h.recipe[a.ID()]] }
+func (h *stateHarness) modelOf(a *sdk.Session) *testkit.ScriptedModel {
+	return h.models[h.recipe[a.ID()]]
+}
 
 // spawnName names a subagent recipe the agent declares.
 func (h *stateHarness) spawnName(a *sdk.Session) string {
@@ -52,7 +56,7 @@ func (h *stateHarness) spawnName(a *sdk.Session) string {
 
 func (h *stateHarness) prepare(parent *sdk.Session, name string) *sdk.Session {
 	h.t.Helper()
-	children, err := parent.Spawn(sdk.SpawnRequest{Name: name, Instruction: "wait"})
+	children, err := parent.PrepareChildren(sdk.SpawnRequest{Name: name, Instruction: "wait"})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -60,9 +64,9 @@ func (h *stateHarness) prepare(parent *sdk.Session, name string) *sdk.Session {
 	return children[0]
 }
 
-func (h *stateHarness) start(a *sdk.Session, text string) *sdk.Task {
+func (h *stateHarness) start(a *sdk.Session, text string) *sdk.TestRun {
 	h.t.Helper()
-	task, err := a.StartInputTask(sdk.UserMessage{Text: text})
+	task, err := a.StartRunForTest(sdk.UserMessage{Text: text})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -93,17 +97,17 @@ func newStateHarness(t *testing.T, state string, idleWakeup bool) *stateHarness 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
-	h := &stateHarness{t: t, ctx: ctx, state: state, hooks: new(inboxHooks), models: make(map[string]*scriptedModel), recipe: make(map[string]string)}
+	h := &stateHarness{t: t, ctx: ctx, state: state, hooks: new(testkit.InboxHooks), models: make(map[string]*testkit.ScriptedModel), recipe: make(map[string]string)}
 	for _, name := range []string{"root", "worker", "occupier", "leaf"} {
-		h.models[name] = newScriptedModel(t, name)
+		h.models[name] = testkit.NewScriptedModel(t, name)
 	}
-	base := lifecycleBroker(t)
+	base := testkit.LifecycleBroker(t)
 	var err error
 	if h.sink, err = base.Register(ctx, "sink"); err != nil {
 		t.Fatal(err)
 	}
 	held := heldTool(t)
-	noop := tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+	noop := tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		return json.RawMessage(`{"text":"ok"}`), nil
 	}}
 	leaf := &sdk.Agent{Name: "leaf", Description: "leaf", Parameters: agentctx.AgentParameters{Model: h.models["leaf"]}}
@@ -121,7 +125,7 @@ func newStateHarness(t *testing.T, state string, idleWakeup bool) *stateHarness 
 				}
 			}
 		}}},
-	}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: hookedBroker{Broker: base, hooks: h.hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: !idleWakeup}})
+	}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: testkit.HookedBroker{Broker: base, Hooks: h.hooks}, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: !idleWakeup}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +146,7 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	canceledTask := func(task *sdk.Task) {
+	canceledTask := func(task *sdk.TestRun) {
 		t.Helper()
 		if _, err := task.Wait(ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled task: %v", err)
@@ -151,26 +155,50 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 	switch state {
 	case "idle":
 		probe(h, root)
+	case "between tasks":
+		h.models["root"].Then(testkit.Replies("first result"))
+		if _, err := h.start(root, "first").Wait(ctx); err != nil {
+			t.Fatal(err)
+		}
+		probe(h, root)
+	case "closing":
+		h.models["root"].Then(testkit.BlocksPastCancel(release))
+		task := h.start(root, "first")
+		synctest.Wait()
+		root.Cancel()
+		synctest.Wait()
+		if doneClosed(root) {
+			t.Fatal("Done closed while the task still owns the agent")
+		}
+		probe(h, root)
+		if _, err := root.StartRunForTest(sdk.UserMessage{Text: "late"}); !errors.Is(err, sdk.ErrSessionClosed) {
+			t.Fatalf("start while closing: %v", err)
+		}
+		unblock()
+		canceledTask(task)
+		if err := root.WaitClosed(ctx); err != nil {
+			t.Fatal(err)
+		}
 	case "stopped":
-		h.models["root"].then(blocksUntilCanceled)
+		h.models["root"].Then(testkit.BlocksUntilCanceled)
 		task := h.start(root, "first")
 		synctest.Wait()
 		task.Cancel()
 		canceledTask(task)
 		probe(h, root)
 	case "failed":
-		h.models["root"].then(failsWith(errProviderFailed))
+		h.models["root"].Then(testkit.FailsWith(errProviderFailed))
 		if _, err := h.start(root, "first").Wait(ctx); !errors.Is(err, errProviderFailed) {
 			t.Fatalf("failing task: %v", err)
 		}
 		probe(h, root)
 	case "busy":
-		h.models["root"].then(blocksUntilCanceled)
+		h.models["root"].Then(testkit.BlocksUntilCanceled)
 		h.start(root, "first")
 		synctest.Wait()
 		probe(h, root)
 	case "canceling":
-		h.models["root"].then(blocksPastCancel(release))
+		h.models["root"].Then(testkit.BlocksPastCancel(release))
 		task := h.start(root, "first")
 		synctest.Wait()
 		task.Cancel()
@@ -196,7 +224,7 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 			t.Fatalf("held edit: %v", err)
 		}
 	case "delivering":
-		h.hooks.holdNextConsume(root.ID(), release)
+		h.hooks.HoldNextConsume(root.ID(), release)
 		delivered := make(chan error, 1)
 		go func() {
 			_, err := root.DeliverPending(ctx)
@@ -209,7 +237,7 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 			t.Fatalf("held delivery: %v", err)
 		}
 	case "failed while reserved":
-		h.hooks.failAfterSave(root.ID(), errAfterSave)
+		h.hooks.FailAfterSave(root.ID(), errAfterSave)
 		h.holdAfterDelivery.Store(&release)
 		h.send(root, "saved before the failure")
 		delivered := make(chan error, 1)
@@ -224,7 +252,7 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 			t.Fatalf("delivery with a failing broker: %v", err)
 		}
 	case "failing task", "failed and stopped":
-		h.hooks.failAfterSave(root.ID(), errAfterSave)
+		h.hooks.FailAfterSave(root.ID(), errAfterSave)
 		h.holdAfterDelivery.Store(&release)
 		h.send(root, "saved before the failure")
 		task := h.start(root, "first")
@@ -266,8 +294,8 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 		}
 		probe(h, child)
 	case "deleting child":
-		h.models["root"].then(replies("ready"), receiving(t, replies("noted"), "<background-result"))
-		h.models["worker"].then(blocksPastCancel(release))
+		h.models["root"].Then(testkit.Replies("ready"))
+		h.models["worker"].Then(testkit.BlocksPastCancel(release))
 		if _, err := h.start(root, "begin").Wait(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -282,34 +310,16 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 		if err := <-deleted; err != nil {
 			t.Fatal(err)
 		}
-	case "child at capacity", "queued child at capacity":
-		h.models["root"].then(replies("ready"))
-		h.models["worker"].then(replies("ok"))
-		h.models["occupier"].then(blocksUntilCanceled)
+	case "child of failed parent":
+		h.models["root"].Then(testkit.FailsWith(errProviderFailed))
+		h.models["worker"].Then(testkit.Replies("ok"))
 		child := h.prepare(root, "worker")
-		if _, err := h.start(root, "go").Wait(ctx); err != nil {
+		if _, err := h.start(child, "wait").Wait(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := root.WaitIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		h.start(h.prepare(root, "occupier"), "occupy")
-		synctest.Wait()
-		if err := root.SetWorkLimits(sdk.WorkLimits{MaxSubagentTasks: 1}); err != nil {
-			t.Fatal(err)
-		}
-		if state == "queued child at capacity" {
-			queued := "waits for capacity"
-			if _, err := child.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: queued}}); err != nil {
-				t.Fatal(err)
-			}
-			synctest.Wait()
-		}
-		probe(h, child)
-	case "child of failed parent":
-		h.models["root"].then(failsWith(errProviderFailed))
-		h.models["worker"].then(replies("ok"))
-		child := h.prepare(root, "worker")
 		if _, err := h.start(root, "go").Wait(ctx); !errors.Is(err, errProviderFailed) {
 			t.Fatalf("failing parent: %v", err)
 		}
@@ -322,7 +332,7 @@ func inAgentState(t *testing.T, state string, idleWakeup bool, probe func(h *sta
 	}
 	synctest.Wait()
 	for _, scripted := range h.models {
-		scripted.settled()
+		scripted.Settled()
 	}
 }
 
@@ -330,10 +340,11 @@ type admissionProbe func(h *stateHarness, a *sdk.Session) error
 
 var admissionProbes = map[string]admissionProbe{
 	"Start": func(h *stateHarness, a *sdk.Session) error {
-		tasks := len(a.Tasks())
-		task, err := a.StartInputTask(sdk.UserMessage{Text: "next"})
-		if admitted := len(a.Tasks()) - tasks; (err == nil) != (task != nil) || (err == nil) != (admitted == 1) {
-			h.t.Errorf("start returned task=%v with %v and admitted %d tasks", task != nil, err, admitted)
+		previous := a.CurrentRunForTest()
+		err := a.Start("next")
+		current := a.CurrentRunForTest()
+		if (err == nil) != (current != previous) {
+			h.t.Errorf("start returned %v and changed current run: %t", err, current != previous)
 		}
 		return err
 	},
@@ -353,13 +364,6 @@ var admissionProbes = map[string]admissionProbe{
 		}
 		if err != nil && !reflect.DeepEqual(before, a.History()) {
 			h.t.Errorf("rejected delivery changed history")
-		}
-		return err
-	},
-	"Spawn": func(h *stateHarness, a *sdk.Session) error {
-		children, err := a.Spawn(sdk.SpawnRequest{Name: h.spawnName(a), Instruction: "wait"})
-		if (err == nil) != (len(children) == 1) {
-			h.t.Errorf("spawn returned %d children with %v", len(children), err)
 		}
 		return err
 	},
@@ -394,8 +398,8 @@ var admissionProbes = map[string]admissionProbe{
 		if err != nil || !appliesUpdateImmediately[h.state] {
 			return err
 		}
-		if task, err := handle.Wait(h.ctx); task != nil || err != nil || a.Parameters().SystemPrompt != prompt {
-			h.t.Errorf("idle update: task=%v err=%v prompt=%q", task != nil, err, a.Parameters().SystemPrompt)
+		if err := handle.Wait(h.ctx); err != nil || a.Parameters().SystemPrompt != prompt {
+			h.t.Errorf("idle update: err=%v prompt=%q", err, a.Parameters().SystemPrompt)
 		}
 		return nil
 	},
@@ -439,7 +443,7 @@ var runsQueuedInput = map[string]bool{"idle": true, "editing": true, "delivering
 // an open agent. A reserved agent is busy before it is failed, and a failed
 // agent is failed before it is stopped.
 func TestAdmissionByAgentState(t *testing.T) {
-	idleOps := []string{"Start", "EditContext", "DeliverPending", "Spawn", "PrepareChildren", "Fork"}
+	idleOps := []string{"Start", "EditContext", "DeliverPending", "PrepareChildren", "Fork"}
 	queueOps := []string{"Submit", "Update"}
 	openOps := []string{"Observe", "RegisterSystemNotice", "StartTool", "Send"}
 	row := func(idle, queued, open error) map[string]error {
@@ -477,20 +481,19 @@ func TestAdmissionByAgentState(t *testing.T) {
 		// Root deletion also closes the session, and session-scoped admission
 		// then reports the closed session rather than the deleted agent.
 		"deleted": with(row(deleted, deleted, deleted), map[string]error{
-			"EditContext": closed, "Spawn": closed, "PrepareChildren": closed, "Fork": closed, "Observe": closed, "RegisterSystemNotice": closed,
+			"EditContext": closed, "PrepareChildren": closed, "Fork": closed, "Observe": closed, "RegisterSystemNotice": closed,
 		}),
-		"prepared child":           with(row(nil, nil, nil), map[string]error{"Start": sdk.ErrParentNotStarted, "Submit": sdk.ErrNotStarted}),
-		"queued child at capacity": with(row(nil, nil, nil), map[string]error{"Start": sdk.ErrBusy}),
-		"child of failed parent":   with(row(nil, nil, nil), map[string]error{"Start": sdk.ErrAgentFailed}),
-		"closed child":             row(closed, closed, closed),
-		"deleted child":            row(deleted, deleted, deleted),
+		"prepared child":         with(row(nil, nil, nil), map[string]error{"Submit": sdk.ErrNotStarted}),
+		"child of failed parent": with(row(nil, nil, nil), map[string]error{"Start": sdk.ErrAgentFailed}),
+		"closed child":           row(closed, closed, closed),
+		"deleted child":          row(deleted, deleted, deleted),
 	} {
 		for name, wantErr := range want {
 			t.Run(state+"/"+name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					inAgentState(t, state, false, func(h *stateHarness, a *sdk.Session) {
 						if wantErr == nil && (name == "Start" || name == "Submit" && runsQueuedInput[state]) {
-							h.modelOf(a).then(blocksUntilCanceled)
+							h.modelOf(a).Then(testkit.BlocksUntilCanceled)
 						}
 						if err := admissionProbes[name](h, a); !errors.Is(err, wantErr) {
 							t.Errorf("got %v, want %v", err, wantErr)
@@ -504,8 +507,7 @@ func TestAdmissionByAgentState(t *testing.T) {
 
 // Snapshot, Closed and WaitIdle observe the same state the admission paths
 // classify. WaitIdle with an expired context reports whether it would block.
-// The rows with two conditions at once fix the status precedence: deleting over
-// running, running over failed and stopped, failed over stopped.
+// A task reservation survives a stop, a failure, or the start of teardown.
 func TestObservedStatusByAgentState(t *testing.T) {
 	for _, test := range []struct {
 		state  string
@@ -513,22 +515,23 @@ func TestObservedStatusByAgentState(t *testing.T) {
 		closed bool
 		busy   bool
 	}{
-		{"idle", sdk.AgentIdle, false, false},
+		{"idle", sdk.AgentUnassigned, false, false},
+		{"between tasks", sdk.AgentIdle, false, false},
+		{"closing", sdk.AgentClosing, true, true},
 		{"stopped", sdk.AgentStopped, false, false},
 		{"failed", sdk.AgentFailed, false, false},
 		{"busy", sdk.AgentRunning, false, true},
-		{"canceling", sdk.AgentRunning, false, true},
-		{"editing", sdk.AgentIdle, false, true},
-		{"delivering", sdk.AgentIdle, false, true},
+		{"canceling", sdk.AgentStopping, false, true},
+		{"editing", sdk.AgentUnassigned, false, true},
+		{"delivering", sdk.AgentUnassigned, false, true},
 		{"failed while reserved", sdk.AgentFailed, false, true},
-		{"failing task", sdk.AgentRunning, false, true},
+		{"failing task", sdk.AgentFailed, false, true},
 		{"failed and stopped", sdk.AgentFailed, false, false},
-		{"closed", sdk.AgentIdle, true, false},
+		{"closed", sdk.AgentClosed, true, false},
 		{"deleted", sdk.AgentDeleted, true, false},
-		{"prepared child", sdk.AgentIdle, false, false},
-		{"queued child at capacity", sdk.AgentIdle, false, true},
+		{"prepared child", sdk.AgentUnassigned, false, false},
 		{"child of failed parent", sdk.AgentIdle, false, false},
-		{"closed child", sdk.AgentIdle, true, false},
+		{"closed child", sdk.AgentClosed, true, false},
 		{"deleting child", sdk.AgentDeleting, true, true},
 		{"deleted child", sdk.AgentDeleted, true, false},
 	} {
@@ -537,8 +540,16 @@ func TestObservedStatusByAgentState(t *testing.T) {
 				expired, cancel := context.WithCancel(t.Context())
 				cancel()
 				inAgentState(t, test.state, false, func(h *stateHarness, a *sdk.Session) {
-					if status := a.Snapshot().Status; status != test.status {
-						t.Errorf("status = %s, want %s", status, test.status)
+					snapshot := a.Snapshot()
+					if snapshot.Status != test.status {
+						t.Errorf("status = %s, want %s", snapshot.Status, test.status)
+					}
+					switch test.state {
+					case "busy", "canceling", "closing", "deleting child", "failing task":
+						tasks := sdk.RunSlotForTest(a)
+						if len(tasks) == 0 {
+							t.Errorf("status %s lost its active task: %+v", snapshot.Status, snapshot)
+						}
 					}
 					if closed := a.Closed(); closed != test.closed {
 						t.Errorf("closed = %v, want %v", closed, test.closed)
@@ -556,19 +567,15 @@ func TestObservedStatusByAgentState(t *testing.T) {
 	}
 }
 
-// A child's direct Start waits for its parent's first start. Three starts are
-// exempt: a host-supervised assignment, a follow-up to a child that has already
-// run, and the start of a fork. None is exempt from a failed parent.
+// Prepared children and forks can start before the parent runs. A failed
+// parent still rejects direct child starts.
 func TestChildStartParentGate(t *testing.T) {
-	t.Run("supervised assignment then follow-up", func(t *testing.T) {
+	t.Run("host-prepared child reports before the parent starts", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := newStateHarness(t, "parent gate", false)
 			child := h.prepare(h.root, "worker")
-			if _, err := child.StartInputTask(sdk.UserMessage{Text: "direct"}); !errors.Is(err, sdk.ErrParentNotStarted) {
-				t.Fatalf("direct start before the parent: %v", err)
-			}
-			h.models["worker"].then(replies("assigned result"))
-			task, err := child.StartAssignment("assigned")
+			h.models["worker"].Then(testkit.Replies("assigned result"))
+			task, err := child.StartRunForTest(sdk.UserMessage{Text: "assigned"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -576,20 +583,22 @@ func TestChildStartParentGate(t *testing.T) {
 				t.Fatalf("supervised assignment: %+v %v", result, err)
 			}
 			synctest.Wait()
-			if calls, history := h.models["root"].count(), h.root.History().Len(); calls != 0 || history != 0 {
-				t.Fatalf("supervised result reached the coordinator that never started: model calls=%d history=%d", calls, history)
+			if calls, history := h.models["root"].Count(), h.root.History().Len(); calls != 0 || history != 1 {
+				t.Fatalf("result delivery to an unstarted coordinator: model calls=%d history=%d", calls, history)
 			}
 
-			h.models["worker"].then(replies("follow-up result"))
-			h.models["root"].then(receiving(t, replies("noted"), "<background-result", "follow-up result"))
+			h.models["worker"].Then(testkit.Replies("follow-up result"))
 			if _, err := h.start(child, "follow-up").Wait(h.ctx); err != nil {
 				t.Fatalf("follow-up to a started child: %v", err)
 			}
 			if err := h.root.WaitIdle(h.ctx); err != nil {
 				t.Fatal(err)
 			}
+			if !strings.Contains(testkit.HistoryText(h.root.History()), "follow-up result") {
+				t.Fatal("follow-up result missing from parent's conversation")
+			}
 			for _, scripted := range h.models {
-				scripted.settled()
+				scripted.Settled()
 			}
 		})
 	})
@@ -600,8 +609,8 @@ func TestChildStartParentGate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.models["root"].then(replies("fork result"), receiving(t, replies("noted"), "<background-result", "fork result"))
-			task, err := fork.StartInputTask(sdk.UserMessage{Text: "fork work"})
+			h.models["root"].Then(testkit.Replies("fork result"))
+			task, err := fork.StartRunForTest(sdk.UserMessage{Text: "fork work"})
 			if err != nil {
 				t.Fatalf("fork start before the parent: %v", err)
 			}
@@ -612,14 +621,14 @@ func TestChildStartParentGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, scripted := range h.models {
-				scripted.settled()
+				scripted.Settled()
 			}
 		})
 	})
 	t.Run("failed parent", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			inAgentState(t, "child of failed parent", false, func(h *stateHarness, a *sdk.Session) {
-				if task, err := a.StartAssignment("assigned"); task != nil || !errors.Is(err, sdk.ErrAgentFailed) {
+				if task, err := a.StartRunForTest(sdk.UserMessage{Text: "assigned"}); task != nil || !errors.Is(err, sdk.ErrAgentFailed) {
 					t.Fatalf("supervised assignment under a failed parent: task=%v err=%v", task != nil, err)
 				}
 			})
@@ -634,7 +643,7 @@ func TestSetWorkLimitsAfterShutdown(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				inAgentState(t, state, false, func(_ *stateHarness, a *sdk.Session) {
-					if err := a.SetWorkLimits(sdk.WorkLimits{MaxSubagentTasks: 2}); !errors.Is(err, want) {
+					if err := a.SetWorkLimits(sdk.WorkLimits{MaxSubagents: 2}); !errors.Is(err, want) {
 						t.Errorf("work limits: got %v, want %v", err, want)
 					}
 					if _, err := a.NewID(t.Context(), "probe"); !errors.Is(err, want) {
@@ -655,8 +664,8 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 	type hibernatedTeam struct {
 		root       *sdk.Session
 		children   []*sdk.Session
-		rootModel  *scriptedModel
-		childModel *scriptedModel
+		rootModel  *testkit.ScriptedModel
+		childModel *testkit.ScriptedModel
 		reads      func() int
 		failRead   func(agentID string, err error)
 	}
@@ -667,7 +676,7 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 		saved := make(map[string][]sdk.CheckpointMessage)
 		failures := make(map[string]error)
 		reads := 0
-		rootModel, childModel := newScriptedModel(t, "root"), newScriptedModel(t, "worker")
+		rootModel, childModel := testkit.NewScriptedModel(t, "root"), testkit.NewScriptedModel(t, "worker")
 		root, err := sdk.NewSession(t.Context(), &sdk.Agent{
 			Parameters: agentctx.AgentParameters{Model: rootModel},
 			Subagents:  []*sdk.Agent{{Name: "worker", Description: "worker", Parameters: agentctx.AgentParameters{Model: childModel}}},
@@ -700,7 +709,7 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 		for i := range requests {
 			requests[i] = sdk.SpawnRequest{Name: "worker", Instruction: "wait"}
 		}
-		children, err := root.Spawn(requests...)
+		children, err := root.PrepareChildren(requests...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -736,10 +745,18 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 	runs := func(t *testing.T, team hibernatedTeam) {
 		t.Helper()
 		for range team.children {
-			team.childModel.then(receiving(t, replies("worker done"), "prepared note", "wait"))
+			team.childModel.Then(testkit.Receiving(t, testkit.Replies("worker done"), "prepared note", "wait"))
 		}
-		team.rootModel.then(receiving(t, replies("root done"), "prepared note", "go", "worker done"))
-		task, err := team.root.StartInputTask(sdk.UserMessage{Text: "go"})
+		team.rootModel.Then(testkit.Receiving(t, testkit.Replies("root done"), "prepared note", "go", "worker done"))
+		for _, child := range team.children {
+			if err := child.Start(""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := team.root.WaitIdle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		task, err := team.root.StartRunForTest(sdk.UserMessage{Text: "go"})
 		if err != nil {
 			t.Fatalf("start with hibernated agents: %v", err)
 		}
@@ -751,8 +768,8 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 				t.Fatalf("child %s result: %+v %v", child.ID(), result, err)
 			}
 		}
-		team.rootModel.settled()
-		team.childModel.settled()
+		team.rootModel.Settled()
+		team.childModel.Settled()
 	}
 
 	t.Run("runs from saved history", func(t *testing.T) {
@@ -764,39 +781,20 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 			}
 		})
 	})
-	t.Run("capacity limit rejects before waking", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			team := prepare(t, 2)
-			if err := team.root.SetWorkLimits(sdk.WorkLimits{MaxSubagentTasks: 1}); err != nil {
-				t.Fatal(err)
-			}
-			if task, err := team.root.StartInputTask(sdk.UserMessage{Text: "go"}); task != nil || !errors.Is(err, sdk.ErrWorkCapacity) {
-				t.Fatalf("start over the subagent limit: task=%v err=%v", task != nil, err)
-			}
-			if tasks := len(team.root.Tasks()); tasks != 0 || team.reads() != 0 {
-				t.Fatalf("rejected start changed state: tasks=%d context reads=%d", tasks, team.reads())
-			}
-			for _, a := range append([]*sdk.Session{team.root}, team.children...) {
-				if !a.Snapshot().Hibernated {
-					t.Errorf("rejected start woke agent %s", a.ID())
-				}
-			}
-		})
-	})
-	t.Run("wake failure partway", func(t *testing.T) {
+	t.Run("failed child wake leaves other sessions cold", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			team := prepare(t, 2)
 			failure := errors.New("context store unavailable")
 			team.failRead(team.children[1].ID(), failure)
-			if task, err := team.root.StartInputTask(sdk.UserMessage{Text: "go"}); task != nil || !errors.Is(err, failure) {
+			if task, err := team.children[1].StartRunForTest(sdk.UserMessage{Text: "wait"}); task != nil || !errors.Is(err, failure) {
 				t.Fatalf("start with a failing wake: task=%v err=%v", task != nil, err)
 			}
-			if tasks := len(team.root.Tasks()); tasks != 0 {
+			if tasks := len(sdk.RunSlotForTest(team.root)); tasks != 0 {
 				t.Fatalf("failed wake started %d tasks", tasks)
 			}
 			for _, a := range []*sdk.Session{team.root, team.children[0]} {
-				if snapshot := a.Snapshot(); snapshot.Hibernated || snapshot.Status != sdk.AgentIdle {
-					t.Errorf("agent %s woken before the failure: hibernated=%v status=%v", a.ID(), snapshot.Hibernated, snapshot.Status)
+				if snapshot := a.Snapshot(); !snapshot.Hibernated || snapshot.Status != sdk.AgentUnassigned {
+					t.Errorf("agent %s changed during the failed wake: hibernated=%v status=%v", a.ID(), snapshot.Hibernated, snapshot.Status)
 				}
 			}
 			if snapshot := team.children[1].Snapshot(); !snapshot.Hibernated || !strings.Contains(snapshot.ResidencyError, failure.Error()) {
@@ -805,4 +803,48 @@ func TestStartWakesHibernatedAgents(t *testing.T) {
 			runs(t, team)
 		})
 	})
+}
+
+func TestIncompleteToolUnitCanBeRepairedBeforeStart(t *testing.T) {
+	var step int
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(ctx context.Context, req model.Request) (model.Response, error) {
+		step++
+		if step == 1 {
+			return testkit.Batch(testkit.Call("call", "missing")), nil
+		}
+		return testkit.Completion("done"), nil
+	})}})
+	r, err := startTask(s, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w := s.ContextWindow()
+	if w.Len() != 4 {
+		t.Fatalf("tool transcript: %+v", w)
+	}
+	callID, resultID := w.At(1).ID, w.At(2).ID
+	err = s.EditContext(context.Background(), func(ctx sdk.ContextEditContext) error { e := ctx.Editor; return e.Remove(resultID) })
+	if err == nil {
+		t.Fatal("orphaned tool call accepted")
+	}
+	tasks := len(sdk.RunSlotForTest(s))
+	if _, err = startTask(s, "rejected"); err == nil {
+		t.Fatal("invalid window admitted run")
+	}
+	if len(sdk.RunSlotForTest(s)) != tasks {
+		t.Fatal("invalid window allocated run")
+	}
+	if err = s.EditContext(context.Background(), func(ctx sdk.ContextEditContext) error { e := ctx.Editor; return e.Remove(callID) }); err != nil {
+		t.Fatal(err)
+	}
+	r, err = startTask(s, "repaired")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }

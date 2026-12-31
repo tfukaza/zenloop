@@ -5,7 +5,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/model"
 )
 
-func retention(window sdk.ContextWindow, n int, taskID string, modelCall int) ([]sdk.ContextMessage, map[sdk.MessageID]bool, error) {
+func retention(window sdk.ContextWindow, n int, inRun func(sdk.RuntimeContextRecord) bool, modelCall int) ([]sdk.ContextMessage, map[sdk.MessageID]bool, error) {
 	cursor, err := window.UnitCursor()
 	if err != nil {
 		return nil, nil, err
@@ -16,7 +16,7 @@ func retention(window sdk.ContextWindow, n int, taskID string, modelCall int) ([
 	for unit, ok := cursor.Prev(); ok; unit, ok = cursor.Prev() {
 		messages := unit.Messages()
 		entry := messages.At(0)
-		active := taskID != "" && entry.Runtime.TaskID == taskID && entry.Runtime.ModelCall == modelCall
+		active := inRun(entry.Runtime) && entry.Runtime.ModelCall == modelCall
 		var fixed bool
 		switch entry.Kind {
 		case checkpointKind, sdk.RuntimeContextKind, sdk.RuntimeBaselineKind:
@@ -27,7 +27,7 @@ func retention(window sdk.ContextWindow, n int, taskID string, modelCall int) ([
 			}
 			fixed = true
 		case sdk.RuntimeEventKind:
-			fixed = active || (awaitingResponse && entry.Runtime.ModelCall == 0 && (entry.Runtime.TaskID == "" || entry.Runtime.TaskID == taskID))
+			fixed = active || (awaitingResponse && entry.Runtime.ModelCall == 0 && (!entry.Runtime.RunScoped() || inRun(entry.Runtime)))
 		default:
 			if entry.Message.Role() == model.Assistant {
 				awaitingResponse = false

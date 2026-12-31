@@ -36,4 +36,4 @@ settings. Other examples show explicit reasoning settings and signal-aware
 shutdown. Session construction takes the root definition as a separate argument
 to `sdk.NewSession`.
 
-The progress example registers native tracing processors, records tool/turn/task activity, and keeps its root idle after the answer. Ctrl-C cancels the backend and `Session.Wait` joins shutdown. Set `DeleteOnTaskEnd: true` before construction to make the root disposable.
+The progress example registers native tracing processors, records tool/turn/task activity, and keeps its root idle after the answer. Ctrl-C cancels the backend and `Session.WaitClosed` joins shutdown. Set `RunEnd: agentctx.RunEndDelete` before construction to make the root disposable.

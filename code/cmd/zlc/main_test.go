@@ -120,7 +120,7 @@ func TestCLICompositionAndStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var output sdk.TaskResult
+	var output sdk.SessionResult
 	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +517,7 @@ func TestCLIWaitsForBackgroundAndAggregatesChildTasks(t *testing.T) {
 	events := &taskEndWriter{done: make(chan struct{})}
 	finished := make(chan error, 1)
 	go func() {
-		finished <- run(ctx, []string{"--cwd", dir, "--prompt", "test and review", "--json", "--verbose", "--max-background-tools", "1", "--max-subagent-tasks", "1"}, strings.NewReader(""), &stdout, events)
+		finished <- run(ctx, []string{"--cwd", dir, "--prompt", "test and review", "--json", "--verbose", "--max-background-tools", "1", "--max-subagents", "1"}, strings.NewReader(""), &stdout, events)
 	}()
 	select {
 	case <-events.done:
@@ -541,7 +541,7 @@ func TestCLIWaitsForBackgroundAndAggregatesChildTasks(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("CLI did not settle background work")
 	}
-	var result sdk.TaskResult
+	var result sdk.SessionResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestCLIWaitsForBackgroundAndAggregatesChildTasks(t *testing.T) {
 }
 
 func TestCLIRejectsInvalidWorkLimits(t *testing.T) {
-	for _, name := range []string{"--max-background-tools", "--max-subagent-tasks"} {
+	for _, name := range []string{"--max-background-tools", "--max-subagents"} {
 		t.Run(name, func(t *testing.T) {
 			var out, errout bytes.Buffer
 			err := run(t.Context(), []string{name, "-1", "--prompt", "unused"}, strings.NewReader(""), &out, &errout)
@@ -682,7 +682,7 @@ func TestHeadlessPromptSources(t *testing.T) {
 				t.Fatalf("calls=%d", calls)
 			}
 			if tc.json {
-				var result sdk.TaskResult
+				var result sdk.SessionResult
 				if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Text != "done" {
 					t.Fatalf("JSON=%s error=%v", out.String(), err)
 				}
@@ -785,7 +785,7 @@ func TestHeadlessConfiguredSystemPrompt(t *testing.T) {
 
 func TestCLIRetainsDisposableAgentResults(t *testing.T) {
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\ntools: []\ndelete_on_task_end: true\n")
+	writeHarnessFile(t, dir, "config.yaml", "model: {client: fake, id: test}\ntools: []\nrun_end: delete\n")
 	useFactories(t, map[string]func(providerOptions) (model.Model, error){"fake": func(providerOptions) (model.Model, error) {
 		return fakeModel(func(context.Context, model.Request) (model.Response, error) {
 			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "disposable answer"}), StopReason: model.Complete, Usage: model.Usage{InputTokens: 3, OutputTokens: 2, TotalTokens: 5}}, nil
@@ -795,7 +795,7 @@ func TestCLIRetainsDisposableAgentResults(t *testing.T) {
 	if err := run(t.Context(), []string{"--cwd", dir, "--prompt", "go", "--json"}, &bytes.Buffer{}, &stdout, &stderr); err != nil {
 		t.Fatalf("run: %v; %s", err, stderr.String())
 	}
-	var result sdk.TaskResult
+	var result sdk.SessionResult
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -829,7 +829,7 @@ func TestCLIStructuredOutput(t *testing.T) {
 			}
 			const want = `{"answer":9007199254740993}`
 			if jsonMode {
-				var r sdk.TaskResult
+				var r sdk.SessionResult
 				if err := json.Unmarshal(out.Bytes(), &r); err != nil {
 					t.Fatal(err)
 				}

@@ -120,7 +120,7 @@ func New[Input, Output any](name, description string, fn func(tool.Context, Inpu
 		return b, err
 	}}
 	for _, option := range options {
-		f.Spec.DescriptionCallback = option.descriptionCallback
+		f.Spec.Callbacks.Describe = option.descriptionCallback
 	}
 	registry, err := tool.NewRegistry([]tool.Tool{f})
 	if err != nil {

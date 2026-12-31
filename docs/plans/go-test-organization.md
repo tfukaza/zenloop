@@ -92,10 +92,9 @@ These are file-level distinctions within a public package:
 - [Prompt rendering](../../sdk/internal/prompt/) assembles rendered system
   guidance and escapes text. Request preparation still owns callback ordering,
   catalog revisions, and tool selection.
-- [Lifecycle](../../sdk/internal/lifecycle/) owns per-agent close and delete
-  transitions and completion signals. Runtime lifecycle fixtures are grouped
-  in one file. The session continues to own lock ordering, child joins,
-  checkpoint writes, and resource cleanup.
+- [Agent phases](../../sdk/internal/lifecycle/state.go) describe each agent's lifecycle.
+  [Session lifecycle](../../sdk/lifecycle.go) owns completion signals, child
+  joins, checkpoint writes, and resource cleanup.
 - [Tool replay](../../sdk/internal/toolreplay/) tracks provider tool
   declarations, updates, replay positions, and which deferred tools were
   exposed. The runtime selects retained messages and stores the replay state
@@ -108,10 +107,12 @@ These are file-level distinctions within a public package:
 
 ## Open decisions
 
-The runtime still owns context edits, checkpoint commits, and transcript
-flushes. These steps determine when accepted input and task results become
-visible and which failures the runtime reports. A future extraction should
-preserve that ownership and the ordering of those steps.
+The runtime owns context edits, checkpoint commits, and the points at which it
+flushes the transcript. These steps determine when accepted input and task
+results become visible and which failures the runtime reports. The
+[implemented SDK directory plan](../.archive/sdk-directory-organization.md) maps the current file
+families to packages and test suites while keeping those transaction boundaries
+with the runtime.
 
 ### Acceptance checks for implementation
 
@@ -173,7 +174,7 @@ private implementation files.
 | `sdk/identity.go` | Chooses an ID authority, coordinates cancellation, and exposes Session.NewID. | Split authority selection into internal/identity; keep the Session method with the runtime. |
 | `sdk/identity_test.go` | Cases `TestAgentIdentityAndContinuationAreRetained`, `TestReadableAgentIdentitySurvivesUpdatesAndFollowup`, `TestReadableSiblingIdentitiesAndParentReferences` plus 6 more. | Keep runtime identity scenarios with SDK; add focused policy cases beside the extraction. |
 | `sdk/image_input_test.go` | Cases `TestImageInputDefaultOffAndRetained`, `TestImageInputToggleRetainsHistory`, `TestCallbackImagesAreGated` plus 2 more. | Test with owner |
-| `sdk/lifecycle.go` | Coordinates session cancellation, shutdown, deletion, and subtree cleanup. | Keep with session state for now; review an internal/lifecycle owner after mapping locks. |
+| `sdk/lifecycle.go` | Coordinates session cancellation, shutdown, deletion, and subtree cleanup. | Keep with the agent phases and runtime locks. |
 | `sdk/lifecycle_callbacks_test.go` | Cases `TestLifecycleCallbackOrderAndSnapshots`, `TestLifecycleGateFailures`, `TestAfterModelObservesProviderAndValidationFailure` plus 11 more. | Test with owner |
 | `sdk/lifecycle_cleanup_test.go` | Cases `TestCleanupFailureReachesTheEndedSubtreeAndTheSession`, `TestRootCloseRecordsCanceledWork`, `TestChildCloseRecordsCanceledWorkOnce` plus 5 more. | Keep checkpoint and child teardown scenarios with the runtime. |
 | `sdk/lifecycle_fixture_test.go` | Test fixtures or helpers `modelStep`, `scriptedModel`, `newScriptedModel` plus 31 more. | Group lifecycle fixtures with lifecycle_tree_test.go in the SDK suite. |

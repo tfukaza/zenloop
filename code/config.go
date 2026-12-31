@@ -86,7 +86,7 @@ type AgentConfig struct {
 	Policy               capability.Policy
 	Capabilities         capability.Update
 	OutputSchema         map[string]any
-	DeleteOnTaskEnd      bool
+	RunEnd               agentctx.RunEndAction
 	Name                 string
 	Description          string
 	Model                ModelDefinition
@@ -106,6 +106,7 @@ type AgentConfig struct {
 
 func DefaultAgentConfig() AgentConfig {
 	return AgentConfig{
+		RunEnd:           agentctx.RunEndIdle,
 		Name:             "coder",
 		Description:      "Implements and validates code changes.",
 		Model:            ModelDefinition{MaxOutputTokens: 4096},
@@ -156,7 +157,7 @@ func ResolveAgentConfig(base AgentConfig, overrides ...agentrecipe.AgentConfigUp
 			out.toolsExplicit = true
 		}
 		assign(&out.Name, o.Name)
-		assign(&out.DeleteOnTaskEnd, o.DeleteOnTaskEnd)
+		assign(&out.RunEnd, o.RunEnd)
 		assign(&out.SubagentLifetime, o.SubagentLifetime)
 		for name, patch := range o.Execution {
 			policy, ok := out.Execution[name]
@@ -235,6 +236,9 @@ func assign[T any](destination *T, source *T) {
 }
 
 func (d AgentConfig) validate() error {
+	if !d.RunEnd.Valid() {
+		return fmt.Errorf("invalid run_end %q", d.RunEnd)
+	}
 	if err := d.Model.Discovery.Validate(); err != nil {
 		return err
 	}
@@ -247,7 +251,7 @@ func (d AgentConfig) validate() error {
 	if err := d.Compaction.validate(); err != nil {
 		return err
 	}
-	if d.SubagentLifetime != "session" && d.SubagentLifetime != "task" {
+	if d.SubagentLifetime != "session" && d.SubagentLifetime != "run" {
 		return fmt.Errorf("invalid subagent_lifetime %q", d.SubagentLifetime)
 	}
 	for name, policy := range d.Execution {
@@ -255,7 +259,7 @@ func (d AgentConfig) validate() error {
 		if _, ok := executionModes[policy.Mode]; !ok {
 			return fmt.Errorf("tool %q: invalid execution mode %q", name, policy.Mode)
 		}
-		if policy.Lifetime != "session" && policy.Lifetime != "task" {
+		if policy.Lifetime != "session" && policy.Lifetime != "run" {
 			return fmt.Errorf("tool %q: invalid execution lifetime %q", name, policy.Lifetime)
 		}
 		if policy.Timeout < 0 {
@@ -578,7 +582,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch agentrecipe
 	update := sdk.AgentUpdate{Name: patch.Name, Description: patch.Description, OutputSchema: patch.OutputSchema, Capabilities: patch.Capabilities, Policy: patch.Policy}
 	update.Parameters = sdk.AgentParametersUpdate{
 		Images: patch.Images, SystemPrompt: patch.SystemPrompt, SystemPromptSections: patch.SystemPromptSections,
-		DeleteOnTaskEnd: patch.DeleteOnTaskEnd, MaxModelCalls: patch.Limits.MaxModelCalls,
+		RunEnd: patch.RunEnd, MaxModelCalls: patch.Limits.MaxModelCalls,
 		MaxConcurrentTools: patch.Limits.MaxConcurrentTools, ModelTimeout: patch.Limits.ModelTimeout, ToolTimeout: patch.Limits.ToolTimeout,
 	}
 	if patch.Model.Client != nil || patch.Model.ID != nil {
@@ -710,7 +714,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch agentrecipe
 				value.Mode = &mode
 			}
 			if entry.Lifetime != nil {
-				if *entry.Lifetime != "task" && *entry.Lifetime != "session" {
+				if *entry.Lifetime != "run" && *entry.Lifetime != "session" {
 					return nil, fmt.Errorf("invalid lifetime")
 				}
 				lifetime := ParseLifetime(*entry.Lifetime)
@@ -721,7 +725,7 @@ func ApplyAgentConfig(ctx context.Context, agent *sdk.Session, patch agentrecipe
 	}
 	if patch.SubagentLifetime != nil {
 		value := ParseLifetime(*patch.SubagentLifetime)
-		if *patch.SubagentLifetime != "task" && *patch.SubagentLifetime != "session" {
+		if *patch.SubagentLifetime != "run" && *patch.SubagentLifetime != "session" {
 			return nil, fmt.Errorf("invalid subagent lifetime")
 		}
 		update.Parameters.SubagentLifetime = &value
@@ -891,7 +895,7 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 			MaxModelCalls:        settings.Limits.MaxModelCalls, MaxConcurrentTools: settings.Limits.MaxConcurrentTools,
 			ModelTimeout: settings.Limits.ModelTimeout, ToolTimeout: settings.Limits.ToolTimeout,
 			SubagentLifetime: ParseLifetime(settings.SubagentLifetime),
-			DeleteOnTaskEnd:  settings.DeleteOnTaskEnd,
+			RunEnd:           settings.RunEnd,
 		},
 	}
 	attachments, err := bindMCPServers(settings.MCPServers, b.config)
@@ -1025,8 +1029,8 @@ func (b *graphBinder) bindDefinition(ctx context.Context, entry fileAgent, clien
 }
 
 func ParseLifetime(value string) work.Lifetime {
-	if value == "task" {
-		return work.TaskLifetime
+	if value == "run" {
+		return work.RunLifetime
 	}
 	return work.SessionLifetime
 }

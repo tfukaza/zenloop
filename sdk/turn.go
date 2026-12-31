@@ -9,16 +9,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/internal/execution"
+
+	"github.com/tfukaza/zenloop/sdk/internal/telemetry"
+
 	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
-func (a *Session) executeTask(ctx context.Context, task *Task, d *preparedDefinition) (result TaskResult, err error, canceled bool) {
+func (a *Session) executeTask(ctx context.Context, task *sessionTask, d *preparedDefinition, callbacks []BeforeTaskCallback, delivered bool) (result SessionResult, err error, canceled bool) {
 	started := time.Now()
 	a.emitWorkEvent(ctx, task.id, diagnosticEvent{Kind: tracing.EventTaskStart})
-	for _, before := range d.callbacks.BeforeTask {
-		if err = before(TaskContext{Context: ctx, Agent: a.agentContext(d), TaskID: task.id}); err != nil {
+	for _, before := range callbacks {
+		if err = before(TaskContext{Context: ctx, Agent: a.agentContext(d)}); err != nil {
 			err = fmt.Errorf("before task callback: %w", err)
 			break
 		}
@@ -27,7 +31,7 @@ func (a *Session) executeTask(ctx context.Context, task *Task, d *preparedDefini
 		err = ctx.Err()
 	}
 	if err == nil {
-		result, err = a.execute(ctx, task)
+		result, err = a.execute(ctx, task, delivered)
 	}
 	canceled = ctx.Err() != nil
 	if canceled {
@@ -37,13 +41,7 @@ func (a *Session) executeTask(ctx context.Context, task *Task, d *preparedDefini
 	if err != nil {
 		result.Text, result.Output = "", nil
 	}
-	for _, after := range d.callbacks.AfterTask {
-		after(TaskResultContext{
-			TaskContext: TaskContext{Context: ctx, Agent: a.agentContext(d), TaskID: task.id},
-			Result:      result.clone(), Status: terminalStatus(err, canceled), Err: err,
-		})
-	}
-	if a.session.tracing != nil {
+	if a.runtime.tracing != nil {
 		a.emitWorkEvent(ctx, task.id, diagnosticEvent{
 			Kind: tracing.EventTaskEnd, Duration: time.Since(started), Usage: result.Usage.Clone(),
 			ModelCalls: result.ModelCalls, ToolCalls: result.ToolCalls, Err: err,
@@ -52,7 +50,7 @@ func (a *Session) executeTask(ctx context.Context, task *Task, d *preparedDefini
 	return result, err, canceled
 }
 
-func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, taskErr error) {
+func (a *Session) execute(ctx context.Context, task *sessionTask, delivered bool) (result SessionResult, taskErr error) {
 	definition := a.configuration()
 
 	emit := func(e diagnosticEvent) { a.emitWorkEvent(ctx, task.id, e) }
@@ -72,15 +70,11 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 		a.emitWorkEvent(ctx, task.id, turnEvent)
 	}
 	defer func() { endTurn(taskErr) }()
-	a.mu.Lock()
-	continuation := a.continuation
-	a.continuation = false
-	a.mu.Unlock()
-	applied, err := a.taskBoundary(ctx, task, true, TaskStartDelivery)
+	applied, err := a.taskBoundary(ctx, task, true, RunStartDelivery)
 	if err != nil {
 		return result, err
 	}
-	if !applied && !continuation {
+	if !applied && !delivered {
 		return result, nil
 	}
 	if err := a.closeInterruptedContinuations(task.id); err != nil {
@@ -104,7 +98,7 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 			return result, prepareErr
 		}
 		definition = preparedDefinition
-		task.deleteOnEnd = definition.parameters.DeleteOnTaskEnd
+		task.runEnd = definition.parameters.RunEnd
 		cfg := definition.parameters
 		if result.ModelCalls >= cfg.MaxModelCalls {
 			return result, ErrModelCallLimit
@@ -129,7 +123,7 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 		if err != nil {
 			return result, err
 		}
-		template := model.RequestInput{SystemPrompt: base, Tools: tools, ProviderMCP: definition.providerMCP, ToolNamespaces: definition.discoveryNamespaces(), RequestOnlyMessages: a.systemNotices(task.id, preparation.SystemNotices)}
+		template := model.RequestInput{SystemPrompt: base, Tools: tools, ProviderMCP: definition.providerMCP, ToolNamespaces: definition.discoveryNamespaces(), RequestOnlyMessages: a.systemNotices(preparation.SystemNotices)}
 		type requestCandidate struct {
 			input    model.Request
 			prepared *model.PreparedRequest
@@ -185,7 +179,7 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 			state, nativeExposed = timeline.AfterResponse(identity, tools, prepared, response.LoadedTools)
 		}
 		responseMessage := ContextMessage{Message: response.Message, toolState: state}
-		if a.session.tracing != nil {
+		if a.runtime.tracing != nil {
 			turnPending = true
 			turnStarted = callStarted
 			turnEvent = diagnosticEvent{Kind: tracing.EventTurnEnd, ModelCall: result.ModelCalls, Usage: response.Usage}
@@ -213,7 +207,7 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 			return result, appendErr
 		}
 		a.mu.Lock()
-		a.observation = &ModelObservation{Model: cfg.Model, Request: prepared, OutputTokens: response.Usage.OutputTokens}
+		a.conversation.observation = &ModelObservation{Model: cfg.Model, Request: prepared, OutputTokens: response.Usage.OutputTokens}
 		a.mu.Unlock()
 		switch response.StopReason {
 		case model.Continue:
@@ -291,12 +285,13 @@ func (a *Session) execute(ctx context.Context, task *Task) (result TaskResult, t
 	}
 }
 
-func (a *Session) configureTurn(ctx context.Context, run *Task, call int) (*preparedDefinition, error) {
+func (a *Session) configureTurn(ctx context.Context, run *sessionTask, call int) (*preparedDefinition, error) {
 	base := a.configuration()
 	if base.callbacks.Configure == nil {
 		return base, ctx.Err()
 	}
-	patch, err := base.callbacks.Configure(ConfigurationContext{Context: ctx, Agent: a.agentContext(base), Definition: *base.definition(), TaskID: run.id, ModelCall: call})
+	defer a.beginActivity(AgentActivityConfiguring)()
+	patch, err := base.callbacks.Configure(ConfigurationContext{Context: ctx, Agent: a.agentContext(base), Definition: *base.definition(), ModelCall: call})
 	if err != nil {
 		return nil, fmt.Errorf("configure callback: %w", err)
 	}
@@ -315,14 +310,15 @@ func (a *Session) configureTurn(ctx context.Context, run *Task, call int) (*prep
 	return next, nil
 }
 
-func (a *Session) prepareContext(ctx context.Context, run *Task, call int, definition *preparedDefinition) (ContextPreparation, error) {
+func (a *Session) prepareContext(ctx context.Context, run *sessionTask, call int, definition *preparedDefinition) (ContextPreparation, error) {
+	defer a.beginActivity(AgentActivityPreparingContext)()
 	var out ContextPreparation
 	if definition.callbacks.PrepareContext != nil {
 		editor, expire := a.editor(ctx)
 		var err error
 		out, err = func() (ContextPreparation, error) {
 			defer expire()
-			return definition.callbacks.PrepareContext(ModelCallContext{Context: ctx, Agent: a.agentContext(definition), TaskID: run.id, ModelCall: call, Editor: editor})
+			return definition.callbacks.PrepareContext(ModelCallContext{Context: ctx, Agent: a.agentContext(definition), ModelCall: call, Editor: editor})
 		}()
 		if err != nil {
 			return out, fmt.Errorf("prepare context callback: %w", err)
@@ -330,13 +326,14 @@ func (a *Session) prepareContext(ctx context.Context, run *Task, call int, defin
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return out, a.history.validate()
+	return out, a.conversation.history.validate()
 }
 
-func (a *Session) manageContext(ctx context.Context, task *Task, call int, d *preparedDefinition, request *model.PreparedRequest, base string, prepare func(ContextWindow) (*model.PreparedRequest, error), tools []model.ToolDefinition, usage *model.Usage) (*model.PreparedRequest, error) {
+func (a *Session) manageContext(ctx context.Context, task *sessionTask, call int, d *preparedDefinition, request *model.PreparedRequest, base string, prepare func(ContextWindow) (*model.PreparedRequest, error), tools []model.ToolDefinition, usage *model.Usage) (*model.PreparedRequest, error) {
 	if d.callbacks.ManageContext == nil {
 		return request, nil
 	}
+	defer a.beginActivity(AgentActivityPreparingContext)()
 	editor, expire := a.editor(ctx)
 	defer expire()
 	var mu sync.Mutex
@@ -354,8 +351,8 @@ func (a *Session) manageContext(ctx context.Context, task *Task, call int, d *pr
 	defer func() { mu.Lock(); active = false; usage.Add(extra); mu.Unlock() }()
 	a.mu.Lock()
 	var previous *ModelObservation
-	if a.observation != nil {
-		copy := *a.observation
+	if a.conversation.observation != nil {
+		copy := *a.conversation.observation
 		previous = &copy
 	}
 	a.mu.Unlock()
@@ -373,7 +370,7 @@ func (a *Session) manageContext(ctx context.Context, task *Task, call int, d *pr
 			return now.Deferred() && now.ExposureVersion() == exposure.Definition.ExposureVersion()
 		}
 	}
-	c := ContextManagementContext{Context: ctx, Agent: a.agentContext(d), TaskID: task.id, ModelCall: call, Request: request, Window: a.ContextWindow(), RequestOnlyMessages: notices, Previous: previous, recordUsage: record, Editor: editor, baseSystemPrompt: base,
+	c := ContextManagementContext{Context: ctx, Agent: a.agentContext(d), runID: task.id, ModelCall: call, Request: request, Window: a.ContextWindow(), RequestOnlyMessages: notices, Previous: previous, recordUsage: record, Editor: editor, baseSystemPrompt: base,
 		currentToolExposure: currentToolExposure,
 		prepareWindow: func(window ContextWindow) (*model.PreparedRequest, error) {
 			if err := editor.apply(func() error { return nil }); err != nil {
@@ -395,7 +392,7 @@ func (a *Session) manageContext(ctx context.Context, task *Task, call int, d *pr
 		return request, nil
 	}
 	a.mu.Lock()
-	err := a.history.validate()
+	err := a.conversation.history.validate()
 	a.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -404,6 +401,7 @@ func (a *Session) manageContext(ctx context.Context, task *Task, call int, d *pr
 }
 
 func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID string, call int, request *model.PreparedRequest, start func()) (response model.Response, err error, invoked bool) {
+	defer a.beginActivity(AgentActivityCallingModel)()
 	if len(d.callbacks.AfterModel) > 0 {
 		defer func() {
 			for _, after := range d.callbacks.AfterModel {
@@ -418,7 +416,7 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 				}
 				after(ModelResultContext{
 					ModelRequestContext: ModelRequestContext{
-						Context: ctx, Agent: a.agentContext(d), TaskID: taskID, ModelCall: call, Request: request,
+						Context: ctx, Agent: a.agentContext(d), ModelCall: call, Request: request,
 					},
 					Response: snapshot, Invoked: invoked, Err: err,
 				})
@@ -426,7 +424,7 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 		}()
 	}
 	for _, before := range d.callbacks.BeforeModel {
-		if err = before(ModelRequestContext{Context: ctx, Agent: a.agentContext(d), TaskID: taskID, ModelCall: call, Request: request}); err != nil {
+		if err = before(ModelRequestContext{Context: ctx, Agent: a.agentContext(d), ModelCall: call, Request: request}); err != nil {
 			err = fmt.Errorf("before model callback: %w", err)
 			break
 		}
@@ -444,24 +442,24 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 	identity := model.IdentityOf(d.parameters.Model)
 	modelAttributes["provider"] = identity.Provider
 	modelAttributes["client"] = identity.Client
-	if a.session.tracing.Captures(tracing.ContentModelInput) {
+	if a.runtime.tracing.Captures(tracing.ContentModelInput) {
 		var input strings.Builder
 		input.WriteString(request.Request().SystemPrompt())
 		for _, message := range request.Request().Messages().All() {
 			input.WriteString(message.Text())
 		}
-		if text, ok := a.session.tracing.Capture(ctx, tracing.ContentModelInput, input.String()); ok {
+		if text, ok := a.runtime.tracing.Capture(ctx, tracing.ContentModelInput, input.String()); ok {
 			modelAttributes[tracing.ContentAttributePrefix+tracing.ContentModelInput] = text
 		}
 	}
-	modelCtx, modelSpan := a.session.tracing.StartSpan(ctx, tracing.Operation{Name: d.parameters.Model.ModelID(), Kind: tracing.KindModel, Attributes: modelAttributes})
+	modelCtx, modelSpan := a.runtime.tracing.StartSpan(ctx, tracing.Operation{Name: d.parameters.Model.ModelID(), Kind: tracing.KindModel, Attributes: modelAttributes})
 	response, err = d.parameters.Model.Generate(modelCtx, request.Request())
 	modelResultAttributes := map[string]string{}
-	if text, ok := a.session.tracing.Capture(ctx, tracing.ContentModelOutput, response.Message.Text()); ok {
+	if text, ok := a.runtime.tracing.Capture(ctx, tracing.ContentModelOutput, response.Message.Text()); ok {
 		modelResultAttributes[tracing.ContentAttributePrefix+tracing.ContentModelOutput] = text
 	}
 	defer func() {
-		modelSpan.End(tracing.Result{Outcome: tracing.Outcome(err), Attributes: modelResultAttributes, Measurements: traceUsage(response.Usage)})
+		modelSpan.End(tracing.Result{Outcome: tracing.Outcome(err), Attributes: modelResultAttributes, Measurements: telemetry.Usage(response.Usage)})
 	}()
 	if ctx.Err() != nil {
 		err = ctx.Err()
@@ -475,7 +473,7 @@ func (a *Session) generate(ctx context.Context, d *preparedDefinition, taskID st
 			calls[i] = call
 		}
 		for i := range calls {
-			id, allocationErr := a.session.ids.Tool.Next(ctx, calls[i].Name())
+			id, allocationErr := a.runtime.ids.Tool.Next(ctx, calls[i].Name())
 			if allocationErr != nil {
 				return response, &identityAllocationError{err: fmt.Errorf("allocate tool identity: %w", allocationErr)}, invoked
 			}
@@ -500,10 +498,10 @@ func validateResponse(response model.Response) error {
 			return fmt.Errorf("%w: unexpected tool calls", ErrInvalidResponse)
 		}
 	case model.ToolCalls:
-		return validateCalls(response.Message.ToolCalls())
+		return execution.ValidateCalls(response.Message.ToolCalls(), ErrInvalidResponse)
 	case model.OutputLimit, model.Refusal, model.Blocked:
 		if response.Message.ToolCalls().Len() > 0 {
-			return validateCalls(response.Message.ToolCalls())
+			return execution.ValidateCalls(response.Message.ToolCalls(), ErrInvalidResponse)
 		}
 	default:
 		return fmt.Errorf("%w: unknown stop reason %q", ErrInvalidResponse, response.StopReason)
@@ -511,23 +509,10 @@ func validateResponse(response model.Response) error {
 	return nil
 }
 
-func validateCalls(calls model.List[model.ToolCall]) error {
-	if calls.Len() == 0 {
-		return fmt.Errorf("%w: empty tool batch", ErrInvalidResponse)
-	}
-	seen := make(map[string]bool, calls.Len())
-	for _, c := range calls.All() {
-		if c.ID() == "" || c.Name() == "" || seen[c.ID()] {
-			return fmt.Errorf("%w: missing or duplicate tool-call ID/name", ErrInvalidResponse)
-		}
-		seen[c.ID()] = true
-	}
-	return nil
-}
-
 // taskBoundary processes one batch per source, admitting normal work when all is
 // true. Invalid-only local batches are skipped without spending model calls.
-func (a *Session) taskBoundary(ctx context.Context, task *Task, all bool, reason DeliveryReason) (bool, error) {
+func (a *Session) taskBoundary(ctx context.Context, task *sessionTask, all bool, reason DeliveryReason) (bool, error) {
+	defer a.beginActivity(AgentActivityProcessingQueue)()
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -554,7 +539,7 @@ func (a *Session) taskBoundary(ctx context.Context, task *Task, all bool, reason
 			return false, nil
 		}
 		a.mu.Lock()
-		pending := len(a.pending) > 0 || len(a.completions) > 0
+		pending := len(a.delivery.pending) > 0 || len(a.delivery.completions) > 0
 		a.mu.Unlock()
 		if !pending {
 			return false, nil
@@ -562,7 +547,7 @@ func (a *Session) taskBoundary(ctx context.Context, task *Task, all bool, reason
 	}
 }
 
-func (a *Session) tryEndTask(ctx context.Context, task *Task, definition *preparedDefinition, candidate TaskResult) (bool, *string, error) {
+func (a *Session) tryEndTask(ctx context.Context, task *sessionTask, definition *preparedDefinition, candidate SessionResult) (bool, *string, error) {
 	work, err := a.taskBoundary(ctx, task, true, CompletionDelivery)
 	if err != nil || work {
 		return false, nil, err
@@ -571,9 +556,10 @@ func (a *Session) tryEndTask(ctx context.Context, task *Task, definition *prepar
 	if callback == nil {
 		return true, nil, nil
 	}
+	defer a.beginActivity(AgentActivityReviewingResult)()
 	candidate = candidate.clone()
-	decision, err := callback(TaskEndContext{Context: ctx, Agent: a.agentContext(definition),
-		TaskID: task.id, Messages: a.History(), Result: candidate})
+	decision, err := callback(TaskReviewContext{Context: ctx, Agent: a.agentContext(definition),
+		Messages: a.History(), Result: candidate})
 	if ctx.Err() != nil {
 		return false, nil, ctx.Err()
 	}

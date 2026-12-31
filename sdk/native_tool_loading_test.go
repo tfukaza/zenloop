@@ -236,7 +236,7 @@ func TestGoogleClientReloadsAfterRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := handle.Wait(t.Context()); err != nil {
+		if err := handle.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -327,7 +327,7 @@ func TestAssignedToolReplacementKeepsSelectionsAndUsesCurrentHandler(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := update.Wait(t.Context()); err != nil {
+		if err := update.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		run()
@@ -363,7 +363,7 @@ func TestToolSessionBindingSurvivesChangingModels(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = handle.Wait(t.Context())
+		err = handle.Wait(t.Context())
 		return err
 	}
 	if err := apply(different); err == nil || !strings.Contains(err.Error(), "fixed for the session") {
@@ -400,14 +400,14 @@ func TestToolSessionBindingSurvivesChangingModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := change.Wait(t.Context()); err == nil || !strings.Contains(err.Error(), "fixed for the session") {
+	if err := change.Wait(t.Context()); err == nil || !strings.Contains(err.Error(), "fixed for the session") {
 		t.Fatalf("checkpoint bypassed the provider's binding: %v", err)
 	}
 	restoredOriginal, err := restored.Update(t.Context(), AgentUpdate{Parameters: AgentParametersUpdate{Model: &first}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restoredOriginal.Wait(t.Context()); err != nil {
+	if err := restoredOriginal.Wait(t.Context()); err != nil {
 		t.Fatalf("restored binding rejected the original mode: %v", err)
 	}
 	if err := apply(first); err != nil {
@@ -500,7 +500,7 @@ func TestDeferredCheckpointMatchesDefinition(t *testing.T) {
 	}
 	fixture := deferredFixture("lookup").(tooltest.Fixture)
 	original := makeSession(fixture)
-	original.loadedTools = map[string]bool{"lookup": true}
+	original.definition.loadedTools = map[string]bool{"lookup": true}
 	saved := original.agentCheckpointLocked()
 	if len(saved.LoadedTools) != 1 || saved.LoadedTools[0].Fingerprint == "" {
 		t.Fatalf("missing checkpoint fingerprint: %v", saved.LoadedTools)
@@ -515,7 +515,7 @@ func TestDeferredCheckpointMatchesDefinition(t *testing.T) {
 		if err := tc.session.restoreCheckpoint(saved); err != nil {
 			t.Fatal(err)
 		}
-		if got := tc.session.loadedTools["lookup"]; got != tc.wantLoaded {
+		if got := tc.session.definition.loadedTools["lookup"]; got != tc.wantLoaded {
 			t.Fatalf("restored loaded state = %t, want %t", got, tc.wantLoaded)
 		}
 	}
@@ -577,7 +577,7 @@ func TestDeferredModeUpdateKeepsStartupPromptStable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := update.Wait(t.Context()); err != nil {
+		if err := update.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}

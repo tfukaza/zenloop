@@ -6,11 +6,11 @@ type Lifetime int
 
 const (
 	SessionLifetime Lifetime = iota
-	TaskLifetime
+	RunLifetime
 )
 
 // Valid reports whether l is a declared lifetime. The zero value is SessionLifetime.
-func (l Lifetime) Valid() bool { return l >= SessionLifetime && l <= TaskLifetime }
+func (l Lifetime) Valid() bool { return l >= SessionLifetime && l <= RunLifetime }
 
 // Kind identifies a tool invocation or a subagent task.
 type Kind string
@@ -38,7 +38,6 @@ type Info struct {
 	Name             string `json:"name"`
 	AgentID          string `json:"agent_id"`
 	InvokedByAgentID string `json:"invoked_by_agent_id"`
-	OriginTaskID     string `json:"origin_task_id,omitempty"`
 	Status           Status `json:"status"`
 }
 

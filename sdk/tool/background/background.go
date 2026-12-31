@@ -33,23 +33,23 @@ func (WaitTool) Run(ctx tool.Context, input WaitToolInput) (*work.Info, error) {
 
 const (
 	WaitAgentName        = "wait_agent"
-	WaitAgentDescription = "Wait for a directly spawned agent task. Its result is delivered automatically. Canceling the wait does not cancel the agent."
+	WaitAgentDescription = "Wait for a direct child session. Its result is delivered automatically. Canceling the wait does not cancel the agent."
 )
 
 type WaitAgent struct{}
 
-// WaitAgentInput identifies the spawned agent task to wait for.
+// WaitAgentInput identifies the child session to wait for.
 type WaitAgentInput struct {
-	TaskID string `json:"task_id" description:"Spawned agent task ID"`
+	AgentID string `json:"agent_id" description:"Child agent ID"`
 }
 
 func (WaitAgent) Run(ctx tool.Context, input WaitAgentInput) (*work.Info, error) {
-	return waitBackground(ctx, input.TaskID, work.AgentKind)
+	return waitBackground(ctx, input.AgentID, work.AgentKind)
 }
 
 const (
 	ListBackgroundName        = "list_background"
-	ListBackgroundDescription = "List directly invoked background tools and agent tasks with their retained statuses."
+	ListBackgroundDescription = "List directly invoked background tools and child sessions with their current statuses."
 )
 
 type ListBackground struct{}

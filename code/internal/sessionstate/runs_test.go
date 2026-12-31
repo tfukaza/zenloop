@@ -9,7 +9,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
-func TestRecoverRunCorrelatesTaskCommittedBeforeStepUpdate(t *testing.T) {
+func TestRecoverRunRetainsAgentIdentity(t *testing.T) {
 	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
 	project := t.TempDir()
 	store, err := Open(project)
@@ -20,7 +20,7 @@ func TestRecoverRunCorrelatesTaskCommittedBeforeStepUpdate(t *testing.T) {
 	const id = "run-example"
 	initial, err := json.Marshal(record{
 		Recipe: json.RawMessage(`{}`),
-		Change: sdk.Checkpoint{SessionID: id, Agent: &sdk.AgentCheckpoint{ID: id}},
+		Change: sdk.Checkpoint{SessionID: id, Agent: &sdk.AgentCheckpoint{ID: id, ForkKind: sdk.ForkNone}},
 		Run:    &RunRecord{Start: &api.Run{ID: id, SessionID: id, Status: api.RunRunning}, Key: "key", Fingerprint: "fingerprint"},
 	})
 	if err != nil {
@@ -32,11 +32,11 @@ func TestRecoverRunCorrelatesTaskCommittedBeforeStepUpdate(t *testing.T) {
 	if err := store.AppendRun(id, RunRecord{Step: &api.RunStep{Path: "/invoke", Status: api.RunRunning, AgentIDs: []string{id}}}); err != nil {
 		t.Fatal(err)
 	}
-	task := &sdk.TaskCheckpoint{Info: work.Info{ID: "task-example", AgentID: id, Status: work.Running}}
-	if err := store.append(sdk.Checkpoint{SessionID: id, Task: task}); err != nil {
+	agent := &sdk.AgentCheckpoint{ID: id, ForkKind: sdk.ForkNone, Status: sdk.AgentRunning, RunStatus: work.Running}
+	if err := store.append(sdk.Checkpoint{SessionID: id, Agent: agent}); err != nil {
 		t.Fatal(err)
 	}
-	// The prior writer stopped after SDK admission and before recording the step's task ID.
+	// The prior writer stopped after SDK admission and before completing the step.
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -50,11 +50,38 @@ func TestRecoverRunCorrelatesTaskCommittedBeforeStepUpdate(t *testing.T) {
 		t.Fatalf("unexpected recovery %+v %q %q %v", run, key, fingerprint, err)
 	}
 	if len(run.Steps) != 1 || run.Steps[0].Status != api.RunInterrupted ||
-		len(run.Steps[0].TaskIDs) != 1 || run.Steps[0].TaskIDs[0] != "task-example" {
-		t.Fatalf("recovery lost admitted task: %+v", run.Steps)
+		len(run.Steps[0].AgentIDs) != 1 || run.Steps[0].AgentIDs[0] != id {
+		t.Fatalf("recovery lost admitted agent: %+v", run.Steps)
 	}
 	persisted, _, _, err := reopened.Run(t.Context(), id)
 	if err != nil || persisted.Status != api.RunInterrupted {
 		t.Fatalf("interruption was not committed: %+v, %v", persisted, err)
+	}
+}
+
+func TestJournalMetadataRejectsInvalidForkKind(t *testing.T) {
+	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
+	for _, kind := range []sdk.ForkKind{"", "unknown", sdk.ForkFromRootDefinition} {
+		t.Run(string(kind), func(t *testing.T) {
+			store, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			const id = "run-example"
+			payload, err := json.Marshal(record{
+				Recipe: json.RawMessage(`{}`),
+				Change: sdk.Checkpoint{SessionID: id, Agent: &sdk.AgentCheckpoint{ID: id, ForkKind: kind}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.log.Create(id, payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.AgentMetadata(t.Context(), id); err == nil {
+				t.Fatalf("metadata replay accepted root fork kind %q", kind)
+			}
+		})
 	}
 }

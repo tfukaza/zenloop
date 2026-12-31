@@ -135,7 +135,7 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 			return nil
 		}
 		c := entry.Change
-		if c.SessionID != id || (c.Agent == nil && len(c.CreatedAgents) == 0 && c.Context == nil && c.Operation == nil && c.Task == nil && c.Work == nil) {
+		if c.SessionID != id || (c.Agent == nil && len(c.CreatedAgents) == 0 && len(c.DeletedAgents) == 0 && c.Context == nil && c.Operation == nil && c.Work == nil) {
 			return fmt.Errorf("session %q checkpoint %d is invalid", id, i+1)
 		}
 		if i == 0 {
@@ -146,6 +146,12 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 		}
 		if c.Agent != nil {
 			agent := *c.Agent
+			if (agent.ID == id) != (agent.ParentID == "") {
+				return fmt.Errorf("session %q: invalid parent for agent %q", id, agent.ID)
+			}
+			if err := agent.ValidateForkKind(); err != nil {
+				return err
+			}
 			if !options.includesContext(agent.ID) {
 				agent.Messages = nil
 			}
@@ -155,22 +161,43 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 			index := slices.IndexFunc(saved.State.Agents, func(a sdk.AgentCheckpoint) bool { return a.ID == agent.ID })
 			if index == -1 {
 				saved.State.Agents = append(saved.State.Agents, agent)
-			} else {
-				agent.Messages = saved.State.Agents[index].Messages
+			} else if saved.State.Agents[index].Status != sdk.AgentDeleted {
+				previous := saved.State.Agents[index]
+				if agent.ForkKind != previous.ForkKind {
+					return fmt.Errorf("session %q: fork kind changed for agent %q", id, agent.ID)
+				}
+				agent.Messages = previous.Messages
+				if agent.Status == "" {
+					agent.Status, agent.RunStatus = previous.Status, previous.RunStatus
+				}
 				if agent.Binding == nil {
-					agent.Binding = saved.State.Agents[index].Binding
+					agent.Binding = previous.Binding
 				}
 				if agent.DefinitionDigest == "" {
-					agent.DefinitionDigest = saved.State.Agents[index].DefinitionDigest
+					agent.DefinitionDigest = previous.DefinitionDigest
 				}
 				saved.State.Agents[index] = agent
 			}
 		}
 		for _, agent := range c.CreatedAgents {
+			if agent.ID == id || agent.ParentID == "" {
+				return fmt.Errorf("session %q: invalid created child %q", id, agent.ID)
+			}
+			if err := agent.ValidateForkKind(); err != nil {
+				return err
+			}
 			if !options.includesContext(agent.ID) {
 				agent.Messages = nil
 			}
 			saved.State.Agents = append(saved.State.Agents, agent)
+		}
+		for _, id := range c.DeletedAgents {
+			index := slices.IndexFunc(saved.State.Agents, func(a sdk.AgentCheckpoint) bool { return a.ID == id })
+			if index == -1 {
+				return fmt.Errorf("session %q deletes an unknown agent %q", saved.ID, id)
+			}
+			agent := &saved.State.Agents[index]
+			agent.Status, agent.RunStatus, agent.Messages = sdk.AgentDeleted, "", nil
 		}
 		if c.Context != nil {
 			index := slices.IndexFunc(saved.State.Agents, func(a sdk.AgentCheckpoint) bool { return a.ID == c.Context.AgentID })
@@ -178,11 +205,13 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 				return fmt.Errorf("session %q has context for an unknown agent", id)
 			}
 			agent := &saved.State.Agents[index]
-			if c.Context.Replace {
-				agent.Messages = nil
-			}
-			if options.includesContext(c.Context.AgentID) {
-				agent.Messages = append(agent.Messages, c.Context.Messages...)
+			if agent.Status != sdk.AgentDeleted {
+				if c.Context.Replace {
+					agent.Messages = nil
+				}
+				if options.includesContext(c.Context.AgentID) {
+					agent.Messages = append(agent.Messages, c.Context.Messages...)
+				}
 			}
 		}
 		if !all {
@@ -193,9 +222,6 @@ func (s *Store) replay(ctx context.Context, id string, options replayOptions) (S
 				saved.OperationOrder = append(saved.OperationOrder, c.Operation.ID)
 			}
 			saved.Operations[c.Operation.ID] = *c.Operation
-		}
-		if c.Task != nil {
-			saved.State.Tasks = replace(saved.State.Tasks, *c.Task, func(v sdk.TaskCheckpoint) bool { return v.Info.ID == c.Task.Info.ID })
 		}
 		if c.Work != nil {
 			saved.State.Work = replace(saved.State.Work, *c.Work, func(v sdk.WorkCheckpoint) bool { return v.Info.ID == c.Work.Info.ID })
@@ -232,14 +258,6 @@ func (s *Saved) Interrupt() []sdk.Checkpoint {
 			changes = append(changes, sdk.Checkpoint{SessionID: s.ID, Operation: &op})
 		}
 	}
-	for i, task := range s.State.Tasks {
-		if task.Info.Status == work.Running {
-			task.Info.Status = work.Interrupted
-			task.Error = "execution interrupted"
-			s.State.Tasks[i] = task
-			changes = append(changes, sdk.Checkpoint{SessionID: s.ID, Task: &task})
-		}
-	}
 	for i, item := range s.State.Work {
 		if item.Info.Status == work.Running {
 			item.Info.Status, item.Error = work.Interrupted, "execution interrupted"
@@ -248,10 +266,10 @@ func (s *Saved) Interrupt() []sdk.Checkpoint {
 		}
 	}
 	for i, agent := range s.State.Agents {
-		if agent.ActiveTaskID == "" && agent.Status != sdk.AgentRunning {
+		if agent.RunStatus != work.Running && agent.Status != sdk.AgentRunning {
 			continue
 		}
-		agent.ActiveTaskID = ""
+		agent.RunStatus = work.Interrupted
 		if agent.Status == sdk.AgentRunning {
 			agent.Status = sdk.AgentIdle
 		}
@@ -313,16 +331,11 @@ func (s *Store) Run(ctx context.Context, id string) (api.Run, string, string, er
 	var run api.Run
 	var key, fingerprint string
 	stepIndices := map[string]int{}
-	pending := map[string]int{}
-	seenTask := map[string]bool{}
 	noRun := errors.New("ordinary session")
 	first := true
 	err := s.log.Visit(ctx, id, func(raw json.RawMessage) error {
 		var entry struct {
-			Run    *RunRecord `json:"run"`
-			Change struct {
-				Task *sdk.TaskCheckpoint `json:"task"`
-			} `json:"change"`
+			Run *RunRecord `json:"run"`
 		}
 		if err := json.Unmarshal(raw, &entry); err != nil {
 			return err
@@ -334,14 +347,6 @@ func (s *Store) Run(ctx context.Context, id string) (api.Run, string, string, er
 			}
 		}
 		if entry.Run == nil {
-			task := entry.Change.Task
-			if task != nil && task.Info.Status == work.Running && !seenTask[task.Info.ID] {
-				seenTask[task.Info.ID] = true
-				if index, ok := pending[task.Info.AgentID]; ok {
-					run.Steps[index].TaskIDs = append(run.Steps[index].TaskIDs, task.Info.ID)
-					delete(pending, task.Info.AgentID)
-				}
-			}
 			return nil
 		}
 		e := entry.Run
@@ -357,18 +362,7 @@ func (s *Store) Run(ctx context.Context, id string) (api.Run, string, string, er
 				stepIndices[e.Step.Path] = index
 				run.Steps = append(run.Steps, *e.Step)
 			} else {
-				prior := run.Steps[index]
-				if len(e.Step.TaskIDs) == 0 {
-					e.Step.TaskIDs = prior.TaskIDs
-				}
 				run.Steps[index] = *e.Step
-			}
-			for _, agent := range e.Step.AgentIDs {
-				if e.Step.Status == api.RunRunning && len(e.Step.TaskIDs) == 0 {
-					pending[agent] = index
-				} else {
-					delete(pending, agent)
-				}
 			}
 		case e.Status.Terminal():
 			run.Status, run.Text, run.Output, run.Error = e.Status, e.Text, e.Output, e.Error

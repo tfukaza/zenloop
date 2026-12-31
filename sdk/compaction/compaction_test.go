@@ -91,11 +91,11 @@ func seed(t *testing.T, s *sdk.Session, texts ...string) {
 		t.Fatal(err)
 	}
 }
-func run(t *testing.T, s *sdk.Session) (sdk.TaskResult, error) {
+func run(t *testing.T, s *sdk.Session) (sdk.SessionResult, error) {
 	t.Helper()
 	err := s.Start("latest request")
 	if err != nil {
-		return sdk.TaskResult{}, err
+		return sdk.SessionResult{}, err
 	}
 	return s.Wait(t.Context())
 }
@@ -136,7 +136,7 @@ func TestCompactSummaryCommitAndLogging(t *testing.T) {
 		t.Fatalf("calls=%d result=%+v history=%+v", calls, result, after)
 	}
 	text := logs.String()
-	if !strings.Contains(text, "compaction completed") || !strings.Contains(text, "task_id=") || strings.Contains(text, secret) || strings.Contains(text, "checkpoint secret") {
+	if !strings.Contains(text, "compaction completed") || strings.Contains(text, secret) || strings.Contains(text, "checkpoint secret") {
 		t.Fatalf("unsafe logs: %s", text)
 	}
 }
@@ -387,11 +387,9 @@ func TestNativeCountingAndCancellation(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("summary not started")
 		}
-		tasks := s.Tasks()
-		task := tasks[len(tasks)-1]
-		task.Cancel()
+		s.Stop()
 		close(release)
-		result, waitErr := task.Wait(t.Context())
+		result, waitErr := s.Wait(t.Context())
 		err = waitErr
 		if result.Usage.TotalTokens != 5 {
 			t.Fatalf("lost canceled summary usage: %+v", result)
@@ -804,7 +802,7 @@ func TestCompactionFoldsRuntimeCatalogAndUsesExactCandidateProjection(t *testing
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := op.Wait(t.Context()); err != nil {
+				if err := op.Wait(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 				if err := s.WaitIdle(t.Context()); err != nil {

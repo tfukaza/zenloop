@@ -124,21 +124,21 @@ broker resources are not replaced by a configuration patch.
 ## Task completion gate
 
 `AgentCallbacks.ReviewTaskResult` runs after a valid text completion or structured
-submission is retained and queue processing finds no work. An absent callback or a zero `TaskEndDecision` allows completion.
+submission is retained and queue processing finds no work. An absent callback or a zero `TaskReviewDecision` allows completion.
 `Continue: true` requests another turn, including when `Feedback` is empty. Errors fail the task and preserve their identity. Failures, cancellation,
 refusals, output limits, and invalid responses bypass the gate.
 
 ```go
-root.Callbacks.ReviewTaskResult = func(ctx sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
+root.Callbacks.ReviewTaskResult = func(ctx sdk.TaskReviewContext) (sdk.TaskReviewDecision, error) {
     if moreWorkNeeded(ctx.Messages) {
         text := "Check the remaining requirements before finishing."
-        return sdk.TaskEndDecision{Continue: true, Feedback: text}, nil
+        return sdk.TaskReviewDecision{Continue: true, Feedback: text}, nil
     }
-    return sdk.TaskEndDecision{}, nil
+    return sdk.TaskReviewDecision{}, nil
 }
 ```
 
-`TaskEndContext` supplies independent agent, history, and candidate-result snapshots
+`TaskReviewContext` supplies independent agent, history, and candidate-result snapshots
 with the task context and ID. Opaque provider replay stays immutable and shared.
 Callbacks execute without state locks and may submit work but must not wait on it.
 Queues are checked again afterward: work arriving during the callback continues
@@ -153,8 +153,8 @@ All normal turn callbacks still run.
 Continuations retain the same task identity, cancellation context, accumulated
 statistics, and model-call budget. Updated limits take effect normally; the budget
 is never reset by continuation. Candidate assistant responses remain in history,
-but only accepted completion supplies `TaskResult.Text` and, for structured
-agents, `TaskResult.Output`. `TaskEnd` is the final
+but only accepted completion supplies `SessionResult.Text` and, for structured
+agents, `SessionResult.Output`. `TaskEnd` is the final
 observation event, emitted once on actual completion, failure, or cancellation;
 work submitted from that observer belongs to a subsequent task.
 

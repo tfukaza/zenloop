@@ -122,7 +122,7 @@ func TestDeferredNativeBatchBoundaryAndPersistence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = handle.Wait(t.Context()); err != nil {
+		if err = handle.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if err = a.Start("after update"); err != nil {
@@ -181,7 +181,7 @@ func TestDeferredSearchPaginationAtomicLoadingAndPolicy(t *testing.T) {
 		t.Fatal("forbidden load accepted")
 	}
 	a.commitDeferred(a.configuration())
-	if a.loadedTools["lookup_00"] {
+	if a.definition.loadedTools["lookup_00"] {
 		t.Fatal("atomic load partially applied")
 	}
 	if _, err = execute("load_tools", `{"names":["lookup_00"]}`); err != nil {
@@ -201,7 +201,7 @@ func TestDeferredSearchPaginationAtomicLoadingAndPolicy(t *testing.T) {
 	}
 	a.mu.Lock()
 	a.reconcileDeferredLocked(next)
-	a.preparedDefinition = next
+	a.definition.baseline = next
 	a.mu.Unlock()
 	next, err = prepareUpdate(t.Context(), next, AgentUpdate{Capabilities: capability.Update{Tools: map[string]bool{"lookup_00": true}}})
 	if err != nil {
@@ -211,7 +211,7 @@ func TestDeferredSearchPaginationAtomicLoadingAndPolicy(t *testing.T) {
 		t.Fatal("reenable restored loaded state")
 	}
 	a.mu.Lock()
-	a.turnPrepared = next
+	a.definition.turnPrepared = next
 	a.mu.Unlock()
 	if _, err := execute("load_tools", `{"names":["lookup_00"]}`); err == nil || !strings.Contains(err.Error(), "baseline configuration") {
 		t.Fatalf("load of a tool enabled only for this turn returned %v", err)
@@ -303,7 +303,7 @@ func TestDeferredConcurrentLoadsCombine(t *testing.T) {
 		}
 		return deferredComplete(), nil
 	})
-	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 2}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}, {Tool: deferredFixture("beta")}}, Callbacks: AgentCallbacks{BeforeTool: []BeforeToolCallback{func(c ToolCallContext) error {
+	a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: m, MaxConcurrentTools: 2}, DeferredTools: []DeferredTool{{Tool: deferredFixture("alpha")}, {Tool: deferredFixture("beta")}}, Callbacks: AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 		if c.ToolName != "load_tools" {
 			return nil
 		}
@@ -352,7 +352,7 @@ func TestDeferredCancellationAdmissionBoundary(t *testing.T) {
 	for _, accepted := range []bool{false, true} {
 		t.Run(fmt.Sprint(accepted), func(t *testing.T) {
 			var session *Session
-			cancelTask := func() { tasks := session.Tasks(); tasks[len(tasks)-1].Cancel() }
+			cancelTask := func() { tasks := runSlot(session); tasks[len(tasks)-1].Cancel() }
 			calls := 0
 			m := deferredModel(func(_ context.Context, r model.Request) (model.Response, error) {
 				calls++
@@ -366,13 +366,13 @@ func TestDeferredCancellationAdmissionBoundary(t *testing.T) {
 			})
 			callbacks := AgentCallbacks{}
 			if accepted {
-				callbacks.AfterTool = []AfterToolCallback{func(c ToolResultContext) {
+				callbacks.AfterTool = []tool.AfterCallCallback{func(c tool.CallResultContext) {
 					if c.ToolName == "load_tools" && c.Err == nil {
 						cancelTask()
 					}
 				}}
 			} else {
-				callbacks.BeforeTool = []BeforeToolCallback{func(c ToolCallContext) error {
+				callbacks.BeforeTool = []tool.BeforeCallCallback{func(c tool.CallContext) error {
 					if c.ToolName == "load_tools" {
 						cancelTask()
 					}
@@ -404,7 +404,7 @@ func TestDeferredCancellationAdmissionBoundary(t *testing.T) {
 
 func TestDeferredSearchDescriptionRetainsBridgePolicy(t *testing.T) {
 	spec := deferredFixture("bridge").Definition()
-	spec.DescriptionCallback = func(c tool.DescriptionContext) (string, error) {
+	spec.Callbacks.Describe = func(c tool.DescriptionContext) (string, error) {
 		if c.AllowTool == nil || c.AllowTool("blocked") {
 			return "forbidden_catalog_entry", nil
 		}
@@ -446,7 +446,7 @@ func TestRevokedScriptDispatcherIsUnavailableToDiscoveryAndBridge(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Wait(t.Context()); err != nil {
+	if err := h.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	result, err = search.executeObject(c, json.RawMessage(`{"filter":"run_skill_script"}`))

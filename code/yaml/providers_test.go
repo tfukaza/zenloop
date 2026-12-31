@@ -452,8 +452,8 @@ func TestOutputSchemaReloadSetsAndClears(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		task, err := op.Wait(t.Context())
-		if err == nil && task == nil {
+		err = op.Wait(t.Context())
+		if err == nil {
 			err = s.Start("Continue with the updated configuration.")
 		}
 		if err != nil {

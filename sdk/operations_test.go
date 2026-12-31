@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
-
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/messaging/embedded"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 )
 
 func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
@@ -25,7 +25,7 @@ func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	calls := 0
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		calls++
 		joined := ""
 		for _, m := range r.Messages().All() {
@@ -33,7 +33,7 @@ func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
 		}
 		switch calls {
 		case 1:
-			return batch(call("work", "work")), nil
+			return testkit.Batch(testkit.Call("work", "work")), nil
 		case 2:
 			if r.Messages().Len() < 4 || r.Messages().At(2).Role() != model.Tool || r.Messages().At(3).Text() != "urgent" || strings.Contains(joined, "normal") || strings.Contains(joined, "background payload") {
 				t.Errorf("mid-task delivery: %+v", r.Messages())
@@ -45,8 +45,8 @@ func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
 		default:
 			t.Errorf("unexpected inference %d", calls)
 		}
-		return completion("done"), nil
-	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("work"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+		return testkit.Completion("done"), nil
+	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("work"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		close(entered)
 		select {
 		case <-release:
@@ -59,7 +59,7 @@ func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "tool entry")
+	testkit.AwaitSignal(t, entered, "tool entry")
 	normal, urgent := "normal", "urgent"
 	n, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: normal}, Urgency: messaging.Normal})
 	if err != nil {
@@ -75,15 +75,21 @@ func TestOperationLanesAndBackgroundTaskBoundary(t *testing.T) {
 	}
 	urgent = "mutated"
 	close(release)
-	ut, err := u.Wait(ctx)
+	utErr := u.Wait(ctx)
+	ut := s.CurrentRunForTest()
+	err = utErr
 	if err != nil || ut != first {
 		t.Fatalf("urgent task: %v %v", ut, err)
 	}
-	nt, err := n.Wait(ctx)
+	ntErr := n.Wait(ctx)
+	nt := s.CurrentRunForTest()
+	err = ntErr
 	if err != nil || nt != first {
 		t.Fatalf("normal task: %v %v", nt, err)
 	}
-	bt, err := b.Wait(ctx)
+	btErr := b.Wait(ctx)
+	bt := s.CurrentRunForTest()
+	err = btErr
 	if err != nil || bt != nt {
 		t.Fatalf("completion task: %v %v", bt, err)
 	}
@@ -99,12 +105,12 @@ func TestQueueBacklogAfterEditingAndInvalidPatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	calls := 0
-	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		calls++
 		if got := r.Messages().At(r.Messages().Len() - 1).Text(); got != []string{"one", "two", "three"}[calls-1] {
 			t.Errorf("delivery %d: %q", calls, got)
 		}
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	})}}, sdk.SessionConfig{WorkingDir: t.TempDir(), QueueLimits: sdk.QueueLimits{MaxPending: 4, BatchSize: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -134,12 +140,14 @@ func TestQueueBacklogAfterEditingAndInvalidPatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = handles[0].Wait(ctx); err == nil {
+	if err = handles[0].Wait(ctx); err == nil {
 		t.Fatal("invalid patch applied")
 	}
-	var previous *sdk.Task
+	var previous *sdk.TestRun
 	for _, h := range handles[1:] {
-		task, err := h.Wait(ctx)
+		taskErr := h.Wait(ctx)
+		task := s.CurrentRunForTest()
+		err = taskErr
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +169,7 @@ func TestPendingHandleCancellationAndTaskFailure(t *testing.T) {
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	failure := errors.New("provider failed")
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 		close(entered)
 		select {
 		case <-release:
@@ -174,21 +182,21 @@ func TestPendingHandleCancellationAndTaskFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "model entry")
+	testkit.AwaitSignal(t, entered, "model entry")
 	h, err := s.Submit(ctx, sdk.Operation{Completion: &sdk.BackgroundCompletion{ID: "job", Text: "done"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wait, cancelWait := context.WithCancel(ctx)
 	cancelWait()
-	if _, err = h.Wait(wait); !errors.Is(err, context.Canceled) {
+	if err = h.Wait(wait); !errors.Is(err, context.Canceled) {
 		t.Fatalf("wait: %v", err)
 	}
 	close(release)
 	if _, err = first.Wait(ctx); !errors.Is(err, failure) {
 		t.Fatalf("task: %v", err)
 	}
-	if _, err = h.Wait(ctx); !errors.Is(err, sdk.ErrAgentFailed) {
+	if err = h.Wait(ctx); !errors.Is(err, sdk.ErrAgentFailed) {
 		t.Fatalf("pending: %v", err)
 	}
 	if _, err = s.Update(ctx, sdk.AgentUpdate{}); !errors.Is(err, sdk.ErrAgentFailed) {
@@ -211,7 +219,7 @@ func TestBrokerDeliveryUsesTaskAndTurnBoundaries(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	done := make(chan struct{})
 	calls, endCalls := 0, 0
-	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		calls++
 		text := ""
 		for _, m := range r.Messages().All() {
@@ -225,7 +233,7 @@ func TestBrokerDeliveryUsesTaskAndTurnBoundaries(t *testing.T) {
 			case <-c.Done():
 				return model.Response{}, c.Err()
 			}
-			return batch(call("noop", "noop")), nil
+			return testkit.Batch(testkit.Call("noop", "noop")), nil
 		case 2:
 			if !strings.Contains(string(text), "urgent broker") || strings.Contains(string(text), "normal broker") {
 				t.Errorf("urgent delivery: %+v", r.Messages())
@@ -238,14 +246,14 @@ func TestBrokerDeliveryUsesTaskAndTurnBoundaries(t *testing.T) {
 		default:
 			t.Errorf("unexpected inference %d", calls)
 		}
-		return completion("done"), nil
-	})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(c sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
+		return testkit.Completion("done"), nil
+	})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(c sdk.TaskReviewContext) (sdk.TaskReviewDecision, error) {
 		endCalls++
 		if c.Result.ModelCalls != 3 {
 			t.Errorf("hook called with broker work pending: %+v", c.Result)
 		}
-		return sdk.TaskEndDecision{}, nil
-	}}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+		return sdk.TaskReviewDecision{}, nil
+	}}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		return tool.Text("ok"), nil
 	}}}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: broker})
 	if err != nil {
@@ -256,7 +264,7 @@ func TestBrokerDeliveryUsesTaskAndTurnBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "model entry")
+	testkit.AwaitSignal(t, entered, "model entry")
 	to := s.ID()
 	if _, err = sender.Send(ctx, to, messaging.Outgoing{Body: "normal broker", Urgency: messaging.Normal}); err != nil {
 		t.Fatal(err)
@@ -265,8 +273,8 @@ func TestBrokerDeliveryUsesTaskAndTurnBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	awaitSignal(t, done, "normal broker task")
-	tasks := s.Tasks()
+	testkit.AwaitSignal(t, done, "normal broker task")
+	tasks := sdk.RunSlotForTest(s)
 	if len(tasks) != 1 {
 		t.Fatalf("broker work split across %d tasks", len(tasks))
 	}
@@ -290,7 +298,7 @@ func TestTaskEndSubmissionAndShutdownPending(t *testing.T) {
 	var s *sdk.Session
 	var once sync.Once
 	queued := make(chan *sdk.OperationHandle, 1)
-	s = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{}}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+	s = testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{}}, testkit.TraceEvents(t, []func(testkit.TraceObservation){func(c testkit.TraceObservation) {
 		if c.Event.Kind == "task_end" {
 			once.Do(func() {
 				text := "after task"
@@ -315,7 +323,9 @@ func TestTaskEndSubmissionAndShutdownPending(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	next, err := h.Wait(ctx)
+	nextErr := h.Wait(ctx)
+	next := s.CurrentRunForTest()
+	err = nextErr
 	if err != nil || next == first {
 		t.Fatalf("next task: %v %v", next, err)
 	}
@@ -333,7 +343,7 @@ func TestTaskEndSubmissionAndShutdownPending(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("edit cancel: %v", err)
 	}
-	if _, err = h.Wait(ctx); !errors.Is(err, sdk.ErrSessionClosed) {
+	if err = h.Wait(ctx); !errors.Is(err, sdk.ErrSessionClosed) {
 		t.Fatalf("pending shutdown: %v", err)
 	}
 }
@@ -343,7 +353,7 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	calls := 0
-	m := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	m := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		calls++
 		if calls == 1 {
 			close(entered)
@@ -358,7 +368,7 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 				t.Error("catalog changed before completion boundary")
 			}
 			if calls == 1 {
-				return batch(call("noop", "noop")), nil
+				return testkit.Batch(testkit.Call("noop", "noop")), nil
 			}
 		}
 		if calls == 3 {
@@ -370,16 +380,16 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 				t.Errorf("missing catalog/notice: %+v", r)
 			}
 		}
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		return tool.Text("ok"), nil
 	}}}})
 	first, err := startTask(s, "start")
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "model entry")
+	testkit.AwaitSignal(t, entered, "model entry")
 	skills := []skill.Definition{{Name: "new-skill", Description: "skill", Instructions: "Read the instructions."}}
 	child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: m}}
 	child.Subagents = []*sdk.Agent{child}
@@ -392,7 +402,9 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 	skills[0].Name = "mutated"
 	child.Name = "mutated"
 	close(release)
-	next, err := h.Wait(ctx)
+	nextErr := h.Wait(ctx)
+	next := s.CurrentRunForTest()
+	err = nextErr
 	if err != nil || next != first {
 		t.Fatalf("config task: %v %v", next, err)
 	}
@@ -402,5 +414,123 @@ func TestCatalogUpdatesAreNormalAndOwned(t *testing.T) {
 	d := s.Definition()
 	if d.Subagents[0].Name != "child" || d.Subagents[0].Subagents[0] != d.Subagents[0] {
 		t.Fatal("catalog snapshot/cycle lost")
+	}
+}
+
+func TestTaskEndRechecksOperationsSubmittedByHook(t *testing.T) {
+	for _, deny := range []bool{false, true} {
+		t.Run(map[bool]string{false: "allow", true: "deny"}[deny], func(t *testing.T) {
+			calls, hooks := 0, 0
+			var s *sdk.Session
+			var handle *sdk.OperationHandle
+			s = testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+				calls++
+				if history := testkit.ConversationMessages(r); calls == 2 && history[len(history)-1].Text() != "queued during hook" {
+					t.Errorf("queued operation missing: %+v", r.Messages())
+				}
+				if calls > 2 {
+					return model.Response{}, errors.New("unexpected inference")
+				}
+				return testkit.Completion("answer"), nil
+			})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(c sdk.TaskReviewContext) (sdk.TaskReviewDecision, error) {
+				hooks++
+				if hooks == 1 {
+					text := "queued during hook"
+					var err error
+					handle, err = s.Submit(c, sdk.Operation{Input: &sdk.UserMessage{Text: text}, Urgency: messaging.Normal})
+					if err != nil {
+						return sdk.TaskReviewDecision{}, err
+					}
+					if deny {
+						reason := "continue"
+						return sdk.TaskReviewDecision{Continue: true, Feedback: reason}, nil
+					}
+				}
+				return sdk.TaskReviewDecision{}, nil
+			}}})
+			task, err := startTask(s, "start")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result, err := task.Wait(ctx)
+			if err != nil || calls != 2 || hooks != 2 || result.ModelCalls != 2 {
+				t.Fatalf("result=%+v err=%v calls=%d hooks=%d", result, err, calls, hooks)
+			}
+			appliedErr := handle.Wait(ctx)
+			applied := s.CurrentRunForTest()
+			err = appliedErr
+			if err != nil || applied != task {
+				t.Fatalf("operation task=%v want=%v err=%v", applied, task, err)
+			}
+		})
+	}
+}
+
+func TestTaskEndWaitsForBoundedBacklogAndInvalidOperations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	calls, hooks := 0, 0
+	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+		calls++
+		if calls == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-c.Done():
+				return model.Response{}, c.Err()
+			}
+		} else if calls > 4 {
+			return model.Response{}, errors.New("unexpected inference")
+		} else if r.Messages().At(r.Messages().Len()-1).Text() != []string{"one", "two", "three"}[calls-2] {
+			t.Errorf("call %d backlog: %+v", calls, r.Messages())
+		}
+		return testkit.Completion("answer"), nil
+	})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(c sdk.TaskReviewContext) (sdk.TaskReviewDecision, error) {
+		hooks++
+		if c.Result.ModelCalls != 4 {
+			t.Errorf("hook ran before backlog exhausted: %+v", c.Result)
+		}
+		return sdk.TaskReviewDecision{}, nil
+	}}}, sdk.SessionConfig{WorkingDir: t.TempDir(), QueueLimits: sdk.QueueLimits{BatchSize: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	task, err := startTask(s, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.AwaitSignal(t, entered, "model entry")
+	bad := -1
+	invalid, err := s.Update(ctx, sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{MaxConcurrentTools: &bad}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handles []*sdk.OperationHandle
+	for _, text := range []string{"one", "two", "three"} {
+		h, err := s.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: text}, Urgency: messaging.Normal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handles = append(handles, h)
+	}
+	close(release)
+	result, err := task.Wait(ctx)
+	if err != nil || result.ModelCalls != 4 || hooks != 1 {
+		t.Fatalf("result=%+v err=%v hooks=%d", result, err, hooks)
+	}
+	if err = invalid.Wait(ctx); err == nil {
+		t.Fatal("invalid update accepted")
+	}
+	for _, h := range handles {
+		appliedErr := h.Wait(ctx)
+		applied := s.CurrentRunForTest()
+		err = appliedErr
+		if err != nil || applied != task {
+			t.Fatalf("backlog task=%v want=%v err=%v", applied, task, err)
+		}
 	}
 }

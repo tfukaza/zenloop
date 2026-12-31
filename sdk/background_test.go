@@ -22,6 +22,8 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tool/background"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 	"github.com/tfukaza/zenloop/sdk/work"
+
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
 func TestBackgroundToolCompletesAndResumesIdleAgent(t *testing.T) {
@@ -29,7 +31,7 @@ func TestBackgroundToolCompletesAndResumesIdleAgent(t *testing.T) {
 	defer cancel()
 	release := make(chan struct{})
 	var calls atomic.Int32
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("slow"), Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
+	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("slow"), Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
 		if string(args) != "{}" {
 			t.Errorf("business args %s", args)
 		}
@@ -43,15 +45,15 @@ func TestBackgroundToolCompletesAndResumesIdleAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	m := testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		switch calls.Add(1) {
 		case 1:
-			return batch(model.NewToolCall(model.ToolCallInput{ID: "launch", Name: "slow", Arguments: json.RawMessage(`{"background":true}`)})), nil
+			return testkit.Batch(model.NewToolCall(model.ToolCallInput{ID: "launch", Name: "slow", Arguments: json.RawMessage(`{"background":true}`)})), nil
 		case 2:
 			if r.Messages().Len() != 4 || !strings.Contains(r.Messages().At(3).Text(), "<background-work>") {
 				t.Errorf("missing active reminder: %+v", r.Messages())
 			}
-			return completion("launched"), nil
+			return testkit.Completion("launched"), nil
 		case 3:
 			count := 0
 			for _, msg := range r.Messages().All() {
@@ -68,13 +70,13 @@ func TestBackgroundToolCompletesAndResumesIdleAgent(t *testing.T) {
 			if count != 1 {
 				t.Errorf("completion count=%d", count)
 			}
-			return completion("done"), nil
+			return testkit.Completion("done"), nil
 		default:
 			t.Error("extra inference")
-			return completion("unexpected"), nil
+			return testkit.Completion("unexpected"), nil
 		}
 	})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{wrapped}})
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{wrapped}})
 	subscription, err := s.Observe(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -91,14 +93,14 @@ func TestBackgroundToolCompletesAndResumesIdleAgent(t *testing.T) {
 	if err = s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, subscription.Changed, "background history notification")
+	testkit.AwaitSignal(t, subscription.Changed, "background history notification")
 	retained := s.Background()
 	handle, ok := s.Work(retained[0].ID)
 	if !ok || handle.ID() != retained[0].ID || handle.Snapshot().Status != work.Completed {
 		t.Fatal("retained background lookup failed")
 	}
-	if calls.Load() != 3 || len(s.Tasks()) != 2 || len(s.Background()) != 1 || s.Background()[0].Status != work.Completed {
-		t.Fatalf("calls=%d tasks=%d work=%+v", calls.Load(), len(s.Tasks()), s.Background())
+	if calls.Load() != 3 || len(sdk.RunSlotForTest(s)) != 1 || len(s.Background()) != 1 || s.Background()[0].Status != work.Completed {
+		t.Fatalf("calls=%d tasks=%d work=%+v", calls.Load(), len(sdk.RunSlotForTest(s)), s.Background())
 	}
 }
 
@@ -106,14 +108,14 @@ func TestSpawnRetainsChildAndDeliversResult(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
-	child := &sdk.Agent{Name: "reviewer", Description: "Review code", Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	child := &sdk.Agent{Name: "reviewer", Description: "Review code", Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		if r.Messages().Len() != 1 || r.Messages().At(0).Text() != "review task" {
 			t.Errorf("child history %+v", r.Messages())
 		}
 		close(entered)
 		select {
 		case <-release:
-			return completion("review findings"), nil
+			return testkit.Completion("review findings"), nil
 		case <-c.Done():
 			return model.Response{}, c.Err()
 		}
@@ -121,23 +123,22 @@ func TestSpawnRetainsChildAndDeliversResult(t *testing.T) {
 	var rootCalls atomic.Int32
 	var spawned struct {
 		AgentID string `json:"agent_id"`
-		TaskID  string `json:"task_id"`
 	}
-	s := mustSession(t, sdk.Agent{Name: "parent", Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Name: "parent", Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		switch rootCalls.Add(1) {
 		case 1:
-			return callsTool("spawn_agent", map[string]string{"name": "reviewer", "instruction": "review task"})(c, r)
+			return testkit.CallsTool("spawn_agent", map[string]string{"name": "reviewer", "instruction": "review task"})(c, r)
 		case 2:
 			result := latestToolResult(t, r)
 			if result.HasError() || json.Unmarshal([]byte(result.Data().String()), &spawned) != nil {
 				t.Errorf("spawn result %+v", result)
 			}
-			return completion("spawned"), nil
+			return testkit.Completion("spawned"), nil
 		default:
-			if !strings.Contains(historyText(r.Messages()), "review findings") {
+			if !strings.Contains(testkit.HistoryText(r.Messages()), "review findings") {
 				t.Errorf("parent result %+v", r.Messages())
 			}
-			return completion("ack"), nil
+			return testkit.Completion("ack"), nil
 		}
 	})}, Subagents: []*sdk.Agent{child}})
 	parentTask, err := startTask(s, "delegate review")
@@ -147,16 +148,16 @@ func TestSpawnRetainsChildAndDeliversResult(t *testing.T) {
 	if _, err = parentTask.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "child model")
+	testkit.AwaitSignal(t, entered, "child model")
 	a, ok := s.Agent(spawned.AgentID)
 	if !ok || len(s.Agents()) != 2 || a.Snapshot().ParentID != s.ID() || a.ID() == s.ID() {
 		t.Fatalf("roster identity: %+v", s.Agents())
 	}
-	if len(a.Tasks()) != 1 || a.Tasks()[0].ID() != spawned.TaskID {
-		t.Fatal("spawn result does not name the child's task")
+	if len(sdk.RunSlotForTest(a)) != 1 || a.ID() != spawned.AgentID {
+		t.Fatal("spawn result does not name the child session")
 	}
-	task := a.Tasks()[0]
-	if len(s.Background()) != 1 || s.Background()[0].ID != task.ID() || len(a.Background()) != 0 {
+	task := sdk.RunSlotForTest(a)[0]
+	if len(s.Background()) != 1 || s.Background()[0].ID != a.ID() || len(a.Background()) != 0 {
 		t.Fatal("direct scope")
 	}
 	close(release)
@@ -171,68 +172,13 @@ func TestSpawnRetainsChildAndDeliversResult(t *testing.T) {
 	}
 }
 
-func TestBackgroundCapacityAndWaitCancellation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
-		close(entered)
-		select {
-		case <-release:
-			return tool.Text("ok"), nil
-		case <-c.Done():
-			return nil, c.Err()
-		}
-	}}, tool.ExecutionOptions{Mode: tool.BackgroundOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("ack"), nil })}, Tools: []tool.Tool{wrapped}})
-	if err = s.SetWorkLimits(sdk.WorkLimits{MaxBackgroundTools: 1}); err != nil {
-		t.Fatal(err)
-	}
-	handle, err := s.StartTool("hold", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitSignal(t, entered, "held tool")
-	if _, err = s.StartTool("hold", json.RawMessage(`{}`)); !errors.Is(err, sdk.ErrWorkCapacity) {
-		t.Fatalf("capacity %v", err)
-	}
-	wait, stop := context.WithCancel(ctx)
-	stop()
-	if _, err = handle.Wait(wait); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	if handle.Status() != work.Running {
-		t.Fatal("wait canceled work")
-	}
-	close(release)
-	if value, err := handle.Wait(ctx); err != nil || string(value.Data) != `{"text":"ok"}` {
-		t.Fatalf("result %v %v", value, err)
-	}
-	first, err := handle.Wait(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first.Data[0] = 'x'
-	second, err := handle.Wait(ctx)
-	if err != nil || string(second.Data) != `{"text":"ok"}` {
-		t.Fatal("Wait returned shared result bytes")
-	}
-	if err = s.WaitIdle(ctx); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCompletionArrivingInsideToolBatchUsesNextTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	markerEntered := make(chan work.Controller, 1)
 	markerRelease := make(chan struct{})
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("background"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("background"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		close(entered)
 		select {
 		case <-release:
@@ -245,20 +191,20 @@ func TestCompletionArrivingInsideToolBatchUsesNextTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		switch calls.Add(1) {
 		case 1:
-			return batch(call("launch", "background"), call("hold", "marker")), nil
+			return testkit.Batch(testkit.Call("launch", "background"), testkit.Call("hold", "marker")), nil
 		case 2:
 			if r.Messages().Len() != 4 || r.Messages().At(2).Role() != model.Tool || r.Messages().At(2).ToolResults().Len() != 2 || !strings.Contains(r.Messages().At(3).Text(), "background done") {
 				t.Errorf("completion split batch or missed next turn: %+v", r.Messages())
 			}
-			return completion("done"), nil
+			return testkit.Completion("done"), nil
 		default:
 			t.Error("unexpected automatic task after result was consumed")
-			return completion("unexpected"), nil
+			return testkit.Completion("unexpected"), nil
 		}
-	})}, Tools: []tool.Tool{wrapped, tooltest.Fixture{Spec: spec("marker"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	})}, Tools: []tool.Tool{wrapped, tooltest.Fixture{Spec: testkit.Spec("marker"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		markerEntered <- c.Work
 		select {
 		case <-markerRelease:
@@ -272,7 +218,7 @@ func TestCompletionArrivingInsideToolBatchUsesNextTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer task.Cancel()
-	awaitSignal(t, entered, "background entry")
+	testkit.AwaitSignal(t, entered, "background entry")
 	var control work.Controller
 	select {
 	case control = <-markerEntered:
@@ -288,7 +234,7 @@ func TestCompletionArrivingInsideToolBatchUsesNextTurn(t *testing.T) {
 		t.Fatal("direct work lookup failed")
 	}
 	close(release)
-	awaitSignal(t, handle.Done(), "background completion")
+	testkit.AwaitSignal(t, handle.Done(), "background completion")
 	close(markerRelease)
 	if _, err = task.Wait(ctx); err != nil {
 		t.Fatal(err)
@@ -296,19 +242,19 @@ func TestCompletionArrivingInsideToolBatchUsesNextTurn(t *testing.T) {
 	if err = s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 || len(s.Tasks()) != 1 {
-		t.Fatalf("calls=%d tasks=%d", calls.Load(), len(s.Tasks()))
+	if calls.Load() != 2 || len(sdk.RunSlotForTest(s)) != 1 {
+		t.Fatalf("calls=%d tasks=%d", calls.Load(), len(sdk.RunSlotForTest(s)))
 	}
 }
 
 func TestBackgroundTaskAndSessionLifetimes(t *testing.T) {
-	for _, lifetime := range []work.Lifetime{work.TaskLifetime, work.SessionLifetime} {
-		t.Run(map[work.Lifetime]string{work.TaskLifetime: "task", work.SessionLifetime: "session"}[lifetime], func(t *testing.T) {
+	for _, lifetime := range []work.Lifetime{work.RunLifetime, work.SessionLifetime} {
+		t.Run(map[work.Lifetime]string{work.RunLifetime: "task", work.SessionLifetime: "session"}[lifetime], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			modelEntered, finishTask := make(chan struct{}), make(chan struct{})
 			workEntered, releaseWork := make(chan struct{}), make(chan struct{})
-			wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+			wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 				close(workEntered)
 				select {
 				case <-releaseWork:
@@ -321,7 +267,7 @@ func TestBackgroundTaskAndSessionLifetimes(t *testing.T) {
 				t.Fatal(err)
 			}
 			var calls atomic.Int32
-			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+			s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 				if calls.Add(1) == 1 {
 					close(modelEntered)
 					select {
@@ -330,24 +276,24 @@ func TestBackgroundTaskAndSessionLifetimes(t *testing.T) {
 						return model.Response{}, c.Err()
 					}
 				}
-				return completion("ok"), nil
+				return testkit.Completion("ok"), nil
 			})}, Tools: []tool.Tool{wrapped}})
 			task, err := startTask(s, "go")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer task.Cancel()
-			awaitSignal(t, modelEntered, "initial model")
+			testkit.AwaitSignal(t, modelEntered, "initial model")
 			job, err := s.StartTool("hold", json.RawMessage(`{}`))
 			if err != nil {
 				t.Fatal(err)
 			}
-			awaitSignal(t, workEntered, "background tool")
+			testkit.AwaitSignal(t, workEntered, "background tool")
 			close(finishTask)
 			if _, err = task.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if lifetime == work.TaskLifetime {
+			if lifetime == work.RunLifetime {
 				if _, err = job.Wait(ctx); !errors.Is(err, context.Canceled) || job.Status() != work.Canceled {
 					t.Fatalf("task-owned result: status=%s err=%v", job.Status(), err)
 				}
@@ -368,12 +314,12 @@ func TestBackgroundTaskAndSessionLifetimes(t *testing.T) {
 }
 
 func TestModelSelectedToolLifetime(t *testing.T) {
-	for _, lifetime := range []string{"default", "task", "session"} {
+	for _, lifetime := range []string{"default", "run", "session"} {
 		t.Run(lifetime, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			entered, release, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			configured, err := tool.WithExecution(tooltest.Fixture{Spec: spec("hold"), Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
+			configured, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("hold"), Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
 				defer close(stopped)
 				if string(args) != "{}" {
 					t.Errorf("business args %s", args)
@@ -390,14 +336,14 @@ func TestModelSelectedToolLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 			var calls atomic.Int32
-			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, request model.Request) (model.Response, error) {
+			s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, request model.Request) (model.Response, error) {
 				switch calls.Add(1) {
 				case 1:
 					args, _ := json.Marshal(map[string]any{"background": true, "lifetime": lifetime})
 					if lifetime == "default" {
 						args = json.RawMessage(`{"background":true}`)
 					}
-					return batch(model.NewToolCall(model.ToolCallInput{ID: "launch", Name: "hold", Arguments: args})), nil
+					return testkit.Batch(model.NewToolCall(model.ToolCallInput{ID: "launch", Name: "hold", Arguments: args})), nil
 				case 2:
 					found := false
 					for _, message := range request.Messages().All() {
@@ -416,7 +362,7 @@ func TestModelSelectedToolLifetime(t *testing.T) {
 						return model.Response{}, ctx.Err()
 					}
 				}
-				return completion("done"), nil
+				return testkit.Completion("done"), nil
 			})}, Tools: []tool.Tool{configured}})
 			task, err := startTask(s, "launch work")
 			if err != nil {
@@ -425,8 +371,8 @@ func TestModelSelectedToolLifetime(t *testing.T) {
 			if _, err := task.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if lifetime == "task" {
-				awaitSignal(t, stopped, "task-owned work canceled")
+			if lifetime == "run" {
+				testkit.AwaitSignal(t, stopped, "task-owned work canceled")
 			} else {
 				runs := s.Background()
 				if len(runs) != 1 || runs[0].Status != work.Running {
@@ -438,7 +384,7 @@ func TestModelSelectedToolLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := work.Completed
-			if lifetime == "task" {
+			if lifetime == "run" {
 				want = work.Canceled
 			}
 			runs := s.Background()
@@ -453,7 +399,7 @@ func TestExplicitCancellationSuppressesCompletionRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		select {
 		case <-release:
 			return tool.Text("retained after cancellation"), nil
@@ -465,7 +411,7 @@ func TestExplicitCancellationSuppressesCompletionRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-c.Done()
@@ -478,13 +424,13 @@ func TestExplicitCancellationSuppressesCompletionRestart(t *testing.T) {
 		if !found {
 			t.Error("explicit restart missed completion")
 		}
-		return completion("restarted"), nil
+		return testkit.Completion("restarted"), nil
 	})}, Tools: []tool.Tool{wrapped}})
 	task, err := startTask(s, "go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "parent model")
+	testkit.AwaitSignal(t, entered, "parent model")
 	job, err := s.StartTool("hold", json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -500,7 +446,7 @@ func TestExplicitCancellationSuppressesCompletionRestart(t *testing.T) {
 	if err = s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 1 || len(s.Tasks()) != 1 {
+	if calls.Load() != 1 || len(sdk.RunSlotForTest(s)) != 1 {
 		t.Fatal("completion restarted canceled parent")
 	}
 	next, err := startTask(s, "continue")
@@ -515,81 +461,6 @@ func TestExplicitCancellationSuppressesCompletionRestart(t *testing.T) {
 	}
 }
 
-func TestShrinkingBackgroundLimitsDoesNotPreemptWork(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	release := make(chan struct{})
-	entered := make(chan struct{}, 2)
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
-		entered <- struct{}{}
-		select {
-		case <-release:
-			return tool.Text("done"), nil
-		case <-c.Done():
-			return nil, c.Err()
-		}
-	}}, tool.ExecutionOptions{Mode: tool.BackgroundOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("ack"), nil })}, Tools: []tool.Tool{wrapped}})
-	handles := make([]*sdk.ToolRun, 0, 2)
-	for range 2 {
-		h, err := s.StartTool("hold", json.RawMessage(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		handles = append(handles, h)
-		awaitSignal(t, entered, "tool entry")
-	}
-	if err = s.SetWorkLimits(sdk.WorkLimits{MaxBackgroundTools: 1}); err != nil {
-		t.Fatal(err)
-	}
-	for _, h := range handles {
-		if h.Status() != work.Running {
-			t.Fatal("shrinking limit preempted admitted work")
-		}
-	}
-	if _, err = s.StartTool("hold", json.RawMessage(`{}`)); !errors.Is(err, sdk.ErrWorkCapacity) {
-		t.Fatalf("new admission with shrunk limit: %v", err)
-	}
-	close(release)
-	for _, h := range handles {
-		if _, err = h.Wait(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err = s.WaitIdle(ctx); err != nil {
-		t.Fatal(err)
-	}
-}
-
-type gatedChildRegistration struct {
-	messaging.Broker
-	calls    atomic.Int32
-	blockAt  int32
-	entered  chan struct{}
-	canceled chan struct{}
-	release  chan struct{}
-}
-
-func (b *gatedChildRegistration) Register(ctx context.Context, id string) (messaging.Agent, error) {
-	target := b.blockAt
-	if target == 0 {
-		target = 2
-	}
-	if b.calls.Add(1) == target {
-		close(b.entered)
-		select {
-		case <-ctx.Done():
-			close(b.canceled)
-			<-b.release
-		case <-b.release:
-		}
-	}
-	return b.Broker.Register(ctx, id)
-}
-
 func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -597,7 +468,7 @@ func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 	blocked := func(label string) (model.Model, <-chan struct{}) {
 		entered := make(chan struct{})
 		var calls atomic.Int32
-		return modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+		return testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 			if calls.Add(1) == 1 {
 				close(entered)
 				select {
@@ -606,15 +477,15 @@ func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 					return model.Response{}, c.Err()
 				}
 			}
-			return completion(label), nil
+			return testkit.Completion(label), nil
 		}), entered
 	}
 	leafModel, leafEntered := blocked("leaf done")
 	childBlocked, childEntered := blocked("child done")
 	var childCalls atomic.Int32
-	childModel := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	childModel := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		if childCalls.Add(1) == 1 {
-			return callsTool("spawn_agent", map[string]string{"name": "leaf", "instruction": "leaf task"})(c, r)
+			return testkit.CallsTool("spawn_agent", map[string]string{"name": "leaf", "instruction": "leaf task"})(c, r)
 		}
 		return childBlocked.Generate(c, r)
 	})
@@ -622,7 +493,7 @@ func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 	child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: childModel}, Subagents: []*sdk.Agent{leaf}}
 	var childID, leafID string
 	var calls atomic.Int32
-	s := mustSession(t, sdk.Agent{Subagents: []*sdk.Agent{child}, Tools: background.BackgroundTools(), Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Subagents: []*sdk.Agent{child}, Tools: background.BackgroundTools(), Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		n := calls.Add(1)
 		if n == 1 {
 			notice := r.Messages().At(r.Messages().Len() - 1).Text()
@@ -630,25 +501,25 @@ func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 				t.Errorf("direct reminder: %s", notice)
 			}
 			args, _ := json.Marshal(map[string]string{"id": leafID})
-			return batch(call("list", "list_background"), model.NewToolCall(model.ToolCallInput{ID: "cancel", Name: "cancel_background", Arguments: args})), nil
+			return testkit.Batch(testkit.Call("list", "list_background"), model.NewToolCall(model.ToolCallInput{ID: "cancel", Name: "cancel_background", Arguments: args})), nil
 		}
 		if n == 2 {
 			results := r.Messages().At(2).ToolResults()
 			var list struct {
 				Work []work.Info `json:"work"`
 			}
-			if results.Len() != 2 || json.Unmarshal([]byte(resultText(results.At(0))), &list) != nil || len(list.Work) != 1 || list.Work[0].ID != childID || (results.At(1).HasError() == false) {
+			if results.Len() != 2 || json.Unmarshal([]byte(testkit.ResultText(results.At(0))), &list) != nil || len(list.Work) != 1 || list.Work[0].ID != childID || (results.At(1).HasError() == false) {
 				t.Errorf("direct controls: %+v", results)
 			}
 		}
-		return completion("parent ack"), nil
+		return testkit.Completion("parent ack"), nil
 	})}})
 	// The child's model spawns the leaf, then both block in their next model calls.
-	childAgent, childTask := assignChild(t, s, "child", "child task")
-	awaitSignal(t, childEntered, "child request")
-	awaitSignal(t, leafEntered, "leaf request")
-	_, leafTask := spawnedChild(t, childAgent, "leaf")
-	childID, leafID = childTask.ID(), leafTask.ID()
+	childAgent, _ := assignChild(t, s, "child", "child task")
+	testkit.AwaitSignal(t, childEntered, "child request")
+	testkit.AwaitSignal(t, leafEntered, "leaf request")
+	leafAgent, leafTask := spawnedChild(t, childAgent, "leaf")
+	childID, leafID = childAgent.ID(), leafAgent.ID()
 	if list := s.Background(); len(list) != 1 || list[0].ID != childID {
 		t.Fatalf("parent scope %+v", list)
 	}
@@ -659,7 +530,9 @@ func TestBackgroundReminderAndControlsOnlySeeDirectWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := handle.Wait(ctx)
+	taskErr := handle.Wait(ctx)
+	task := s.CurrentRunForTest()
+	err = taskErr
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,9 +556,9 @@ func TestShrinkingAgentLimitDuringInitializationRejectsPublication(t *testing.T)
 		t.Fatal(err)
 	}
 	defer backend.Close(context.Background())
-	gate := &gatedChildRegistration{Broker: backend, blockAt: 3, entered: make(chan struct{}), canceled: make(chan struct{}), release: make(chan struct{})}
+	gate := &testkit.GatedChildRegistration{Broker: backend, BlockAt: 3, Entered: make(chan struct{}), Canceled: make(chan struct{}), Release: make(chan struct{})}
 	enteredChild := make(chan struct{})
-	child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+	child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 		close(enteredChild)
 		<-c.Done()
 		return model.Response{}, c.Err()
@@ -694,19 +567,19 @@ func TestShrinkingAgentLimitDuringInitializationRejectsPublication(t *testing.T)
 	// agent, and the third is refused while the first fills the shrunken limit.
 	rejected := make(chan model.ToolResult, 2)
 	var rootCalls atomic.Int32
-	root := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	root := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		switch rootCalls.Add(1) {
 		case 1:
-			return callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "first"})(c, r)
+			return testkit.CallsTool("spawn_agent", map[string]string{"name": "child", "instruction": "first"})(c, r)
 		case 2:
-			return callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "second"})(c, r)
+			return testkit.CallsTool("spawn_agent", map[string]string{"name": "child", "instruction": "second"})(c, r)
 		case 3:
 			rejected <- latestToolResult(t, r)
-			return callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "third"})(c, r)
+			return testkit.CallsTool("spawn_agent", map[string]string{"name": "child", "instruction": "third"})(c, r)
 		case 4:
 			rejected <- latestToolResult(t, r)
 		}
-		return completion("ack"), nil
+		return testkit.Completion("ack"), nil
 	})
 	transcripts := t.TempDir()
 	s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: root}, Subagents: []*sdk.Agent{child}}, sdk.SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: transcripts, Messaging: gate})
@@ -715,25 +588,25 @@ func TestShrinkingAgentLimitDuringInitializationRejectsPublication(t *testing.T)
 	}
 	defer func() {
 		select {
-		case <-gate.release:
+		case <-gate.Release:
 		default:
-			close(gate.release)
+			close(gate.Release)
 		}
 		_ = s.Close(context.Background())
 	}()
-	if err = s.SetWorkLimits(sdk.WorkLimits{MaxSubagentTasks: 2}); err != nil {
+	if err = s.SetWorkLimits(sdk.WorkLimits{MaxSubagents: 2}); err != nil {
 		t.Fatal(err)
 	}
 	parentTask, err := startTask(s, "spawn two")
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, enteredChild, "first child model")
-	awaitSignal(t, gate.entered, "second child registration")
-	if err = s.SetWorkLimits(sdk.WorkLimits{MaxSubagentTasks: 1}); err != nil {
+	testkit.AwaitSignal(t, enteredChild, "first child model")
+	testkit.AwaitSignal(t, gate.Entered, "second child registration")
+	if err = s.SetWorkLimits(sdk.WorkLimits{MaxSubagents: 1}); err != nil {
 		t.Fatal(err)
 	}
-	close(gate.release)
+	close(gate.Release)
 	if _, err = parentTask.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -748,8 +621,8 @@ func TestShrinkingAgentLimitDuringInitializationRejectsPublication(t *testing.T)
 	}
 	// The full limit refuses the third spawn before it registers, and the
 	// refused second child leaves no transcript.
-	if gate.calls.Load() != 3 {
-		t.Fatalf("registrations=%d, want root, first, and second", gate.calls.Load())
+	if gate.Calls.Load() != 3 {
+		t.Fatalf("registrations=%d, want root, first, and second", gate.Calls.Load())
 	}
 	entries, err := os.ReadDir(filepath.Join(transcripts, s.ID()))
 	if err != nil {
@@ -785,17 +658,17 @@ func TestOversizedSpawnHasNoRegistrationSideEffects(t *testing.T) {
 			}
 			defer backend.Close(context.Background())
 			// The gate only counts registrations, so a missed size check fails rather than hangs.
-			gate := &gatedChildRegistration{Broker: backend, blockAt: 1 << 30}
+			gate := &testkit.GatedChildRegistration{Broker: backend, BlockAt: 1 << 30}
 			rejected := make(chan model.ToolResult, 1)
-			root := newScriptedModel(t, "root")
+			root := testkit.NewScriptedModel(t, "root")
 			if tc.spawned {
-				root.then(callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "12345"}), func(_ context.Context, r model.Request) (model.Response, error) {
+				root.Then(testkit.CallsTool("spawn_agent", map[string]string{"name": "child", "instruction": "12345"}), func(_ context.Context, r model.Request) (model.Response, error) {
 					rejected <- latestToolResult(t, r)
-					return completion("ack"), nil
+					return testkit.Completion("ack"), nil
 				})
 			}
-			child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "child")}}
-			s := openSession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: root}, Subagents: []*sdk.Agent{child}}, sdk.SessionConfig{WorkingDir: t.TempDir(), QueueLimits: sdk.QueueLimits{MaxBytes: 4}, Messaging: gate})
+			child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: testkit.NewScriptedModel(t, "child")}}
+			s := testkit.OpenSession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: root}, Subagents: []*sdk.Agent{child}}, sdk.SessionConfig{WorkingDir: t.TempDir(), QueueLimits: sdk.QueueLimits{MaxBytes: 4}, Messaging: gate})
 			if tc.spawned {
 				task, err := startTask(s, "go")
 				if err != nil {
@@ -807,16 +680,16 @@ func TestOversizedSpawnHasNoRegistrationSideEffects(t *testing.T) {
 				if result := <-rejected; !result.HasError() || !strings.Contains(result.Error().Message, messaging.ErrFull.Error()) {
 					t.Fatalf("oversized spawn: %+v", result)
 				}
-			} else if _, err = s.Spawn(sdk.SpawnRequest{Name: "child", Instruction: "12345"}); !errors.Is(err, messaging.ErrFull) {
+			} else if _, err = s.PrepareChildren(sdk.SpawnRequest{Name: "child", Instruction: "12345"}); !errors.Is(err, messaging.ErrFull) {
 				t.Fatalf("oversized spawn: %v", err)
 			}
-			if gate.calls.Load() != 1 || len(s.Agents()) != 1 || len(s.Background()) != 0 {
+			if gate.Calls.Load() != 1 || len(s.Agents()) != 1 || len(s.Background()) != 0 {
 				t.Fatal("oversized instruction caused admission side effects")
 			}
 			if err = s.WaitIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			root.settled()
+			root.Settled()
 		})
 	}
 }
@@ -825,7 +698,7 @@ func TestCompletedTaskCancellationDoesNotSuppressLaterContinuation(t *testing.T)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	secondEntered, finishSecond, releaseWork := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("hold"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		select {
 		case <-releaseWork:
 			return tool.Text("background done"), nil
@@ -837,7 +710,7 @@ func TestCompletedTaskCancellationDoesNotSuppressLaterContinuation(t *testing.T)
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 		if calls.Add(1) == 2 {
 			close(secondEntered)
 			select {
@@ -846,7 +719,7 @@ func TestCompletedTaskCancellationDoesNotSuppressLaterContinuation(t *testing.T)
 				return model.Response{}, c.Err()
 			}
 		}
-		return completion("ok"), nil
+		return testkit.Completion("ok"), nil
 	})}, Tools: []tool.Tool{wrapped}})
 	first, err := startTask(s, "first")
 	if err != nil {
@@ -859,7 +732,7 @@ func TestCompletedTaskCancellationDoesNotSuppressLaterContinuation(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, secondEntered, "second task")
+	testkit.AwaitSignal(t, secondEntered, "second task")
 	job, err := s.StartTool("hold", json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -876,31 +749,31 @@ func TestCompletedTaskCancellationDoesNotSuppressLaterContinuation(t *testing.T)
 	if err = s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 3 || len(s.Tasks()) != 3 {
+	if calls.Load() != 3 || len(sdk.RunSlotForTest(s)) != 1 {
 		t.Fatal("canceling completed task suppressed newer completion")
 	}
 }
 
 func TestSpawnedChildTaskAndSessionLifetimes(t *testing.T) {
-	for _, lifetime := range []work.Lifetime{work.TaskLifetime, work.SessionLifetime} {
-		t.Run(map[work.Lifetime]string{work.TaskLifetime: "task", work.SessionLifetime: "session"}[lifetime], func(t *testing.T) {
+	for _, lifetime := range []work.Lifetime{work.RunLifetime, work.SessionLifetime} {
+		t.Run(map[work.Lifetime]string{work.RunLifetime: "task", work.SessionLifetime: "session"}[lifetime], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			parentEntered, finishParent, childEntered, releaseChild := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-			child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+			child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 				close(childEntered)
 				select {
 				case <-releaseChild:
-					return completion("child result"), nil
+					return testkit.Completion("child result"), nil
 				case <-c.Done():
 					return model.Response{}, c.Err()
 				}
 			})}}
 			var calls atomic.Int32
-			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{SubagentLifetime: lifetime, Model: modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+			s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{SubagentLifetime: lifetime, Model: testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 				switch calls.Add(1) {
 				case 1:
-					return callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "go"})(c, r)
+					return testkit.CallsTool("spawn_agent", map[string]string{"name": "child", "instruction": "go"})(c, r)
 				case 2:
 					close(parentEntered)
 					select {
@@ -909,20 +782,20 @@ func TestSpawnedChildTaskAndSessionLifetimes(t *testing.T) {
 						return model.Response{}, c.Err()
 					}
 				}
-				return completion("ack"), nil
+				return testkit.Completion("ack"), nil
 			})}, Subagents: []*sdk.Agent{child}})
 			parentTask, err := startTask(s, "go")
 			if err != nil {
 				t.Fatal(err)
 			}
-			awaitSignal(t, parentEntered, "parent model after spawn")
-			awaitSignal(t, childEntered, "child model")
+			testkit.AwaitSignal(t, parentEntered, "parent model after spawn")
+			testkit.AwaitSignal(t, childEntered, "child model")
 			_, childTask := spawnedChild(t, s, "child")
 			close(finishParent)
 			if _, err = parentTask.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if lifetime == work.TaskLifetime {
+			if lifetime == work.RunLifetime {
 				if _, err = childTask.Wait(ctx); !errors.Is(err, context.Canceled) || childTask.Status() != work.Canceled {
 					t.Fatalf("task-owned child status=%s err=%v", childTask.Status(), err)
 				}
@@ -958,9 +831,9 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 					}
 				}
 			}()
-			afterEntered := make(chan sdk.ToolResultContext, 1)
+			afterEntered := make(chan tool.CallResultContext, 1)
 			var beforeCount, afterCount, modelCalls atomic.Int32
-			wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("hold"), Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
+			wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("hold"), Fn: func(c tool.Context, args json.RawMessage) (json.RawMessage, error) {
 				if string(args) != `{}` {
 					t.Errorf("execution arguments = %s", args)
 				}
@@ -985,7 +858,7 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			callbacks := sdk.AgentCallbacks{AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) {
+			callbacks := sdk.AgentCallbacks{AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) {
 				afterCount.Add(1)
 				afterEntered <- c
 				select {
@@ -997,7 +870,7 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 				}
 			}}}
 			if source == "model" {
-				callbacks.BeforeTool = []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+				callbacks.BeforeTool = []tool.BeforeCallCallback{func(c tool.CallContext) error {
 					beforeCount.Add(1)
 					if string(c.Arguments) != `{}` {
 						t.Errorf("hook received scheduling arguments: %s", c.Arguments)
@@ -1005,13 +878,13 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 					return nil
 				}}
 			}
-			s := mustSession(t, sdk.Agent{Tools: []tool.Tool{wrapped}, Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			s := testkit.MustSession(t, sdk.Agent{Tools: []tool.Tool{wrapped}, Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				n := modelCalls.Add(1)
 				if source == "model" && n == 1 {
-					return batch(model.NewToolCall(model.ToolCallInput{ID: "background-call", Name: "hold", Arguments: json.RawMessage(`{"background":true}`)})), nil
+					return testkit.Batch(model.NewToolCall(model.ToolCallInput{ID: "background-call", Name: "hold", Arguments: json.RawMessage(`{"background":true}`)})), nil
 				}
 				if source == "model" && n == 2 {
-					return completion("launched"), nil
+					return testkit.Completion("launched"), nil
 				}
 				wantCalls := int32(1)
 				if source == "model" {
@@ -1029,15 +902,13 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 				if !found {
 					t.Errorf("missing original completion: %+v", r.Messages())
 				}
-				return completion("ack"), nil
+				return testkit.Completion("ack"), nil
 			})}})
-			var taskID string
 			if source == "model" {
 				task, err := startTask(s, "launch")
 				if err != nil {
 					t.Fatal(err)
 				}
-				taskID = task.ID()
 				if _, err := task.Wait(ctx); err != nil {
 					t.Fatal(err)
 				}
@@ -1054,13 +925,13 @@ func TestBackgroundToolCallbacksJoinActualExecution(t *testing.T) {
 				t.Fatal("AfterTool ran at background admission")
 			}
 			close(releaseExecution)
-			var outcome sdk.ToolResultContext
+			var outcome tool.CallResultContext
 			select {
 			case outcome = <-afterEntered:
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			if !outcome.Invoked || outcome.Err != nil || outcome.WorkID != handle.ID() || outcome.TaskID != taskID || outcome.CallID == "" || outcome.ToolName != "hold" || string(outcome.Result.Data) != string(tool.Text("original")) {
+			if !outcome.Invoked || outcome.Err != nil || outcome.WorkID != handle.ID() || outcome.CallID == "" || outcome.ToolName != "hold" || string(outcome.Result.Data) != string(tool.Text("original")) {
 				t.Fatalf("outcome = %+v", outcome)
 			}
 			if outcome.CallID != handle.ID() {
@@ -1103,7 +974,7 @@ func TestToolCallbackUpdatesPreserveInFlightPair(t *testing.T) {
 	}()
 	var executions atomic.Int32
 	events := make(chan string, 6)
-	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("work"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("work"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		if executions.Add(1) == 1 {
 			close(entered)
 			select {
@@ -1117,19 +988,19 @@ func TestToolCallbackUpdatesPreserveInFlightPair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := mustSession(t, sdk.Agent{Tools: []tool.Tool{wrapped}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		return completion("ack"), nil
+	s := testkit.MustSession(t, sdk.Agent{Tools: []tool.Tool{wrapped}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return testkit.Completion("ack"), nil
 	})}, Callbacks: sdk.AgentCallbacks{
-		BeforeTool: []sdk.BeforeToolCallback{func(sdk.ToolCallContext) error { events <- "old-before"; return nil }},
-		AfterTool:  []sdk.AfterToolCallback{func(sdk.ToolResultContext) { events <- "old-after" }},
+		BeforeTool: []tool.BeforeCallCallback{func(tool.CallContext) error { events <- "old-before"; return nil }},
+		AfterTool:  []tool.AfterCallCallback{func(tool.CallResultContext) { events <- "old-after" }},
 	}})
 	first, err := s.StartTool("work", json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "original tool execution")
-	before := []sdk.BeforeToolCallback{func(sdk.ToolCallContext) error { events <- "new-before"; return nil }}
-	after := []sdk.AfterToolCallback{func(sdk.ToolResultContext) { events <- "new-after" }}
+	testkit.AwaitSignal(t, entered, "original tool execution")
+	before := []tool.BeforeCallCallback{func(tool.CallContext) error { events <- "new-before"; return nil }}
+	after := []tool.AfterCallCallback{func(tool.CallResultContext) { events <- "new-after" }}
 	if err := waitUpdate(s, ctx, sdk.AgentUpdate{Callbacks: sdk.AgentCallbacksUpdate{BeforeTool: &before, AfterTool: &after}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1200,9 +1071,9 @@ func TestConfigureRejectsTaskAndDeliveryCallbackPatches(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(operation+"/"+tc.name, func(t *testing.T) {
 				var generates, configured atomic.Int32
-				s := mustSession(t, sdk.Agent{Name: "original", Parameters: agentctx.AgentParameters{SystemPrompt: "original prompt", Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+				s := testkit.MustSession(t, sdk.Agent{Name: "original", Parameters: agentctx.AgentParameters{SystemPrompt: "original prompt", Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 					generates.Add(1)
-					return completion("unexpected"), nil
+					return testkit.Completion("unexpected"), nil
 				})}, Callbacks: sdk.AgentCallbacks{Configure: func(sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
 					configured.Add(1)
 					name, prompt := "must not publish", "must not publish"

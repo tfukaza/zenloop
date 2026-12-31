@@ -1,4 +1,4 @@
-// Command retained-team has the host orchestrate a team: Session.Spawn prepares two
+// Command retained-team has the host orchestrate a team: Session.PrepareChildren prepares two
 // specialist subagents, the root task runs after both finish, and the host reads a
 // child's retained result. It sends real OpenAI requests.
 package main
@@ -14,6 +14,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/provider"
 	"github.com/tfukaza/zenloop/sdk/provider/openai"
+	"github.com/tfukaza/zenloop/sdk/workflow"
 )
 
 func run() error {
@@ -67,15 +68,15 @@ func run() error {
 		}
 	}()
 	// Prepare two child conversations without making model calls.
-	children, err := session.Spawn(
-		sdk.SpawnRequest{Name: "risk_reviewer", Instruction: "Identify operational risks in this plan: migrate a static website to Astro and publish it immediately."},
-		sdk.SpawnRequest{Name: "validation_reviewer", Instruction: "Recommend validation checks for this plan: migrate a static website to Astro and publish it immediately."},
+	children, err := session.PrepareChildren(
+		sdk.SpawnRequest{RecordOnly: true, Name: "risk_reviewer", Instruction: "Identify operational risks in this plan: migrate a static website to Astro and publish it immediately."},
+		sdk.SpawnRequest{RecordOnly: true, Name: "validation_reviewer", Instruction: "Recommend validation checks for this plan: migrate a static website to Astro and publish it immediately."},
 	)
 	if err != nil {
 		return err
 	}
 	// Start both reviews concurrently. The lead runs after both tasks finish.
-	if err := session.Start("Summarize both reviews and recommend next steps."); err != nil {
+	if err := workflow.StartTeam(ctx, session, children, "Summarize both reviews and recommend next steps."); err != nil {
 		return err
 	}
 	result, err := session.Wait(ctx)

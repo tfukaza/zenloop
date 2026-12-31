@@ -5,6 +5,7 @@ package recipe
 import (
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
@@ -19,7 +20,7 @@ type AgentConfigUpdate struct {
 	Capabilities      capability.Update    `yaml:"capabilities"`
 	// OutputSchema replaces this agent's result schema; it is not inherited by children.
 	OutputSchema         *map[string]any               `yaml:"output_schema"`
-	DeleteOnTaskEnd      *bool                         `yaml:"delete_on_task_end"`
+	RunEnd               *agentctx.RunEndAction        `yaml:"run_end"`
 	Name                 *string                       `yaml:"name"`
 	Description          *string                       `yaml:"description"`
 	Model                ModelOverrides                `yaml:"model"`

@@ -2,7 +2,6 @@
 package sdk
 
 import (
-	"context"
 	"encoding/json"
 	"io/fs"
 
@@ -69,16 +68,15 @@ func newAgent(s *sessionRuntime, setup *Agent, id string) (*Session, error) {
 			return nil, err
 		}
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	a := newNode(s, "", id, ctx, cancel)
-	a.preparedDefinition, a.toolSessionBindings = definition, initialToolSessionBindings(definition)
-	definition.resources, err = a.resourceCatalog(ctx, definition)
+	a := newNode(s, "", id, s.ctx)
+	a.definition.baseline, a.definition.toolSessionBindings = definition, initialToolSessionBindings(definition)
+	definition.resources, err = a.resourceCatalog(a.lifetime.Context, definition)
 	if err != nil {
-		cancel()
+		a.lifetime.Cancel()
 		return nil, err
 	}
 	s.reserveDefinitionPaths(definition)
-	a.runtimeCatalog = a.definitionFacts(definition, nil)
+	a.runtimeContext.catalog = a.definitionFacts(definition, nil)
 	return a, nil
 }
 
@@ -131,7 +129,7 @@ func (a *Session) Capabilities() capability.Update {
 func (a *Session) configuration() *preparedDefinition {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.preparedDefinition
+	return a.definition.baseline
 }
 
 func (a *Session) callbackAgentContext() *agentctx.Agent {
@@ -139,7 +137,7 @@ func (a *Session) callbackAgentContext() *agentctx.Agent {
 }
 
 func (a *Session) agentContext(d *preparedDefinition) *agentctx.Agent {
-	return &agentctx.Agent{ClientSet: d.clients, ParentID: a.parentID, BackgroundWork: a.Background(), ID: a.id, Name: d.name, Description: d.description, Parameters: d.parameters.Clone(), Subagents: subagentInfos(d), Session: &agentctx.Session{ID: a.session.id, WorkingDir: a.WorkingDir()}}
+	return &agentctx.Agent{ClientSet: d.clients, ParentID: a.parentID, BackgroundWork: a.Background(), ID: a.id, Name: d.name, Description: d.description, Parameters: d.parameters.Clone(), Subagents: subagentInfos(d), Session: &agentctx.Session{ID: a.runtime.id, WorkingDir: a.WorkingDir()}}
 }
 
 // DeferredToolMode controls startup visibility during ZenLoop-managed discovery.

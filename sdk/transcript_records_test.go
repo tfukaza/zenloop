@@ -2,17 +2,17 @@ package sdk
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/work"
 	"io"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tfukaza/zenloop/sdk/internal/transcript"
+	"github.com/tfukaza/zenloop/sdk/work"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
@@ -81,7 +81,7 @@ func TestTranscriptFlushFailurePreservesAcceptedEdits(t *testing.T) {
 			for i, message := range before.All() {
 				ids[i] = message.ID
 			}
-			if err := session.transcript.file.Close(); err != nil {
+			if err := replaceTranscriptWriter(session, closedTranscriptWriter{}); err != nil {
 				t.Fatal(err)
 			}
 			err = session.EditContext(context.Background(), func(ctx ContextEditContext) error { e := ctx.Editor; return tc.edit(e, ids) })
@@ -106,7 +106,7 @@ func TestTranscriptFlushFailurePreservesAcceptedEdits(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("accepted edits: got %q want %q", got, want)
 			}
-			if _, err := session.StartInputTask(UserMessage{Text: "must reject"}); err != ErrAgentFailed {
+			if _, err := session.StartRunForTest(UserMessage{Text: "must reject"}); err != ErrAgentFailed {
 				t.Fatalf("failed agent admitted work: %v", err)
 			}
 		})
@@ -124,7 +124,7 @@ func TestTranscriptFailureKeepsEarlierEdits(t *testing.T) {
 		if _, err := editor.AppendUser("successfully recorded"); err != nil {
 			return err
 		}
-		if err := session.transcript.file.Close(); err != nil {
+		if err := replaceTranscriptWriter(session, closedTranscriptWriter{}); err != nil {
 			return err
 		}
 		_, err := editor.AppendUser("must not commit")
@@ -158,7 +158,7 @@ func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 	var session *Session
 	var events []tracing.Event
 	m := transcriptAccountingModel{failLog: func() error {
-		return session.transcript.file.Close()
+		return replaceTranscriptWriter(session, closedTranscriptWriter{})
 	}}
 	var err error
 	session, err = NewSession(context.Background(),
@@ -176,7 +176,7 @@ func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	run, err := session.StartInputTask(UserMessage{Text: "count this work"})
+	run, err := session.StartRunForTest(UserMessage{Text: "count this work"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,55 +201,6 @@ func TestTranscriptFailurePreservesCompletedModelAccounting(t *testing.T) {
 	}
 	if eventUsage(events[2]).InputTokens != 23 || eventUsage(events[2]).OutputTokens != 9 || eventUsage(events[2]).TotalTokens != 32 {
 		t.Errorf("model completion lost from events: %+v", events[2])
-	}
-}
-
-func TestTranscriptBuffersUntilFlush(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "transcript")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = file.Close() })
-	log := &transcriptLog{file: file}
-	for i := range 100 {
-		if err := log.write(transcriptRecord{Version: 1, SessionID: "session", AgentID: fmt.Sprint(i), contextMutation: contextMutation{Kind: "created"}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(before) != 0 {
-		t.Fatalf("records escaped buffer: %d bytes", len(before))
-	}
-	if err := log.flush(); err != nil {
-		t.Fatal(err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Count(string(after), "\n"); got != 100 {
-		t.Fatalf("records=%d", got)
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(after)))
-	for i := range 100 {
-		var record transcriptRecord
-		if err := decoder.Decode(&record); err != nil || record.Version != 1 || record.SessionID != "session" || record.AgentID != fmt.Sprint(i) || record.Kind != "created" {
-			t.Fatalf("record %d: %+v %v", i, record, err)
-		}
-	}
-	if err := decoder.Decode(new(transcriptRecord)); err != io.EOF {
-		t.Fatalf("extra record: %v", err)
-	}
-	if err := log.flush(); err != nil {
-		t.Fatal(err)
-	}
-	final, err := os.ReadFile(path)
-	if err != nil || string(final) != string(after) {
-		t.Fatalf("flush duplicated records: %v", err)
 	}
 }
 
@@ -294,7 +245,7 @@ func TestTranscriptDeliveryFlushedBeforeSaveAcknowledgment(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
 	broker.check = func() error {
-		data, err := os.ReadFile(session.transcript.path)
+		data, err := os.ReadFile(session.conversation.transcript.Path())
 		if err == nil && !strings.Contains(string(data), "delivery-marker") {
 			return errors.New("save acknowledged before transcript flush")
 		}
@@ -305,7 +256,7 @@ func TestTranscriptDeliveryFlushedBeforeSaveAcknowledgment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sender.Send(t.Context(), session.inbox.ID(), messaging.Outgoing{Body: "delivery-marker"}); err != nil {
+	if _, err := sender.Send(t.Context(), session.delivery.inbox.ID(), messaging.Outgoing{Body: "delivery-marker"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := session.DeliverPending(t.Context()); err != nil {
@@ -320,7 +271,7 @@ func TestTranscriptTerminalCallbacksObserveFlushedRecords(t *testing.T) {
 	var session *Session
 	observed := make(chan error, 2)
 	check := func() {
-		data, err := os.ReadFile(session.transcript.path)
+		data, err := os.ReadFile(session.conversation.transcript.Path())
 		if err == nil && (!strings.Contains(string(data), "done") || !strings.Contains(string(data), "token_count")) {
 			err = fmt.Errorf("terminal callback saw incomplete transcript: %s", data)
 		}
@@ -338,7 +289,7 @@ func TestTranscriptTerminalCallbacksObserveFlushedRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	task, err := session.StartInputTask(UserMessage{Text: "question"})
+	task, err := session.StartRunForTest(UserMessage{Text: "question"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,37 +303,20 @@ func TestTranscriptTerminalCallbacksObserveFlushedRecords(t *testing.T) {
 	}
 }
 
-func TestTranscriptFlushFailureIsSticky(t *testing.T) {
-	file, err := os.Create(filepath.Join(t.TempDir(), "transcript"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	log := &transcriptLog{file: file}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := log.write(transcriptRecord{Version: 1}); err != nil {
-		t.Fatalf("small write should be buffered: %v", err)
-	}
-	failure := log.flush()
-	if !errors.Is(failure, os.ErrClosed) {
-		t.Fatalf("flush error: %v", failure)
-	}
-	if err := log.write(transcriptRecord{Version: 1}); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("write lost failure: %v", err)
-	}
-	if err := log.flush(); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("flush lost failure: %v", err)
-	}
-}
-
 func TestTranscriptFileClosesWithSession(t *testing.T) {
 	session, err := NewSession(context.Background(), &Agent{Parameters: agentctx.AgentParameters{Model: transcriptModel{}}}, SessionConfig{TranscriptDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	file := session.transcript.file
+	file, err := os.CreateTemp(t.TempDir(), "transcript")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceTranscriptWriter(session, file); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
 	if _, err := file.Stat(); err != nil {
 		t.Fatalf("transcript was not open: %v", err)
 	}
@@ -424,11 +358,10 @@ func TestBlockedTranscriptWriteAllowsInspectionAndShutdownDeadline(t *testing.T)
 				_ = reader.Close()
 				_ = writer.Close()
 			})
-			if err := session.transcript.file.Close(); err != nil {
+			if err := replaceTranscriptWriter(session, writer); err != nil {
 				t.Fatal(err)
 			}
-			session.transcript.file = writer
-			session.transcript.buffer = nil
+
 			completed := make(chan error, 1)
 			payload := strings.Repeat("blocked transcript payload ", 1<<16)
 			if mode == "idle edit" {
@@ -440,7 +373,7 @@ func TestBlockedTranscriptWriteAllowsInspectionAndShutdownDeadline(t *testing.T)
 					})
 				}()
 			} else {
-				run, err := session.StartInputTask(UserMessage{Text: payload})
+				run, err := session.StartRunForTest(UserMessage{Text: payload})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -520,8 +453,8 @@ func TestTranscriptCloseFailureStillClosesWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	files := session.session.files
-	if err := session.transcript.file.Close(); err != nil {
+	files := session.runtime.files
+	if err := replaceTranscriptWriter(session, closedTranscriptWriter{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := session.Close(context.Background()); !errors.Is(err, os.ErrClosed) {
@@ -533,4 +466,18 @@ func TestTranscriptCloseFailureStillClosesWorkspace(t *testing.T) {
 		}
 		t.Fatalf("workspace remained open after transcript failure: %v", err)
 	}
+}
+
+type closedTranscriptWriter struct{}
+
+func (closedTranscriptWriter) Write([]byte) (int, error) { return 0, os.ErrClosed }
+func (closedTranscriptWriter) Close() error              { return os.ErrClosed }
+
+func replaceTranscriptWriter(a *Session, writer io.WriteCloser) error {
+	log := a.conversation.transcript
+	if err := log.Close(); err != nil {
+		return err
+	}
+	a.conversation.transcript = transcript.New(log.Path(), writer)
+	return nil
 }

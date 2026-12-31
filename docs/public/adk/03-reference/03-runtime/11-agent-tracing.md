@@ -89,6 +89,11 @@ agent finishes its cleanup. Its outcome is an error when that agent's cleanup
 failed or a descendant ended by the same request failed its cleanup. An ancestor
 ended by a later request keeps its own outcome; `Close` and `WaitClosed` still
 report every failure in the subtree.
+The completed agent span reports `tasks_finished`, `model_calls`, and
+`task_tool_calls`. They count that agent's runs, including
+failed and canceled runs, using each run's call counts. Child runs and
+independent background execution are traced separately. Restore starts new
+lifetime totals for the restored instance.
 Tool invocation spans include hooks, with nested implementation spans isolating
 actual execution. Background execution remains open until the implementation exits,
 even if its originating task has already ended. Wait cancellation does not end work.

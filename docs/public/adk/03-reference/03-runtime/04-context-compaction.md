@@ -173,7 +173,7 @@ Message text alone cannot create a checkpoint or a runtime entry.
 `Previous` describes the last successful primary request and its input/output
 measurements. It may be absent or unmeasured. `RecordUsage` records auxiliary
 model usage, including usage received alongside an error. It expires with the
-callback, like the editor. Auxiliary usage contributes to `TaskResult.Usage`
+callback, like the editor. Auxiliary usage contributes to `SessionResult.Usage`
 and task-end usage but does not consume `MaxModelCalls` or produce primary model
 events. Custom policies must bound their own auxiliary calls.
 

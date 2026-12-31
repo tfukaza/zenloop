@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/tfukaza/zenloop/sdk/work"
 	"image"
 	"image/png"
 	"strings"
@@ -13,9 +12,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/tfukaza/zenloop/sdk/work"
+
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
+
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
 func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
@@ -32,7 +35,7 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 		model.NewJSON([]byte(`{"type":"opaque","signature":"fixture signature","unknown":[1,2]}`)),
 	})
 	var calls atomic.Int32
-	recipe := &sdk.Agent{Name: "root", Parameters: agentctx.AgentParameters{Images: true, Model: modelFunc(func(_ context.Context, req model.Request) (model.Response, error) {
+	recipe := &sdk.Agent{Name: "root", Parameters: agentctx.AgentParameters{Images: true, Model: testkit.ModelFunc(func(_ context.Context, req model.Request) (model.Response, error) {
 		switch calls.Add(1) {
 		case 1:
 			return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "first answer", Replay: replay}), StopReason: model.Complete}, nil
@@ -50,7 +53,7 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 			if !messages.At(1).Replay().Equal(replay) || messages.At(2).Text() != "compaction marker" || messages.At(3).Text() != "continue" {
 				return model.Response{}, errors.New("resume request lost replay, context edit, or explicit assignment")
 			}
-			return completion("continued"), nil
+			return testkit.Completion("continued"), nil
 		default:
 			return model.Response{}, errors.New("unexpected model call")
 		}
@@ -75,11 +78,11 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(t.Context())
+	err = op.Wait(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := task.Wait(t.Context()); err != nil {
+	if _, err := first.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := first.WaitIdle(t.Context()); err != nil {
@@ -104,9 +107,12 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 			t.Fatal(err)
 		}
 		if record.Agent != nil {
-			messages := firstAgent.Messages
-			firstAgent = *record.Agent
-			firstAgent.Messages = messages
+			next := *record.Agent
+			next.Messages = firstAgent.Messages
+			if next.Status == "" {
+				next.Status, next.RunStatus = firstAgent.Status, firstAgent.RunStatus
+			}
+			firstAgent = next
 		}
 		if record.Context != nil {
 			if record.Context.Replace {
@@ -114,34 +120,31 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 			}
 			firstAgent.Messages = append(firstAgent.Messages, record.Context.Messages...)
 		}
-		if record.Task != nil && record.Task.Info.Status == work.Completed {
-			saved.Tasks = append(saved.Tasks, *record.Task)
-		}
 		if receipt := record.Operation; receipt != nil && receipt.Status == "applied" {
 			applied = true
-			if receipt.ID != op.ID() || receipt.TaskID != task.ID() || record.Context == nil ||
+			if receipt.ID != op.ID() || record.Context == nil ||
 				len(record.Context.Messages) != 1 || record.Context.Messages[0].Message.Content()[1].Image != im {
 				t.Fatalf("inconsistent operation application checkpoint: %+v", receipt)
 			}
 		}
 	}
-	if !applied || len(saved.Tasks) != 1 || len(firstAgent.Messages) != window.Len() {
-		t.Fatalf("incomplete restore state: applied=%t tasks=%d messages=%d", applied, len(saved.Tasks), len(firstAgent.Messages))
+	if !applied || firstAgent.RunStatus != work.Completed || len(firstAgent.Messages) != window.Len() {
+		t.Fatalf("incomplete restore state: applied=%t run=%s messages=%d", applied, firstAgent.RunStatus, len(firstAgent.Messages))
 	}
 	saved.Agents = []sdk.AgentCheckpoint{firstAgent}
-	writeResourceFile(t, cfg.WorkingDir, ".agents/skills/unassigned/SKILL.md", "---\nname: unassigned\ndescription: Unassigned\n---\nSkill instructions")
+	testkit.WriteResourceFile(t, cfg.WorkingDir, ".agents/skills/unassigned/SKILL.md", "---\nname: unassigned\ndescription: Unassigned\n---\nSkill instructions")
 	restored, err := sdk.RestoreSession(t.Context(), recipe, cfg, saved)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = restored.Close(context.Background()) })
-	if restored.ID() != first.ID() || restored.Tasks()[0].ID() != task.ID() || calls.Load() != 1 {
+	if restored.ID() != first.ID() || calls.Load() != 1 {
 		t.Fatalf("restore changed identity or ran an assignment: id=%q calls=%d", restored.ID(), calls.Load())
 	}
 	if !restored.ContextWindow().Equal(window) {
 		t.Fatal("restore changed the context")
 	}
-	followup, err := restored.StartInputTask(sdk.UserMessage{Text: "continue"})
+	followup, err := restored.StartRunForTest(sdk.UserMessage{Text: "continue"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +156,9 @@ func TestCheckpointRestoresReplayImagesAndIdentities(t *testing.T) {
 func TestCheckpointFailureRejectsInputBeforeExecution(t *testing.T) {
 	var calls atomic.Int32
 	diskErr := errors.New("fixture journal failed")
-	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		calls.Add(1)
-		return completion("unexpected"), nil
+		return testkit.Completion("unexpected"), nil
 	})}}
 	cfg := sdk.SessionConfig{WorkingDir: t.TempDir(), Checkpoint: func(checkpoint sdk.Checkpoint) error {
 		if checkpoint.Operation != nil {
@@ -173,47 +176,112 @@ func TestCheckpointFailureRejectsInputBeforeExecution(t *testing.T) {
 	if op != nil || !errors.Is(err, sdk.ErrCheckpoint) || !errors.Is(err, diskErr) {
 		t.Fatalf("admission returned handle=%v err=%v", op, err)
 	}
-	task, err := session.StartInputTask(sdk.UserMessage{Text: prompt})
+	task, err := session.StartRunForTest(sdk.UserMessage{Text: prompt})
 	if task != nil || !errors.Is(err, diskErr) {
 		t.Fatalf("start returned task=%v err=%v", task, err)
+	}
+	if snap := session.Snapshot(); snap.Status != sdk.AgentUnassigned {
+		t.Fatalf("failed admission published a task: %+v", snap)
 	}
 	if err := session.Close(t.Context()); !errors.Is(err, diskErr) {
 		t.Fatalf("close error = %v", err)
 	}
-	if calls.Load() != 0 || len(session.Tasks()) != 0 || session.ContextWindow().Len() != 0 {
+	if calls.Load() != 0 || len(sdk.RunSlotForTest(session)) != 0 || session.ContextWindow().Len() != 0 {
 		t.Fatal("failed admission changed execution or context")
 	}
 }
 
-func TestCheckpointBindsEffectiveConfiguration(t *testing.T) {
-	recipe := &sdk.Agent{Name: "durable", Parameters: agentctx.AgentParameters{SystemPrompt: "saved behavior", Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		return model.Response{}, errors.New("restore must not run inference")
-	})}}
-	var saved sdk.RestoreState
-	cfg := sdk.SessionConfig{WorkingDir: t.TempDir(), Checkpoint: func(record sdk.Checkpoint) error {
-		if record.Agent != nil {
-			saved.Agents = []sdk.AgentCheckpoint{*record.Agent}
-		}
-		return nil
-	}}
-	session, err := sdk.NewSession(t.Context(), recipe, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := session.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	changed := *recipe
-	changed.Parameters.SystemPrompt = "different behavior"
-	if restored, err := sdk.RestoreSession(t.Context(), &changed, cfg, saved); err == nil {
-		_ = restored.Close(t.Context())
-		t.Fatal("restored an agent under a different effective system prompt")
+func TestCheckpointTaskOutcomesOnRestore(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failCommit   bool
+		wantLive     sdk.AgentStatus
+		wantRestored sdk.AgentStatus
+		wantTask     work.Status
+	}{
+		{"stopped", false, sdk.AgentStopped, sdk.AgentStopped, work.Canceled},
+		{"interrupted", true, sdk.AgentFailed, sdk.AgentIdle, work.Interrupted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var saved sdk.RestoreState
+			failure := errors.New("could not commit task completion")
+			var calls atomic.Int32
+			entered := make(chan struct{})
+			recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(ctx context.Context, req model.Request) (model.Response, error) {
+				if calls.Add(1) != 1 {
+					return testkit.Completion("resumed"), nil
+				}
+				close(entered)
+				if tc.failCommit {
+					return testkit.Completion("finished"), nil
+				}
+				return testkit.BlocksUntilCanceled(ctx, req)
+			})}}
+			var mu sync.Mutex
+			cfg := sdk.SessionConfig{Checkpoint: func(change sdk.Checkpoint) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if change.Agent != nil && change.Agent.RunStatus == work.Completed && tc.failCommit {
+					return failure
+				}
+				if change.Agent != nil && change.Agent.Status != "" {
+					saved.Agents = []sdk.AgentCheckpoint{*change.Agent}
+				}
+				return nil
+			}}
+			root, err := sdk.NewSession(t.Context(), recipe, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = root.Close(context.Background()) })
+			task, err := startTask(root, "first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testkit.AwaitSignal(t, entered, "first model call")
+			wantErr := failure
+			if !tc.failCommit {
+				task.Cancel()
+				wantErr = context.Canceled
+			}
+			if _, err := task.Wait(t.Context()); !errors.Is(err, wantErr) {
+				t.Fatalf("task error = %v, want %v", err, wantErr)
+			}
+			if got := root.Snapshot(); got.Status != tc.wantLive {
+				t.Fatalf("live agent after task exit: %+v", got)
+			}
+			_ = root.Close(t.Context())
+			restored, err := sdk.RestoreSession(t.Context(), recipe, sdk.SessionConfig{}, saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = restored.Close(context.Background()) })
+			if snap := restored.Snapshot(); snap.Status != tc.wantRestored {
+				t.Fatalf("restored agent: %+v", snap)
+			}
+			tasks := sdk.RunSlotForTest(restored)
+			if len(tasks) != 1 || tasks[0].Status() != tc.wantTask || calls.Load() != 1 {
+				t.Fatalf("restore changed the assignment or reran it: %v, calls=%d", tasks, calls.Load())
+			}
+			if tc.wantRestored == sdk.AgentStopped {
+				if _, err := restored.Submit(t.Context(), sdk.Operation{Input: &sdk.UserMessage{Text: "queued"}}); !errors.Is(err, sdk.ErrAgentStopped) {
+					t.Fatalf("stopped agent accepted input on restore: %v", err)
+				}
+			}
+			resumed, err := startTask(restored, "resume")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := resumed.Wait(t.Context()); err != nil || result.Text != "resumed" {
+				t.Fatalf("resumed result: %+v, %v", result, err)
+			}
+		})
 	}
 }
 
 // toolSessionModel is a model whose tool protocol binds its session.
 type toolSessionModel struct {
-	modelFunc
+	testkit.ModelFunc
 	binding model.ToolSessionBinding
 }
 
@@ -230,15 +298,15 @@ func TestChildCreationCheckpointCarriesToolSessionBinding(t *testing.T) {
 		spawned bool
 	}{{"prepared", false}, {"spawned", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: toolSessionModel{binding: binding, modelFunc: func(context.Context, model.Request) (model.Response, error) {
-				return completion("done"), nil
+			child := &sdk.Agent{Name: "child", Description: "child", Parameters: agentctx.AgentParameters{Model: toolSessionModel{binding: binding, ModelFunc: func(context.Context, model.Request) (model.Response, error) {
+				return testkit.Completion("done"), nil
 			}}}}
 			var rootCalls atomic.Int32
-			root := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+			root := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 				if rootCalls.Add(1) == 1 {
-					return callsTool("spawn_agent", map[string]string{"name": "child", "instruction": "work"})(c, r)
+					return testkit.CallsTool("spawn_agent", map[string]string{"name": "child", "instruction": "work"})(c, r)
 				}
-				return completion("ack"), nil
+				return testkit.Completion("ack"), nil
 			})
 			var mu sync.Mutex
 			var first *sdk.AgentCheckpoint
@@ -247,7 +315,7 @@ func TestChildCreationCheckpointCarriesToolSessionBinding(t *testing.T) {
 					first = &agent
 				}
 			}
-			s := openSession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: root}, Subagents: []*sdk.Agent{child}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Checkpoint: func(c sdk.Checkpoint) error {
+			s := testkit.OpenSession(t, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: root}, Subagents: []*sdk.Agent{child}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Checkpoint: func(c sdk.Checkpoint) error {
 				mu.Lock()
 				defer mu.Unlock()
 				for _, created := range c.CreatedAgents {

@@ -7,7 +7,12 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
-	"time"
+
+	"github.com/tfukaza/zenloop/sdk/internal/subagents"
+
+	"github.com/tfukaza/zenloop/sdk/internal/agent"
+
+	"github.com/tfukaza/zenloop/sdk/internal/providerbinding"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
@@ -17,6 +22,17 @@ import (
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
+
+// agentDefinitionState holds the configured baseline and request-scoped tool bindings.
+type agentDefinitionState struct {
+	baseline             *preparedDefinition
+	turnBase             *preparedDefinition
+	turnPrepared         *preparedDefinition
+	loadedTools          map[string]bool
+	toolExposureVersions map[string]uint64
+	toolSessionBindings  map[string]string
+	pendingLoads         map[string]bool
+}
 
 // preparedDefinition holds immutable session-owned bindings. Edges preserve the
 // source graph's cycles and shared nodes; no source definition pointers are retained.
@@ -140,7 +156,7 @@ func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinit
 	if err := setup.Callbacks.validate(); err != nil {
 		return nil, err
 	}
-	cfg, err := resolveParameters(setup.Parameters)
+	cfg, err := agent.ResolveParameters(setup.Parameters)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +206,7 @@ func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinit
 		entry.Tool, _ = registeredTools.Lookup(name)
 		catalogDeferred = append(catalogDeferred, entry)
 	}
-	toolBinding, err := validateToolSession(cfg.Model)
+	toolBinding, err := providerbinding.ValidateToolSession(cfg.Model)
 	if err != nil {
 		return nil, err
 	}
@@ -219,18 +235,18 @@ func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinit
 	}
 	for _, server := range provider {
 		for _, name := range server.AllowedTools {
-			toolNames = append(toolNames, providerMCPToolKey(server.Name, name))
+			toolNames = append(toolNames, providerbinding.MCPToolKey(server.Name, name))
 		}
 	}
 	selectedTools, err := capability.Select(toolNames, setup.Capabilities.Tools, setup.Policy.Tools, ceiling.Tools)
 	if err != nil {
 		return nil, err
 	}
-	providerMCP, err := filterProviderMCP(provider, selectedTools, setup.Policy.Tools, ceiling.Tools)
+	providerMCP, err := providerbinding.FilterMCP(provider, selectedTools, setup.Policy.Tools, ceiling.Tools)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateProviderMCP(cfg.Model, providerMCP); err != nil {
+	if err := providerbinding.ValidateMCP(cfg.Model, providerMCP); err != nil {
 		return nil, err
 	}
 	skillNames := make([]string, 0, len(setup.Skills))
@@ -302,8 +318,8 @@ func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinit
 		outputSchema = t.Definition().Parameters
 	}
 	if offered.subagents {
-		if _, exists := registry.Lookup(spawnAgentToolName); exists {
-			return nil, fmt.Errorf("%s is reserved when subagents are available", spawnAgentToolName)
+		if _, exists := registry.Lookup(subagents.SpawnName); exists {
+			return nil, fmt.Errorf("%s is reserved when subagents are available", subagents.SpawnName)
 		}
 	}
 	dynamicDescriptions := registry.HasDynamicDescriptions()
@@ -331,40 +347,6 @@ func prepareDefinition(setup Agent, ceiling capability.Policy) (*preparedDefinit
 	return prepared, nil
 }
 
-func resolveParameters(parameters agentctx.AgentParameters) (agentctx.AgentParameters, error) {
-	cfg := parameters.Clone()
-	if err := ValidateSystemPromptSections(cfg.SystemPromptSections); err != nil {
-		return cfg, err
-	}
-	if !cfg.SubagentLifetime.Valid() {
-		return cfg, fmt.Errorf("invalid subagent lifetime")
-	}
-	if cfg.Model == nil {
-		return cfg, fmt.Errorf("model is required")
-	}
-	if cfg.Images {
-		if capable, ok := cfg.Model.(model.ImageInput); ok && len(capable.ImageInputFormats()) == 0 {
-			return cfg, fmt.Errorf("model adapter does not support image input")
-		}
-	}
-	if cfg.MaxModelCalls == 0 {
-		cfg.MaxModelCalls = 32
-	}
-	if cfg.MaxConcurrentTools == 0 {
-		cfg.MaxConcurrentTools = 4
-	}
-	if cfg.ModelTimeout == 0 {
-		cfg.ModelTimeout = 120 * time.Second
-	}
-	if cfg.ToolTimeout == 0 {
-		cfg.ToolTimeout = 60 * time.Second
-	}
-	if cfg.MaxModelCalls < 1 || cfg.MaxConcurrentTools < 1 || cfg.ModelTimeout < 0 || cfg.ToolTimeout < 0 {
-		return cfg, fmt.Errorf("limits and timeouts must be positive")
-	}
-	return cfg, nil
-}
-
 func snapshotToolList(r *tool.Registry, names map[string]bool) []tool.Tool {
 	var out []tool.Tool
 	for _, name := range r.Names() {
@@ -378,8 +360,8 @@ func snapshotToolList(r *tool.Registry, names map[string]bool) []tool.Tool {
 
 func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, error) {
 	a.mu.Lock()
-	if a.turnBase == d {
-		prepared := a.turnPrepared
+	if a.definition.turnBase == d {
+		prepared := a.definition.turnPrepared
 		a.mu.Unlock()
 		return prepared, nil
 	}
@@ -393,15 +375,15 @@ func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, er
 	}
 	if len(d.subagents) == 0 && !bound {
 		a.mu.Lock()
-		a.turnBase, a.turnPrepared = d, d
+		a.definition.turnBase, a.definition.turnPrepared = d, d
 		a.mu.Unlock()
 		return d, nil
 	}
-	if len(d.subagents) > 0 && d.selected.Tools[spawnAgentToolName] {
+	if len(d.subagents) > 0 && d.selected.Tools[subagents.SpawnName] {
 		recipe.Tools = append(recipe.Tools, a.spawnTool(d))
 	}
-	if len(d.subagents) == 0 || !d.selected.Tools[spawnAgentToolName] {
-		delete(recipe.Capabilities.Tools, spawnAgentToolName)
+	if len(d.subagents) == 0 || !d.selected.Tools[subagents.SpawnName] {
+		delete(recipe.Capabilities.Tools, subagents.SpawnName)
 	}
 	recipe.Subagents = nil
 	next, err := prepareDefinition(*recipe, d.ceiling)
@@ -412,8 +394,8 @@ func (a *Session) turnDefinition(d *preparedDefinition) (*preparedDefinition, er
 	next.subagents = d.subagents
 	next.catalogSubagents = d.catalogSubagents
 	a.mu.Lock()
-	a.turnBase = d
-	a.turnPrepared = next
+	a.definition.turnBase = d
+	a.definition.turnPrepared = next
 	a.mu.Unlock()
 	return next, nil
 }

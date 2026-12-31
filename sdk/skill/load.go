@@ -100,8 +100,8 @@ func (l LoadSkill) Run(ctx tool.Context, args LoadSkillInput) (json.RawMessage, 
 			mode = "model_choice"
 		}
 		lifetime := "session"
-		if options.Lifetime == work.TaskLifetime {
-			lifetime = "task"
+		if options.Lifetime == work.RunLifetime {
+			lifetime = "run"
 		}
 		policy := map[string]any{"mode": mode, "lifetime": lifetime, "timeout": options.Timeout.String()}
 		scripts = append(scripts, map[string]any{"name": d.Name, "description": d.Description, "parameters": d.Parameters, "output_schema": d.OutputSchema, "execution": policy})

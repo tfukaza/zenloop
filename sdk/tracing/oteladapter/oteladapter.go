@@ -248,7 +248,7 @@ func (p *Processor) OnSpanEnd(ctx context.Context, s tracing.SpanSnapshot) {
 
 // OnEvent emits metadata-only structured diagnostics.
 func (p *Processor) OnEvent(ctx context.Context, e tracing.Event) {
-	if p.meter != nil && (e.Kind == tracing.EventToolQueued || e.Kind == tracing.EventTaskChildWait) {
+	if p.meter != nil && e.Kind == tracing.EventToolQueued {
 		for name, value := range e.Measurements {
 			if strings.HasSuffix(name, ".duration") {
 				p.measure(ctx, name, value, nil)

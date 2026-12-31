@@ -65,7 +65,7 @@ func TestBackgroundControls(t *testing.T) {
 		t.Fatal("wait cancellation changedwork")
 	}
 	close(w.done)
-	if _, err := (background.WaitAgent{}).Execute(ctx, json.RawMessage(`{"task_id":"own"}`)); err == nil {
+	if _, err := (background.WaitAgent{}).Execute(ctx, json.RawMessage(`{"agent_id":"own"}`)); err == nil {
 		t.Fatal("wrong kindaccepted")
 	}
 	if _, err := (background.WaitTool{}).Execute(ctx, json.RawMessage(`{"tool_run_id":"own"}`)); err != nil {

@@ -1,19 +1,34 @@
 package sdk
 
 import (
+ "github.com/tfukaza/zenloop/sdk/internal/lifecycle"
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/tfukaza/zenloop/sdk/internal/identity"
+	"github.com/tfukaza/zenloop/sdk/internal/transcript"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
+
+// agentConversation owns retained history and its in-memory residency.
+type agentConversation struct {
+	history      messageList
+	transcript   *transcript.Log
+	observation  *ModelObservation
+	idleSince    time.Time
+	sleeping     bool
+	waking       *wakeAttempt
+	residencyErr error
+}
 
 // History returns an immutable snapshot of the current working conversation.
 func (a *Session) History() model.List[model.Message] {
 	a.mu.Lock()
-	if !a.sleeping {
-		messages := a.history.messages()
+	if !a.conversation.sleeping {
+		messages := a.conversation.history.messages()
 		a.mu.Unlock()
 		return model.NewList(messages)
 	}
@@ -29,15 +44,15 @@ func (a *Session) History() model.List[model.Message] {
 func (a *Session) requestHistory() []model.Message {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.history.messages()
+	return a.conversation.history.messages()
 }
 
 // ContextWindow returns an immutable snapshot of conversation order and payloads.
 // For a hibernated agent, use ReadContextWindow to handle storage errors.
 func (a *Session) ContextWindow() ContextWindow {
-	window, err := a.ReadContextWindow(context.WithoutCancel(a.ctx))
-	if err != nil && a.session.logger != nil {
-		a.session.logger.Error("reading hibernated context", "agent", a.id, "error", err)
+	window, err := a.ReadContextWindow(context.WithoutCancel(a.lifetime.Context))
+	if err != nil && a.runtime.logger != nil {
+		a.runtime.logger.Error("reading hibernated context", "agent", a.id, "error", err)
 	}
 	return window
 }
@@ -48,8 +63,8 @@ func (a *Session) ReadContextWindow(ctx context.Context) (ContextWindow, error) 
 		return ContextWindow{}, errNilContext
 	}
 	a.mu.Lock()
-	if !a.sleeping {
-		snapshot := a.history.snapshot()
+	if !a.conversation.sleeping {
+		snapshot := a.conversation.history.snapshot()
 		a.mu.Unlock()
 		return snapshot, nil
 	}
@@ -69,32 +84,32 @@ func (a *Session) EditContext(ctx context.Context, edit ContextEditCallback) err
 	if err := a.wake(ctx); err != nil {
 		return a.admissionError(err, sessionFirst)
 	}
-	a.session.mu.Lock()
+	a.runtime.mu.Lock()
 	a.mu.Lock()
 	if err := a.idleAdmissionErrorLocked(idleAdmission{order: sessionFirst, conversation: true}); err != nil {
 		a.mu.Unlock()
-		a.session.mu.Unlock()
+		a.runtime.mu.Unlock()
 		return err
 	}
-	done := make(chan struct{})
-	a.editing = done
-	a.workers.Add(1)
+	a.reserved = true
+	a.startActivityLocked(AgentActivityEditingContext)
+	a.lifetime.InFlight.Add(1)
 	a.mu.Unlock()
-	a.session.mu.Unlock()
+	a.runtime.mu.Unlock()
 	editCtx, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(a.ctx, cancel)
+	stop := context.AfterFunc(a.lifetime.Context, cancel)
 	defer func() {
-		defer a.workers.Done()
+		defer a.lifetime.InFlight.Done()
 		stop()
 		cancel()
 		a.mu.Lock()
-		a.editing = nil
-		if a.failed {
+		a.reserved = false
+		a.finishActivityLocked(AgentActivityEditingContext)
+		if a.state == lifecycle.Failed {
 			a.rejectPending(ErrAgentFailed)
 		}
-		close(done)
 		a.mu.Unlock()
-		a.session.signal()
+		a.runtime.signal()
 	}()
 	editor, expire := a.editor(editCtx)
 	err := func() error {
@@ -105,7 +120,7 @@ func (a *Session) EditContext(ctx context.Context, edit ContextEditCallback) err
 	if err != nil {
 		return err
 	}
-	if err := a.session.ctx.Err(); err != nil {
+	if err := a.runtime.ctx.Err(); err != nil {
 		return err
 	}
 	if err := editCtx.Err(); err != nil {
@@ -113,13 +128,13 @@ func (a *Session) EditContext(ctx context.Context, edit ContextEditCallback) err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.history.validate()
+	return a.conversation.history.validate()
 }
 
 func (a *Session) editor(ctx context.Context) (*ContextEditor, func()) {
 	var accessMu sync.Mutex
 	active := true
-	editor := newContextEditor(&a.history, func(op func() error) error {
+	editor := newContextEditor(&a.conversation.history, func(op func() error) error {
 		accessMu.Lock()
 		defer accessMu.Unlock()
 		if !active {
@@ -132,28 +147,28 @@ func (a *Session) editor(ctx context.Context) (*ContextEditor, func()) {
 		}
 		return op()
 	})
-	editor.notify = a.session.notifyObservers
-	if a.session.checkpoint != nil {
+	editor.notify = a.runtime.notifyObservers
+	if a.runtime.checkpoint != nil {
 		editor.checkpoint = func() error {
-			if a.history.validate() != nil {
+			if a.conversation.history.validate() != nil {
 				return nil
 			}
-			messages := make([]CheckpointMessage, 0, len(a.history.nodes))
-			for n := a.history.head; n != nil; n = n.next {
+			messages := make([]CheckpointMessage, 0, len(a.conversation.history.nodes))
+			for n := a.conversation.history.head; n != nil; n = n.next {
 				messages = append(messages, CheckpointMessage(n.value))
 			}
-			return a.session.commitCheckpoint(Checkpoint{Context: &ContextCheckpoint{AgentID: a.id, Replace: true, Messages: messages}})
+			return a.runtime.commitCheckpoint(Checkpoint{Context: &ContextCheckpoint{AgentID: a.id, Replace: true, Messages: messages}})
 		}
 	}
-	if a.transcript != nil {
+	if a.conversation.transcript != nil {
 		editor.record = func(change contextMutation) error {
 			record := a.record(change)
 			// The editing reservation and accessMu exclude writers during I/O.
 			a.mu.Unlock()
-			err := a.transcript.write(record)
+			err := a.conversation.transcript.Write(record)
 			a.mu.Lock()
 			if err != nil {
-				a.failed = true
+				a.failLocked()
 			}
 			return err
 		}
@@ -179,21 +194,21 @@ func (a *Session) commitTransition(entry ContextMessage, operation *OperationChe
 		entry.ID = MessageID(identity.Opaque())
 	}
 	a.mu.Lock()
-	if hasMessage && a.transcript != nil {
+	if hasMessage && a.conversation.transcript != nil {
 		record := a.record(contextMutation{Kind: "append", Message: &entry})
 		// Task ownership or an idle delivery reservation excludes other mutations.
 		a.mu.Unlock()
-		err := a.transcript.write(record)
+		err := a.conversation.transcript.Write(record)
 		a.mu.Lock()
 		if err != nil {
 			a.mu.Unlock()
 			return err
 		}
 	}
-	if a.session.checkpoint != nil {
+	if a.runtime.checkpoint != nil {
 		record, err := a.transitionLocked(entry, operation)
 		if err == nil && record != nil {
-			err = a.session.commitCheckpoint(*record)
+			err = a.runtime.commitCheckpoint(*record)
 		}
 		if err != nil {
 			a.mu.Unlock()
@@ -201,9 +216,92 @@ func (a *Session) commitTransition(entry ContextMessage, operation *OperationChe
 		}
 	}
 	if hasMessage {
-		a.history.appendEntry(entry)
+		a.conversation.history.appendEntry(entry)
 	}
 	a.mu.Unlock()
-	a.session.notifyObservers()
+	a.runtime.notifyObservers()
 	return nil
+}
+
+// contextMutation records only new messages or the IDs affected by a structural edit.
+type contextMutation struct {
+	Kind       string           `json:"kind"`
+	Message    *ContextMessage  `json:"message,omitempty"`
+	MessageIDs []MessageID      `json:"message_ids,omitempty"`
+	Before     MessageID        `json:"before,omitempty"`
+	Messages   []ContextMessage `json:"messages,omitempty"`
+}
+
+type transcriptRecord struct {
+	Version   int    `json:"version"`
+	SessionID string `json:"session_id"`
+	AgentID   string `json:"agent_id"`
+	contextMutation
+	ModelCall int               `json:"model_call,omitempty"`
+	Count     *model.TokenCount `json:"count,omitempty"`
+}
+
+func (a *Session) openTranscript(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	log, err := transcript.Open(filepath.Join(dir, a.runtime.id, a.id+".jsonl"))
+	if err != nil {
+		return err
+	}
+	a.conversation.transcript = log
+	if err := a.conversation.transcript.Write(a.record(contextMutation{Kind: "created"})); err != nil {
+		_ = a.closeTranscript()
+		return err
+	}
+	if len(a.conversation.history.nodes) != 0 {
+		snapshot := a.conversation.history.snapshot()
+		if err := a.conversation.transcript.Write(a.record(contextMutation{Kind: "replace", Messages: snapshot.messages})); err != nil {
+			_ = a.closeTranscript()
+			return err
+		}
+	}
+	if err := a.conversation.transcript.Flush(); err != nil {
+		_ = a.closeTranscript()
+		return err
+	}
+	return nil
+}
+
+// record captures identity while the working state is locked or not yet published.
+func (a *Session) record(change contextMutation) transcriptRecord {
+	record := transcriptRecord{Version: 1, SessionID: a.runtime.id, AgentID: a.id, contextMutation: change}
+	return record
+}
+
+// logTokenCount writes request metadata without retaining its messages or notices.
+func (a *Session) logTokenCount(call int, count model.TokenCount) error {
+	a.mu.Lock()
+	log := a.conversation.transcript
+	record := a.record(contextMutation{Kind: "token_count"})
+	a.mu.Unlock()
+	if log == nil {
+		return nil
+	}
+	record.ModelCall, record.Count = call, &count
+	return log.Write(record)
+}
+
+func (a *Session) flushTranscript() error {
+	if a.conversation.transcript == nil {
+		return nil
+	}
+	err := a.conversation.transcript.Flush()
+	if err != nil {
+		a.mu.Lock()
+		a.failLocked()
+		a.rejectPending(ErrAgentFailed)
+		a.mu.Unlock()
+	}
+	return err
+}
+
+// closeTranscript runs only after the session has joined its task and editing work.
+func (a *Session) closeTranscript() error {
+	return a.conversation.transcript.Close()
 }

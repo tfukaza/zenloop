@@ -2,10 +2,11 @@ package sdk
 
 import (
 	"context"
-	"github.com/tfukaza/zenloop/sdk/model"
-	"github.com/tfukaza/zenloop/sdk/tracing"
 	"sync"
 	"testing"
+
+	"github.com/tfukaza/zenloop/sdk/model"
+	"github.com/tfukaza/zenloop/sdk/tracing"
 )
 
 type traceObservation struct {

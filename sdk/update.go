@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/internal/agent"
+
+	"github.com/tfukaza/zenloop/sdk/internal/providerbinding"
+
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/internal/jsonsnapshot"
@@ -53,7 +57,7 @@ type AgentUpdate struct {
 // the same defaults as initial configuration; a supplied nil model is invalid.
 type AgentParametersUpdate struct {
 	Images               *bool
-	DeleteOnTaskEnd      *bool
+	RunEnd               *agentctx.RunEndAction
 	SubagentLifetime     *work.Lifetime
 	Model                *model.Model
 	SystemPrompt         *string
@@ -76,8 +80,8 @@ type AgentCallbacksUpdate struct {
 	AfterModel     *[]AfterModelCallback
 	BeforeTask     *[]BeforeTaskCallback
 	AfterTask      *[]AfterTaskCallback
-	BeforeTool     *[]BeforeToolCallback
-	AfterTool      *[]AfterToolCallback
+	BeforeTool     *[]tool.BeforeCallCallback
+	AfterTool      *[]tool.AfterCallCallback
 	BeforeDelivery *[]BeforeDeliveryCallback
 	AfterDelivery  *[]AfterDeliveryCallback
 	ShouldDeliver  *ShouldDeliverCallback
@@ -129,7 +133,7 @@ func snapshotUpdate(ctx context.Context, u AgentUpdate, parameters agentctx.Agen
 	}
 	p := &u.Parameters
 	p.Images = copyPointer(p.Images)
-	p.DeleteOnTaskEnd = copyPointer(p.DeleteOnTaskEnd)
+	p.RunEnd = copyPointer(p.RunEnd)
 	p.SubagentLifetime = copyPointer(p.SubagentLifetime)
 	p.Model = copyPointer(p.Model)
 	p.SystemPrompt = copyPointer(p.SystemPrompt)
@@ -376,13 +380,13 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 	// Capability changes need new validated bindings; other updates reuse them.
 	d := Agent{Clients: base.clients, CheckpointBinding: base.checkpointBinding, Name: base.name, Description: base.description, OutputSchema: base.outputSchema, Parameters: base.parameters, Callbacks: base.callbacks}
 	patch.apply(&d)
-	parameters, err := resolveParameters(d.Parameters)
+	parameters, err := agent.ResolveParameters(d.Parameters)
 	if err != nil {
 		return nil, err
 	}
 	next := *base
 	if patch.Parameters.Model != nil {
-		next.toolBinding, err = validateToolSession(parameters.Model)
+		next.toolBinding, err = providerbinding.ValidateToolSession(parameters.Model)
 		if err != nil {
 			return nil, err
 		}
@@ -416,6 +420,7 @@ func prepareUpdate(ctx context.Context, base *preparedDefinition, patch AgentUpd
 }
 
 func (a *Session) prepareUpdateWithResources(ctx context.Context, base *preparedDefinition, patch AgentUpdate, skills, docs bool) (*preparedDefinition, error) {
+	defer a.beginActivity(AgentActivityConfiguring)()
 	next, err := prepareUpdate(ctx, base, patch)
 	if err != nil {
 		return nil, err
@@ -424,7 +429,7 @@ func (a *Session) prepareUpdateWithResources(ctx context.Context, base *prepared
 		return nil, err
 	}
 	a.mu.Lock()
-	_, _, err = bindToolSession(a.toolSessionBindings, next.toolBinding)
+	_, _, err = providerbinding.BindToolSession(a.definition.toolSessionBindings, next.toolBinding)
 	a.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -474,7 +479,7 @@ func (u AgentUpdate) apply(d *Agent) {
 	p := &d.Parameters
 	v := u.Parameters
 	assign(&p.Images, v.Images)
-	assign(&p.DeleteOnTaskEnd, v.DeleteOnTaskEnd)
+	assign(&p.RunEnd, v.RunEnd)
 	assign(&p.SubagentLifetime, v.SubagentLifetime)
 	assign(&p.Model, v.Model)
 	assign(&p.SystemPrompt, v.SystemPrompt)

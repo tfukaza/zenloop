@@ -35,10 +35,10 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		for _, task := range snapshot.Tasks {
-			if task.ID == start.TaskID && task.Status != "running" {
-				if task.Status != "completed" {
-					return fmt.Errorf("task %s: %s", task.ID, task.Status)
+		for _, agent := range snapshot.Agents {
+			if agent.ID == start.AgentID && agent.Status != "running" && agent.Status != "stopping" {
+				if agent.Status != "idle" {
+					return fmt.Errorf("agent %s: %s", agent.ID, agent.Status)
 				}
 				detail, err := worker.Agent(ctx, session.ID, session.RootAgentID)
 				if err != nil {

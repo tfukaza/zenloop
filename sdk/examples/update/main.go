@@ -51,7 +51,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if _, err := operation.Wait(ctx); err != nil {
+	if err := operation.Wait(ctx); err != nil {
 		return err
 	}
 	err = session.Start("List three checks before publishing documentation.")

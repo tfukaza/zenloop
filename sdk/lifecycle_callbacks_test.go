@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,22 +18,24 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 	"github.com/tfukaza/zenloop/sdk/work"
+
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
 func TestLifecycleCallbackOrderAndSnapshots(t *testing.T) {
 	var order []string
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		order = append(order, "generate")
 		if r.Messages().At(0).Text() != "question" {
 			t.Errorf("request mutated: %+v", r.Messages())
 		}
-		response := completion("answer")
+		response := testkit.Completion("answer")
 		response.Usage.ReasoningTokens = new(int64(7))
 		return response, nil
 	})}, Callbacks: sdk.AgentCallbacks{
 		BeforeTask: []sdk.BeforeTaskCallback{func(c sdk.TaskContext) error {
 			order = append(order, "before-task")
-			if c.TaskID == "" || c.Agent.ID == "" {
+			if c.Agent.ID == "" {
 				t.Error("missing identity")
 			}
 			return nil
@@ -116,9 +119,9 @@ func TestLifecycleGateFailures(t *testing.T) {
 					return denied
 				}}
 			}
-			s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+			s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 				generates++
-				return completion("bad"), nil
+				return testkit.Completion("bad"), nil
 			})}, Callbacks: callbacks}, sdk.SessionConfig{WorkingDir: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
@@ -150,8 +153,8 @@ func TestAfterModelObservesProviderAndValidationFailure(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			var seen error
 			after := 0
-			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-				r := completion("invalid-output")
+			s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+				r := testkit.Completion("invalid-output")
 				switch kind {
 				case "provider":
 					return model.Response{}, providerErr
@@ -175,17 +178,17 @@ func TestAfterModelObservesProviderAndValidationFailure(t *testing.T) {
 				case "complete-with-tools":
 					{
 						input := r.Message.Input()
-						input.ToolCalls = []model.ToolCall{call("one", "noop")}
+						input.ToolCalls = []model.ToolCall{testkit.Call("one", "noop")}
 						r.Message = model.NewMessage(input)
 					}
 				case "empty-tools":
 					r.StopReason = model.ToolCalls
 				case "missing-id":
-					r = batch(call("", "noop"))
+					r = testkit.Batch(testkit.Call("", "noop"))
 				case "duplicate-id":
-					r = batch(call("same", "noop"), call("same", "noop"))
+					r = testkit.Batch(testkit.Call("same", "noop"), testkit.Call("same", "noop"))
 				case "output-limit-missing-id", "refusal-missing-id":
-					r = batch(call("", "noop"))
+					r = testkit.Batch(testkit.Call("", "noop"))
 					{
 						input := r.Message.Input()
 						input.Replay = model.NewReplay("test", "test", "endpoint", []model.JSON{model.NewJSON([]byte(`{}`))})
@@ -196,7 +199,7 @@ func TestAfterModelObservesProviderAndValidationFailure(t *testing.T) {
 						r.StopReason = model.Refusal
 					}
 				case "output-limit-duplicate-id", "blocked-duplicate-id":
-					r = batch(call("same", "noop"), call("same", "noop"))
+					r = testkit.Batch(testkit.Call("same", "noop"), testkit.Call("same", "noop"))
 					{
 						input := r.Message.Input()
 						input.Replay = model.NewReplay("test", "test", "endpoint", []model.JSON{model.NewJSON([]byte(`{}`))})
@@ -239,7 +242,7 @@ func TestAfterModelObservesProviderAndValidationFailure(t *testing.T) {
 func TestAfterTaskJoinsAndFreezesOutcome(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var status work.Status
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) { status = c.Status; close(entered); <-release }}}})
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}, Callbacks: sdk.AgentCallbacks{AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) { status = c.Status; close(entered); <-release }}}})
 	defer func() {
 		select {
 		case <-release:
@@ -251,7 +254,7 @@ func TestAfterTaskJoinsAndFreezesOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "after task")
+	testkit.AwaitSignal(t, entered, "after task")
 	task.Cancel()
 	select {
 	case <-task.Done():
@@ -266,9 +269,11 @@ func TestAfterTaskJoinsAndFreezesOutcome(t *testing.T) {
 }
 
 func TestToolLifecycleGateAndOwnedArguments(t *testing.T) {
-	for _, mode := range []string{"success", "denied", "invalid", "unknown", "panic"} {
+	for _, mode := range []string{"success", "agent-denied", "tool-denied", "invalid", "unknown", "panic"} {
 		t.Run(mode, func(t *testing.T) {
 			before, after, executed, calls := 0, 0, 0, 0
+			toolBefore, toolAfter := 0, 0
+			toolDenied := errors.New("tool policy requires approval")
 			specTool := tooltest.Fixture{Spec: tool.Definition{Name: "echo", Parameters: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []string{"text"}, "additionalProperties": false}, OutputSchema: tool.TextSchema()}, Fn: func(_ tool.Context, args json.RawMessage) (json.RawMessage, error) {
 				executed++
 				if string(args) != `{"text":"original"}` {
@@ -279,26 +284,51 @@ func TestToolLifecycleGateAndOwnedArguments(t *testing.T) {
 				}
 				return tool.Text("original"), nil
 			}}
-			callbacks := sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+			specTool.Spec.Callbacks = tool.Callbacks{
+				BeforeCall: []tool.BeforeCallCallback{func(c tool.CallContext) error {
+					toolBefore++
+					if before != 1 || string(c.Arguments) != `{"text":"original"}` {
+						t.Errorf("tool gate ran out of order or received changed arguments: before=%d args=%s", before, c.Arguments)
+					}
+					c.Arguments[0] = '!'
+					if mode == "tool-denied" {
+						return toolDenied
+					}
+					return nil
+				}},
+				AfterCall: []tool.AfterCallCallback{func(c tool.CallResultContext) {
+					toolAfter++
+					if after != 0 || c.Invoked != (mode != "tool-denied") || errors.Is(c.Err, toolDenied) != (mode == "tool-denied") {
+						t.Errorf("tool observer ran out of order or received wrong outcome: agent after=%d outcome=%+v", after, c)
+					}
+					if len(c.Result.Data) > 0 {
+						c.Result.Data[0] = '!'
+					}
+				}},
+			}
+			callbacks := sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 				before++
 				c.Arguments[0] = '!'
-				if mode == "denied" {
+				if mode == "agent-denied" {
 					return errors.New("policy denied")
 				}
 				return nil
-			}}, AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) {
+			}}, AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) {
 				after++
-				if c.Invoked != (mode != "denied") {
+				if c.Invoked != (mode != "agent-denied" && mode != "tool-denied") {
 					t.Errorf("invoked=%v", c.Invoked)
 				}
-				if (c.Err != nil) != (mode != "success") {
+				if (c.Err != nil) != (mode != "success") || errors.Is(c.Err, toolDenied) != (mode == "tool-denied") {
 					t.Errorf("error=%v", c.Err)
 				}
 				if len(c.Result.Data) > 0 {
+					if string(c.Result.Data) != string(tool.Text("original")) {
+						t.Errorf("tool observer mutated agent observer output: %s", c.Result.Data)
+					}
 					c.Result.Data[0] = '!'
 				}
 			}}}
-			s := mustSession(t, sdk.Agent{Tools: []tool.Tool{specTool}, Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			s := testkit.MustSession(t, sdk.Agent{Tools: []tool.Tool{specTool}, Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				calls++
 				if calls == 1 {
 					args := json.RawMessage(`{"text":"original"}`)
@@ -319,7 +349,10 @@ func TestToolLifecycleGateAndOwnedArguments(t *testing.T) {
 				if mode == "success" && got.Data().String() != string(tool.Text("original")) {
 					t.Errorf("mutated result %s", got.Data())
 				}
-				return completion("done"), nil
+				if mode == "tool-denied" && !strings.Contains(got.Error().Message, "before tool call callback: "+toolDenied.Error()) {
+					t.Errorf("model did not receive callback rejection: %+v", got.Error())
+				}
+				return testkit.Completion("done"), nil
 			})}})
 			task, err := startTask(s, "go")
 			if err != nil {
@@ -335,8 +368,15 @@ func TestToolLifecycleGateAndOwnedArguments(t *testing.T) {
 			if before != expected || after != expected {
 				t.Fatalf("hooks %d/%d", before, after)
 			}
+			wantToolHooks := expected
+			if mode == "agent-denied" {
+				wantToolHooks = 0
+			}
+			if toolBefore != wantToolHooks || toolAfter != wantToolHooks {
+				t.Fatalf("tool hooks %d/%d, want %d", toolBefore, toolAfter, wantToolHooks)
+			}
 			wantExec := 1
-			if mode == "invalid" || mode == "unknown" || mode == "denied" {
+			if mode == "invalid" || mode == "unknown" || mode == "agent-denied" || mode == "tool-denied" {
 				wantExec = 0
 			}
 			if calls != 2 {
@@ -353,7 +393,7 @@ func TestToolLifecycleCallbacksRemainConcurrent(t *testing.T) {
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	var calls atomic.Int32
-	s := mustSession(t, sdk.Agent{Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("ok"), nil }}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+	s := testkit.MustSession(t, sdk.Agent{Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("ok"), nil }}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 		entered <- struct{}{}
 		select {
 		case <-release:
@@ -361,11 +401,11 @@ func TestToolLifecycleCallbacksRemainConcurrent(t *testing.T) {
 		case <-c.Done():
 			return c.Err()
 		}
-	}}}, Parameters: agentctx.AgentParameters{MaxConcurrentTools: 2, Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+	}}}, Parameters: agentctx.AgentParameters{MaxConcurrentTools: 2, Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		if calls.Add(1) == 1 {
-			return batch(call("one", "noop"), call("two", "noop")), nil
+			return testkit.Batch(testkit.Call("one", "noop"), testkit.Call("two", "noop")), nil
 		}
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	})}})
 	defer func() {
 		select {
@@ -397,7 +437,7 @@ func TestModelAndTaskCallbackPairsSurviveUpdate(t *testing.T) {
 	var modelAfter, taskAfter []string
 	oldTask := []sdk.AfterTaskCallback{func(sdk.TaskResultContext) { taskAfter = append(taskAfter, "old") }}
 	oldModel := []sdk.AfterModelCallback{func(sdk.ModelResultContext) { modelAfter = append(modelAfter, "old") }}
-	s := mustSession(t, sdk.Agent{Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("ok"), nil }}}, Callbacks: sdk.AgentCallbacks{AfterTask: oldTask, AfterModel: oldModel}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("ok"), nil }}}, Callbacks: sdk.AgentCallbacks{AfterTask: oldTask, AfterModel: oldModel}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(c context.Context, _ model.Request) (model.Response, error) {
 		if turns.Add(1) == 1 {
 			close(entered)
 			select {
@@ -405,9 +445,9 @@ func TestModelAndTaskCallbackPairsSurviveUpdate(t *testing.T) {
 			case <-c.Done():
 				return model.Response{}, c.Err()
 			}
-			return batch(call("one", "noop")), nil
+			return testkit.Batch(testkit.Call("one", "noop")), nil
 		}
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	})}})
 	defer func() {
 		select {
@@ -420,7 +460,7 @@ func TestModelAndTaskCallbackPairsSurviveUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "model call")
+	testkit.AwaitSignal(t, entered, "model call")
 	nextTask := []sdk.AfterTaskCallback{func(sdk.TaskResultContext) { taskAfter = append(taskAfter, "next") }}
 	nextModel := []sdk.AfterModelCallback{func(sdk.ModelResultContext) { modelAfter = append(modelAfter, "next") }}
 	patch := sdk.AgentUpdate{Callbacks: sdk.AgentCallbacksUpdate{AfterTask: &nextTask, AfterModel: &nextModel}}
@@ -432,7 +472,7 @@ func TestModelAndTaskCallbackPairsSurviveUpdate(t *testing.T) {
 	if _, err = task.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = op.Wait(t.Context()); err != nil {
+	if err = op.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(modelAfter, []string{"old", "next"}) || !reflect.DeepEqual(taskAfter, []string{"old"}) {
@@ -447,45 +487,6 @@ func TestModelAndTaskCallbackPairsSurviveUpdate(t *testing.T) {
 	}
 	if !reflect.DeepEqual(taskAfter, []string{"old", "next"}) {
 		t.Fatalf("task=%v", taskAfter)
-	}
-}
-
-func TestAfterToolFreezesFailureBeforeLateCancellation(t *testing.T) {
-	failure := errors.New("tool failure")
-	entered, release := make(chan struct{}), make(chan struct{})
-	implementation, err := tool.WithExecution(tooltest.Fixture{Spec: spec("fail"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("partial"), failure }}, tool.ExecutionOptions{Mode: tool.BackgroundOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("observed"), nil })}, Tools: []tool.Tool{implementation}, Callbacks: sdk.AgentCallbacks{AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) {
-		if !errors.Is(c.Err, failure) {
-			t.Errorf("observed=%v", c.Err)
-		}
-		close(entered)
-		<-release
-	}}}})
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
-	handle, err := s.StartTool("fail", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitSignal(t, entered, "after tool")
-	handle.Cancel()
-	select {
-	case <-handle.Done():
-		t.Fatal("done before callback")
-	default:
-	}
-	close(release)
-	_, err = handle.Wait(t.Context())
-	if !errors.Is(err, failure) || handle.Status() != work.Failed {
-		t.Fatalf("error=%v status=%s", err, handle.Status())
 	}
 }
 
@@ -534,9 +535,9 @@ func TestHookListsOrderAndObserverIsolation(t *testing.T) {
 			},
 		},
 	}
-	s := mustSession(t, sdk.Agent{Name: "original", Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Name: "original", Callbacks: callbacks, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		order = append(order, "model")
-		r := completion("done")
+		r := testkit.Completion("done")
 		r.Usage.ReasoningTokens = new(int64(7))
 		r.Metadata.PromptCacheDiagnostics = json.RawMessage(`{}`)
 		return r, nil
@@ -565,21 +566,21 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 		t.Run(map[bool]string{false: "success", true: "reject"}[reject], func(t *testing.T) {
 			var order []string
 			calls := 0
-			s := mustSession(t, sdk.Agent{Name: "original", Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(_ tool.Context, args json.RawMessage) (json.RawMessage, error) {
+			s := testkit.MustSession(t, sdk.Agent{Name: "original", Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(_ tool.Context, args json.RawMessage) (json.RawMessage, error) {
 				order = append(order, "execute")
 				if string(args) != `{}` {
 					t.Error("before hook changed actual arguments")
 				}
 				return tool.Text("original"), nil
 			}}}, Callbacks: sdk.AgentCallbacks{
-				BeforeTool: []sdk.BeforeToolCallback{
-					func(c sdk.ToolCallContext) error {
+				BeforeTool: []tool.BeforeCallCallback{
+					func(c tool.CallContext) error {
 						order = append(order, "before-1")
 						c.Arguments[0] = '!'
 						c.Agent.Name = "mutated"
 						return nil
 					},
-					func(c sdk.ToolCallContext) error {
+					func(c tool.CallContext) error {
 						order = append(order, "before-2")
 						if string(c.Arguments) != `{}` || c.Agent.Name != "original" {
 							t.Error("before hooks shared payload")
@@ -589,10 +590,10 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 						}
 						return nil
 					},
-					func(sdk.ToolCallContext) error { order = append(order, "before-3"); return nil },
+					func(tool.CallContext) error { order = append(order, "before-3"); return nil },
 				},
-				AfterTool: []sdk.AfterToolCallback{
-					func(c sdk.ToolResultContext) {
+				AfterTool: []tool.AfterCallCallback{
+					func(c tool.CallResultContext) {
 						order = append(order, "after-1")
 						c.Arguments[0] = '!'
 						if len(c.Result.Data) > 0 {
@@ -600,7 +601,7 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 						}
 						c.Agent.Name = "mutated"
 					},
-					func(c sdk.ToolResultContext) {
+					func(c tool.CallResultContext) {
 						order = append(order, "after-2")
 						if string(c.Arguments) != `{}` || c.Agent.Name != "original" || c.Invoked == reject || errors.Is(c.Err, denied) != reject {
 							t.Errorf("incorrect outcome: %+v", c)
@@ -610,10 +611,10 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 						}
 					},
 				},
-			}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				calls++
 				if calls == 1 {
-					return batch(call("one", "noop")), nil
+					return testkit.Batch(testkit.Call("one", "noop")), nil
 				}
 				if calls != 2 {
 					t.Error("unexpected model call")
@@ -622,7 +623,7 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 				if got.HasError() != reject {
 					t.Errorf("tool result error=%v", got.HasError())
 				}
-				return completion("done"), nil
+				return testkit.Completion("done"), nil
 			})}})
 			task, err := startTask(s, "go")
 			if err != nil {
@@ -645,7 +646,7 @@ func TestHookListsToolGateAndSnapshots(t *testing.T) {
 func TestHookListsOwnershipAndReplacement(t *testing.T) {
 	var observed []string
 	old := []sdk.AfterTaskCallback{func(sdk.TaskResultContext) { observed = append(observed, "old") }}
-	s := mustSession(t, sdk.Agent{Callbacks: sdk.AgentCallbacks{AfterTask: old}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })}})
+	s := testkit.MustSession(t, sdk.Agent{Callbacks: sdk.AgentCallbacks{AfterTask: old}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })}})
 	old[0] = func(sdk.TaskResultContext) { t.Error("source slice retained") }
 	snapshot := s.Definition()
 	snapshot.Callbacks.AfterTask[0] = func(sdk.TaskResultContext) { t.Error("definition slice exposed") }
@@ -665,7 +666,7 @@ func TestHookListsOwnershipAndReplacement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = op.Wait(t.Context()); err != nil {
+		if err = op.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -694,14 +695,14 @@ func TestHookListsRejectNilEntries(t *testing.T) {
 		{name: "after-task", callbacks: sdk.AgentCallbacks{AfterTask: []sdk.AfterTaskCallback{nil}}},
 		{name: "before-model", callbacks: sdk.AgentCallbacks{BeforeModel: []sdk.BeforeModelCallback{nil}}},
 		{name: "after-model", callbacks: sdk.AgentCallbacks{AfterModel: []sdk.AfterModelCallback{nil}}},
-		{name: "before-tool", callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{nil}}},
-		{name: "after-tool", callbacks: sdk.AgentCallbacks{AfterTool: []sdk.AfterToolCallback{nil}}},
+		{name: "before-tool", callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{nil}}},
+		{name: "after-tool", callbacks: sdk.AgentCallbacks{AfterTool: []tool.AfterCallCallback{nil}}},
 		{name: "before-delivery", callbacks: sdk.AgentCallbacks{BeforeDelivery: []sdk.BeforeDeliveryCallback{nil}}},
 		{name: "after-delivery", callbacks: sdk.AgentCallbacks{AfterDelivery: []sdk.AfterDeliveryCallback{nil}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := modelFunc(func(context.Context, model.Request) (model.Response, error) { return completion("done"), nil })
+			m := testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) { return testkit.Completion("done"), nil })
 			for _, nested := range []bool{false, true} {
 				root := sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Callbacks: tc.callbacks}
 				if nested {
@@ -714,7 +715,7 @@ func TestHookListsRejectNilEntries(t *testing.T) {
 					t.Errorf("nil entry accepted (nested=%v)", nested)
 				}
 			}
-			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}})
+			s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}})
 			c := tc.callbacks
 			p := sdk.AgentCallbacksUpdate{}
 			switch tc.name {
@@ -737,7 +738,7 @@ func TestHookListsRejectNilEntries(t *testing.T) {
 			}
 			op, err := s.Update(t.Context(), sdk.AgentUpdate{Callbacks: p})
 			if err == nil {
-				_, err = op.Wait(t.Context())
+				err = op.Wait(t.Context())
 			}
 			if err == nil {
 				t.Error("nil update entry accepted")
@@ -748,95 +749,6 @@ func TestHookListsRejectNilEntries(t *testing.T) {
 			}
 			if _, err = task.Wait(t.Context()); err != nil {
 				t.Fatalf("invalid update damaged agent: %v", err)
-			}
-		})
-	}
-}
-
-func TestHookListsDeliveryGateAndObserverIsolation(t *testing.T) {
-	denied := errors.New("delivery denied")
-	for _, reject := range []bool{false, true} {
-		name := "success"
-		if reject {
-			name = "reject"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := deliveryContext(t)
-			broker := lifecycleBroker(t)
-			sender := deliverySender(t, broker)
-			var order []string
-			checkSnapshot := func(c sdk.DeliveryContext) {
-				t.Helper()
-				if len(c.Messages) != 1 || c.Messages[0].Body != "original" || c.Agent.Name != "recipient" || c.Agent.Session.WorkingDir == "mutated" {
-					t.Errorf("delivery callbacks shared payload: %+v", c)
-				}
-			}
-			callbacks := sdk.AgentCallbacks{
-				BeforeDelivery: []sdk.BeforeDeliveryCallback{
-					func(c sdk.DeliveryContext) error {
-						order = append(order, "before-1")
-						c.Messages[0].Body = "mutated"
-						c.Agent.Name = "mutated"
-						c.Agent.Session.WorkingDir = "mutated"
-						return nil
-					},
-					func(c sdk.DeliveryContext) error {
-						order = append(order, "before-2")
-						checkSnapshot(c)
-						if reject {
-							return denied
-						}
-						return nil
-					},
-					func(sdk.DeliveryContext) error { order = append(order, "before-3"); return nil },
-				},
-				AfterDelivery: []sdk.AfterDeliveryCallback{
-					func(c sdk.DeliveryResultContext) {
-						order = append(order, "after-1")
-						checkSnapshot(c.DeliveryContext)
-						c.Messages[0].Body = "mutated"
-						c.Agent.Name = "mutated"
-						c.Agent.Session.WorkingDir = "mutated"
-					},
-					func(c sdk.DeliveryResultContext) {
-						order = append(order, "after-2")
-						checkSnapshot(c.DeliveryContext)
-						wantDisposition, wantSaved := sdk.DeliveryDelivered, 1
-						if reject {
-							wantDisposition, wantSaved = sdk.DeliveryFailed, 0
-						}
-						if c.Disposition != wantDisposition || c.SavedMessages != wantSaved || errors.Is(c.Err, denied) != reject {
-							t.Errorf("incorrect delivery outcome: %+v", c)
-						}
-					},
-				},
-			}
-			s := newDeliverySession(t, &sdk.Agent{Name: "recipient", Callbacks: callbacks}, sdk.SessionConfig{Messaging: broker, Delivery: sdk.DeliveryConfig{DisableIdleWakeup: true}})
-			receipt := publishDelivery(t, sender, s, "original", messaging.Normal)
-			saved, err := s.DeliverPending(ctx)
-			wantSaved, wantPending := 1, 0
-			wantOrder := []string{"before-1", "before-2", "before-3", "after-1", "after-2"}
-			if reject {
-				wantSaved, wantPending = 0, 1
-				wantOrder = []string{"before-1", "before-2", "after-1", "after-2"}
-			}
-			if saved != wantSaved || errors.Is(err, denied) != reject {
-				t.Fatalf("saved=%d err=%v", saved, err)
-			}
-			if !reflect.DeepEqual(order, wantOrder) {
-				t.Fatalf("order=%v, want %v", order, wantOrder)
-			}
-			pending, err := s.PeekMessages(ctx, messaging.ReadOptions{MaxMessages: 1, MaxBytes: 1024})
-			if err != nil || len(pending) != wantPending {
-				t.Fatalf("pending=%+v err=%v", pending, err)
-			}
-			history := s.History()
-			if reject {
-				if history.Len() != 0 || pending[0].Body != "original" {
-					t.Fatal("rejected delivery changed history or pending message")
-				}
-			} else if history.Len() != 1 || history.At(0).Text() != deliveryText(receipt, sender, "original") {
-				t.Fatalf("delivered history mutated: %+v", history)
 			}
 		})
 	}
@@ -864,12 +776,12 @@ func BenchmarkLifecycleCallbacks(b *testing.B) {
 					callbacks = sdk.AgentCallbacks{
 						BeforeTask: []sdk.BeforeTaskCallback{func(sdk.TaskContext) error { return nil }}, AfterTask: []sdk.AfterTaskCallback{func(sdk.TaskResultContext) {}},
 						BeforeModel: []sdk.BeforeModelCallback{func(sdk.ModelRequestContext) error { return nil }}, AfterModel: []sdk.AfterModelCallback{func(sdk.ModelResultContext) {}},
-						BeforeTool: []sdk.BeforeToolCallback{func(sdk.ToolCallContext) error { return nil }}, AfterTool: []sdk.AfterToolCallback{func(sdk.ToolResultContext) {}},
+						BeforeTool: []tool.BeforeCallCallback{func(tool.CallContext) error { return nil }}, AfterTool: []tool.AfterCallCallback{func(tool.CallResultContext) {}},
 					}
 				}
 				var modelCalls, executions atomic.Int64
 				entered := make(chan struct{})
-				m := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+				m := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 					n := modelCalls.Add(1)
 					if background {
 						if n != 1 {
@@ -888,17 +800,17 @@ func BenchmarkLifecycleCallbacks(b *testing.B) {
 						if last.Text() != "work" {
 							return model.Response{}, fmt.Errorf("unexpected task: %q", last.Text())
 						}
-						return batch(call("call", "echo")), nil
+						return testkit.Batch(testkit.Call("call", "echo")), nil
 					case model.Tool:
 						if last.ToolResults().Len() != 1 || last.ToolResults().At(0).CallID() != r.Messages().At(r.Messages().Len()-2).ToolCalls().At(0).ID() || r.Messages().At(r.Messages().Len()-2).ToolCalls().At(0).ProviderID() != "call" || last.ToolResults().At(0).HasError() || last.ToolResults().At(0).Data().String() != `{"text":"ok"}` {
 							return model.Response{}, errors.New("unexpected tool result")
 						}
-						return completion("done"), nil
+						return testkit.Completion("done"), nil
 					default:
 						return model.Response{}, fmt.Errorf("unexpected request role %q", last.Role())
 					}
 				})
-				var executable tool.Tool = tooltest.Fixture{Spec: spec("echo"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+				var executable tool.Tool = tooltest.Fixture{Spec: testkit.Spec("echo"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 					executions.Add(1)
 					return json.RawMessage(`{"text":"ok"}`), nil
 				}}
@@ -962,14 +874,13 @@ func BenchmarkLifecycleCallbacks(b *testing.B) {
 					b.StartTimer()
 				}
 				expectedCalls := int64(2 * b.N)
-				expectedTasks, expectedWork := b.N, 0
+				expectedWork := 0
 				if background {
 					expectedCalls = 0
-					expectedTasks = 1
 					expectedWork = b.N
 				}
-				if modelCalls.Load()-initialCalls != expectedCalls || executions.Load() != int64(b.N) || len(s.Tasks()) != expectedTasks || len(s.Background()) != expectedWork {
-					b.Fatalf("changed workload: model calls=%d tool executions=%d tasks=%d work=%d", modelCalls.Load()-initialCalls, executions.Load(), len(s.Tasks()), len(s.Background()))
+				if modelCalls.Load()-initialCalls != expectedCalls || executions.Load() != int64(b.N) || s.CurrentRunForTest() == nil || len(s.Background()) != expectedWork {
+					b.Fatalf("changed workload: model calls=%d tool executions=%d work=%d", modelCalls.Load()-initialCalls, executions.Load(), len(s.Background()))
 				}
 				b.ReportMetric(float64(expectedCalls)/float64(b.N), "model-calls/op")
 				b.ReportMetric(float64(executions.Load())/float64(b.N), "tool-calls/op")

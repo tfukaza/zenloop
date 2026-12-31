@@ -68,7 +68,7 @@ without starting a model task. Zero means empty or intentionally deferred. It
 rejects busy/editing/scheduling, failed, stopped, deleted and closed agents.
 Disabling idle wakeups gives the host control over when idle messages are
 inserted; active tasks still receive urgent messages after complete tool-result
-batches and normal messages at task-start/completion boundaries. Explicit starts,
+batches and normal messages at run-start/completion boundaries. Explicit starts,
 local submissions and background completions remain enabled.
 
 `BeforeDelivery` validates a nonempty reserved batch. `AfterDelivery` observes
@@ -82,7 +82,7 @@ destination and unchanged body bytes. A custom formatter controls its own text
 and cannot edit queued originals, previous history or provider replay.
 
 Each callback receives independent `DeliveryContext` snapshots with the agent,
-messages, resolved limits, boundary reason and task ID when present. Callback
+messages, resolved limits, and boundary reason. Callback
 mutations do not alter subsequent callbacks or enforced limits. Callbacks run
 outside state locks under the delivery reservation and may run concurrently
 across agents. Honor cancellation, synchronize captured state, and do not

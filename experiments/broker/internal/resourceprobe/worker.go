@@ -648,15 +648,15 @@ func (w *Worker) runRounds(index, offset, rounds int) error {
 		if err != nil {
 			return err
 		}
-		task, err := handle.Wait(w.ctx)
+		err = handle.Wait(w.ctx)
 		if err != nil {
 			return err
 		}
 		var end func(error)
 		if w.events != nil {
-			end = w.operation("task", w.models[index], task.ID(), "")
+			end = w.operation("task", w.models[index], string(handle.ID()), "")
 		}
-		result, err := task.Wait(w.ctx)
+		result, err := s.Wait(w.ctx)
 		if end != nil {
 			end(err)
 		}

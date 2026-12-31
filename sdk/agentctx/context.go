@@ -9,13 +9,26 @@ import (
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
+// RunEndAction selects what happens to a session after its run finishes.
+type RunEndAction string
+
+const (
+	RunEndIdle   RunEndAction = "idle"
+	RunEndClose  RunEndAction = "close"
+	RunEndDelete RunEndAction = "delete"
+)
+
+func (a RunEndAction) Valid() bool {
+	return a == RunEndIdle || a == RunEndClose || a == RunEndDelete
+}
+
 // AgentParameters supplies execution settings. Zero limits select defaults.
 // A copied value shares the model implementation, which must permit concurrent use.
 // Runtime updates are applied at model-turn boundaries.
 type AgentParameters struct {
-	// DeleteOnTaskEnd removes the agent and its descendants after any terminal outcome.
-	Images           bool
-	DeleteOnTaskEnd  bool
+	Images bool
+	// RunEnd defaults to idle. Close and delete run after any final answer is recorded by the parent.
+	RunEnd           RunEndAction
 	SubagentLifetime work.Lifetime
 	Model            model.Model
 	SystemPrompt     string

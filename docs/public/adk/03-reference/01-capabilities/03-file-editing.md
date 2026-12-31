@@ -91,7 +91,7 @@ or multi-file transaction.
 
 ## Executable definitions and per-turn rendering
 
-Tool structs with metadata constants generate `tool.Tool.Definition()` returning `tool.Definition`. For dynamic guidance, implement `Describe(tool.DescriptionContext) (string, error)` on the same receiver as `Run`. The generator binds it as `DescriptionCallback`; registration freezes schemas without invoking the callback. See [tool generation](01-tools.md).
+Tool structs with metadata constants generate `tool.Tool.Definition()` returning `tool.Definition`. For dynamic guidance, implement `Describe(tool.DescriptionContext) (string, error)` on the same receiver as `Run`. The generator binds it to `Callbacks.Describe`. Registration snapshots the schema and callbacks. See [tool generation](01-tools.md).
 
 `Registry.Definitions()` returns owned executable definitions;
 `Registry.ResolveDefinitions(ctx)` invokes callbacks in registration order and

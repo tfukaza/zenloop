@@ -260,17 +260,17 @@ IFS= read -r _ <&3`, gateURL.Port())
 	request("GET", path, "", 200, &state)
 	var current api.Receipt
 	request("GET", path+"/operations/"+appliedReceipt.OperationID, "", 200, &current)
-	if current.Status != "applied" || current.TaskID == "" {
+	if current.Status != "applied" {
 		t.Fatalf("applied receipt: %+v", current)
 	}
 	interrupted := false
-	for _, task := range state.Tasks {
-		if task.ID == current.TaskID && task.Status == "interrupted" {
+	for _, agent := range state.Agents {
+		if agent.ID == state.RootAgentID && agent.RunStatus == "interrupted" {
 			interrupted = true
 		}
 	}
 	if !interrupted {
-		t.Fatalf("applied task was not retained as interrupted: %+v", state.Tasks)
+		t.Fatalf("applied task was not retained as interrupted: %+v", state.Agents)
 	}
 
 	var pending api.Receipt
@@ -333,20 +333,20 @@ IFS= read -r _ <&3`, gateURL.Port())
 	worker, stop = startDurableWorker(t, ctx, binary, project)
 	request("GET", path, "", 200, &state)
 	var foundTask bool
-	for _, task := range state.Tasks {
-		if task.ID == started.TaskID && task.Status == "interrupted" {
+	for _, agent := range state.Agents {
+		if agent.ID == started.AgentID && agent.RunStatus == "interrupted" {
 			foundTask = true
 			break
 		}
 	}
 	if !foundTask {
-		t.Fatalf("gated tool's task was not retained as interrupted: %+v", state.Tasks)
+		t.Fatalf("gated tool's task was not retained as interrupted: %+v", state.Agents)
 	}
 	request("POST", path+"/restore", "{}", 200, &loaded)
 	var followup api.Started
 	request("POST", agentPath+"/start", fmt.Sprintf(`{"text":%q}`, postTool), 202, &followup)
 	waitRequest(postTool)
-	waitBrokerTestTask(t, ctx, worker, path, followup.TaskID)
+	waitBrokerTestAgent(t, ctx, worker, path, followup.AgentID)
 	stop(false)
 	select {
 	case <-enteredTool:

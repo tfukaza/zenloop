@@ -57,7 +57,7 @@ func TestPartialResultsAndHostMetadata(t *testing.T) {
 	endpoint, p := fixture(t, []tool.Tool{workerTool}, Limits{})
 	local := workerTool.(testTool)
 	var described atomic.Int32
-	local.spec.DescriptionCallback = func(tool.DescriptionContext) (string, error) {
+	local.spec.Callbacks.Describe = func(tool.DescriptionContext) (string, error) {
 		described.Add(1)
 		return "dynamic host description", nil
 	}
@@ -165,21 +165,21 @@ func TestSDKRemoteModelChoiceBackgroundAndDescriptions(t *testing.T) {
 			return nil, c.Err()
 		}
 	}).(testTool)
-	workerTool.spec.DescriptionCallback = func(tool.DescriptionContext) (string, error) {
+	workerTool.spec.Callbacks.Describe = func(tool.DescriptionContext) (string, error) {
 		return "", fmt.Errorf("worker description callback must not run")
 	}
 	local := echoTool(func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		localCalls.Add(1)
 		return nil, fmt.Errorf("local implementation ran")
 	}).(testTool)
-	local.spec.DescriptionCallback = func(c tool.DescriptionContext) (string, error) {
+	local.spec.Callbacks.Describe = func(c tool.DescriptionContext) (string, error) {
 		if c.Agent == nil {
 			return "", fmt.Errorf("missing host agent description context")
 		}
 		descriptions.Add(1)
 		return "Application-owned dynamic guidance", nil
 	}
-	scheduled, err := tool.WithExecution(local, tool.ExecutionOptions{Mode: tool.ModelChoice, Lifetime: work.TaskLifetime, ModelChoosesLifetime: true})
+	scheduled, err := tool.WithExecution(local, tool.ExecutionOptions{Mode: tool.ModelChoice, Lifetime: work.RunLifetime, ModelChoosesLifetime: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestSDKRemoteModelChoiceBackgroundAndDescriptions(t *testing.T) {
 	client := dial(t, endpoint, pki.client, []tool.Tool{scheduled})
 	scripted := scriptedWorkerModel(func(ctx context.Context, r model.Request) (model.Response, error) {
 		if r.Tools().Len() != 1 || !strings.Contains(r.Tools().At(0).Description(), "Application-owned dynamic guidance") ||
-			!strings.Contains(r.Tools().At(0).Description(), "Lifetime defaults to 'task'") ||
+			!strings.Contains(r.Tools().At(0).Description(), "Lifetime defaults to 'run'") ||
 			!strings.Contains(r.Tools().At(0).Parameters().String(), `"lifetime"`) {
 			return model.Response{}, fmt.Errorf("dynamic host guidance lost")
 		}

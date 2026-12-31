@@ -150,7 +150,7 @@ func TestRegisteredToolExecutionCostDoesNotGrow(t *testing.T) {
 type preparingTool struct{ tool.Tool }
 
 func (preparingTool) ExecutionOptions() tool.ExecutionOptions {
-	return tool.ExecutionOptions{Lifetime: work.TaskLifetime, Timeout: time.Minute}
+	return tool.ExecutionOptions{Lifetime: work.RunLifetime, Timeout: time.Minute}
 }
 func (t preparingTool) PrepareArguments(raw json.RawMessage) (tool.PreparedCall, error) {
 	return tool.PreparedCall{Arguments: json.RawMessage(`{"value":9007199254740993}`), Options: t.ExecutionOptions()}, nil
@@ -348,7 +348,7 @@ func TestDescriptionContextsAreIndependent(t *testing.T) {
 	agent := &agentctx.Agent{Name: "original", Session: &agentctx.Session{WorkingDir: "workspace"}, Subagents: []agentctx.SubagentInfo{{Name: "child"}}, BackgroundWork: []work.Info{{Name: "job"}}}
 	tools := make([]tool.Tool, 0, 2)
 	for _, name := range []string{"first", "second"} {
-		tools = append(tools, tooltest.Fixture{Spec: tool.Definition{Name: name, Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema(), DescriptionCallback: func(c tool.DescriptionContext) (string, error) {
+		tools = append(tools, tooltest.Fixture{Spec: tool.Definition{Name: name, Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema(), Callbacks: tool.Callbacks{Describe: func(c tool.DescriptionContext) (string, error) {
 			if c.Agent.Name != "original" || c.Agent.Session.WorkingDir != "workspace" || c.Agent.Subagents[0].Name != "child" || c.Agent.BackgroundWork[0].Name != "job" {
 				t.Errorf("shared callback context: %+v", c.Agent)
 			}
@@ -357,7 +357,7 @@ func TestDescriptionContextsAreIndependent(t *testing.T) {
 			c.Agent.Subagents[0].Name = "mutated"
 			c.Agent.BackgroundWork[0].Name = "mutated"
 			return name, nil
-		}}})
+		}}}})
 	}
 	r, err := tool.NewRegistry(tools)
 	if err != nil {
@@ -451,7 +451,7 @@ func TestDescriptionFailureAndEmptyReplacement(t *testing.T) {
 		{"error", func(tool.DescriptionContext) (string, error) { return "", failure }, "", failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := tool.NewRegistry([]tool.Tool{tooltest.Fixture{Spec: tool.Definition{Name: "example", Description: "static", DescriptionCallback: tc.callback, Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema()}}})
+			r, err := tool.NewRegistry([]tool.Tool{tooltest.Fixture{Spec: tool.Definition{Name: "example", Description: "static", Callbacks: tool.Callbacks{Describe: tc.callback}, Parameters: map[string]any{"type": "object"}, OutputSchema: tool.TextSchema()}}})
 			if err != nil {
 				t.Fatal(err)
 			}

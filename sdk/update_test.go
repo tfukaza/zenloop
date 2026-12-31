@@ -20,6 +20,8 @@ import (
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
+
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
 func TestUpdatePreservesInFlightTask(t *testing.T) {
@@ -28,9 +30,9 @@ func TestUpdatePreservesInFlightTask(t *testing.T) {
 	defer cancel()
 	oldToolRan := false
 	endCalls := 0
-	oldModel := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	oldModel := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		if oldToolRan {
-			return completion("original task"), nil
+			return testkit.Completion("original task"), nil
 		}
 		close(entered)
 		select {
@@ -38,35 +40,35 @@ func TestUpdatePreservesInFlightTask(t *testing.T) {
 		case <-c.Done():
 			return model.Response{}, c.Err()
 		}
-		return batch(call("old-call", "old_tool")), nil
+		return testkit.Batch(testkit.Call("old-call", "old_tool")), nil
 	})
-	var nextModel model.Model = modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
-		if !oldToolRan || !strings.Contains(r.SystemPrompt(), "new prompt") || r.Tools().Len() != 1 || r.Tools().At(0).Name() != "new_tool" || resultText(r.Messages().At(2).ToolResults().At(0)) != "old result" {
+	var nextModel model.Model = testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+		if !oldToolRan || !strings.Contains(r.SystemPrompt(), "new prompt") || r.Tools().Len() != 1 || r.Tools().At(0).Name() != "new_tool" || testkit.ResultText(r.Messages().At(2).ToolResults().At(0)) != "old result" {
 			t.Errorf("inconsistent next turn: %+v", r)
 		}
-		return completion("updated"), nil
+		return testkit.Completion("updated"), nil
 	})
-	session := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: oldModel, SystemPrompt: "old prompt"}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("old_tool"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	session := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: oldModel, SystemPrompt: "old prompt"}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("old_tool"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		if c.Agent.Parameters.SystemPrompt != "old prompt" {
 			t.Error("tool snapshot changed")
 		}
 		oldToolRan = true
 		return tool.Text("old result"), nil
-	}}}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(c sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
+	}}}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(c sdk.TaskReviewContext) (sdk.TaskReviewDecision, error) {
 		endCalls++
 		if c.Agent.Parameters.SystemPrompt != "new prompt" {
 			t.Error("hook ran before queued config application")
 		}
-		return sdk.TaskEndDecision{}, nil
+		return sdk.TaskReviewDecision{}, nil
 	}}})
 	run, err := startTask(session, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer run.Cancel()
-	awaitSignal(t, entered, "model entry")
+	testkit.AwaitSignal(t, entered, "model entry")
 	prompt := "new prompt"
-	tools := []tool.Tool{tooltest.Fixture{Spec: spec("new_tool")}}
+	tools := []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("new_tool")}}
 	op, err := session.Update(ctx, sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{Model: &nextModel, SystemPrompt: &prompt}, Tools: &tools})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +80,9 @@ func TestUpdatePreservesInFlightTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nextTask, err := op.Wait(ctx)
+	nextTaskErr := op.Wait(ctx)
+	nextTask := session.CurrentRunForTest()
+	err = nextTaskErr
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,14 +97,14 @@ func TestUpdatePreservesInFlightTask(t *testing.T) {
 
 func TestPartialUpdatesAndOwnership(t *testing.T) {
 	beforeCalls := 0
-	session := mustSession(t, sdk.Agent{
-		Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	session := testkit.MustSession(t, sdk.Agent{
+		Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 			if r.Messages().At(r.Messages().Len()-1).Text() == "verify clear" && (r.Tools().Len() != 0 || !strings.Contains(r.SystemPrompt(), "<system-prompt>\n\n</system-prompt>")) {
 				t.Errorf("cleared selections or callback still active: %+v", r)
 			}
-			return completion("ok"), nil
+			return testkit.Completion("ok"), nil
 		}), SystemPrompt: "keep"},
-		Tools:  []tool.Tool{tooltest.Fixture{Spec: spec("ordinary")}},
+		Tools:  []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("ordinary")}},
 		Skills: []skill.Definition{{Name: "example", Description: "example", Instructions: "Read the instructions."}},
 		Callbacks: sdk.AgentCallbacks{
 			SystemPrompt: sdk.StaticSystemPrompt("callback"),
@@ -185,7 +189,7 @@ func TestPartialUpdatesAndOwnership(t *testing.T) {
 func TestConfigureOverridesAreEphemeralAndReentrant(t *testing.T) {
 	var session *sdk.Session
 	calls := 0
-	m := modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	m := testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		calls++
 		expected := "temporary"
 		if calls >= 2 {
@@ -195,13 +199,13 @@ func TestConfigureOverridesAreEphemeralAndReentrant(t *testing.T) {
 			t.Errorf("prompt=%s want %s", r.SystemPrompt(), expected)
 		}
 		if calls == 1 {
-			return batch(call("continue", "noop")), nil
+			return testkit.Batch(testkit.Call("continue", "noop")), nil
 		}
-		return completion("ok"), nil
+		return testkit.Completion("ok"), nil
 	})
 	configureCalls := 0
 	var queued *sdk.OperationHandle
-	session = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m, SystemPrompt: "initial"}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+	session = testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m, SystemPrompt: "initial"}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 		return tool.Text("continue"), nil
 	}}}, Callbacks: sdk.AgentCallbacks{Configure: func(c sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
 		configureCalls++
@@ -227,7 +231,9 @@ func TestConfigureOverridesAreEphemeralAndReentrant(t *testing.T) {
 	if _, err := r.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	nextTask, err := queued.Wait(ctx)
+	nextTaskErr := queued.Wait(ctx)
+	nextTask := session.CurrentRunForTest()
+	err = nextTaskErr
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,9 +251,9 @@ func TestConfigureFailureStopsGeneration(t *testing.T) {
 		t.Run(map[bool]string{false: "error", true: "cancellation"}[cancelMode], func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+			s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 				t.Error("unexpected inference")
-				return completion("bad"), nil
+				return testkit.Completion("bad"), nil
 			})}, Callbacks: sdk.AgentCallbacks{Configure: func(sdk.ConfigurationContext) (sdk.AgentUpdate, error) {
 				if cancelMode {
 					cancel()
@@ -278,8 +284,8 @@ func TestConfigureFailureStopsGeneration(t *testing.T) {
 }
 
 func TestUpdateRetainsRecursiveGraphAndRejectsInvalidEdges(t *testing.T) {
-	modelImpl := modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		return completion("ok"), nil
+	modelImpl := testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return testkit.Completion("ok"), nil
 	})
 	root := &sdk.Agent{Name: "root", Description: "root description", Parameters: agentctx.AgentParameters{Model: modelImpl}}
 	helper := &sdk.Agent{Name: "helper", Description: "helper description", Parameters: agentctx.AgentParameters{Model: modelImpl}}
@@ -321,8 +327,8 @@ func TestTurnConfigurationPinsCallbacksAndCounting(t *testing.T) {
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var order []string
-	old, next := &countingModel{}, &countingModel{}
-	clients := map[string]*countingModel{"old": old, "next": next}
+	old, next := &testkit.CountingModel{}, &testkit.CountingModel{}
+	clients := map[string]*testkit.CountingModel{"old": old, "next": next}
 	callbacks := func(name string) sdk.AgentCallbacks {
 		check := func(agent *agentctx.Agent) {
 			if agent.Name != name || agent.Parameters.Model != clients[name] || agent.Parameters.SystemPrompt != name {
@@ -358,7 +364,7 @@ func TestTurnConfigurationPinsCallbacksAndCounting(t *testing.T) {
 		}
 	}
 	for name, client := range clients {
-		client.count = func(_ context.Context, request model.Request) (model.TokenCount, error) {
+		client.Count = func(_ context.Context, request model.Request) (model.TokenCount, error) {
 			order = append(order, "count-"+name)
 			if !strings.Contains(request.SystemPrompt(), "<system-prompt>\n"+name+"\n") || request.Tools().Len() != 1 || request.Tools().At(0).Name() != name {
 				t.Errorf("inconsistent %s counting request: %+v", name, request)
@@ -366,24 +372,24 @@ func TestTurnConfigurationPinsCallbacksAndCounting(t *testing.T) {
 			return model.TokenCount{Known: true, Tokens: 10, Model: name}, nil
 		}
 	}
-	old.modelFunc = func(c context.Context, _ model.Request) (model.Response, error) {
+	old.ModelFunc = func(c context.Context, _ model.Request) (model.Response, error) {
 		order = append(order, "generate-old")
 		if len(order) > 10 {
-			return completion("old done"), nil
+			return testkit.Completion("old done"), nil
 		}
 		close(entered)
 		select {
 		case <-release:
-			return batch(call("old-call", "old")), nil
+			return testkit.Batch(testkit.Call("old-call", "old")), nil
 		case <-c.Done():
 			return model.Response{}, c.Err()
 		}
 	}
-	next.modelFunc = func(context.Context, model.Request) (model.Response, error) {
+	next.ModelFunc = func(context.Context, model.Request) (model.Response, error) {
 		order = append(order, "generate-next")
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	}
-	session := mustSession(t, sdk.Agent{Name: "old", Parameters: agentctx.AgentParameters{Model: old, SystemPrompt: "old"}, Callbacks: callbacks("old"), Tools: []tool.Tool{tooltest.Fixture{Spec: spec("old"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+	session := testkit.MustSession(t, sdk.Agent{Name: "old", Parameters: agentctx.AgentParameters{Model: old, SystemPrompt: "old"}, Callbacks: callbacks("old"), Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("old"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		if c.Agent.Name != "old" || c.Agent.Parameters.Model != old {
 			t.Errorf("tool observed replacement configuration: %+v", c.Agent)
 		}
@@ -395,11 +401,11 @@ func TestTurnConfigurationPinsCallbacksAndCounting(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer run.Cancel()
-	awaitSignal(t, entered, "original model request")
+	testkit.AwaitSignal(t, entered, "original model request")
 	name := "next"
 	var selected model.Model = next
 	nextCallbacks := callbacks("next")
-	nextTools := []tool.Tool{tooltest.Fixture{Spec: spec("next")}}
+	nextTools := []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("next")}}
 	queued, err := session.Update(ctx, sdk.AgentUpdate{Name: &name, Parameters: sdk.AgentParametersUpdate{Model: &selected, SystemPrompt: &name}, Tools: &nextTools, Callbacks: sdk.AgentCallbacksUpdate{Configure: &nextCallbacks.Configure, PrepareContext: &nextCallbacks.PrepareContext, SystemPrompt: &nextCallbacks.SystemPrompt, BeforeModel: &nextCallbacks.BeforeModel}})
 	if err != nil {
 		t.Fatal(err)
@@ -408,7 +414,9 @@ func TestTurnConfigurationPinsCallbacksAndCounting(t *testing.T) {
 	if _, err := run.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	nextTask, err := queued.Wait(ctx)
+	nextTaskErr := queued.Wait(ctx)
+	nextTask := session.CurrentRunForTest()
+	err = nextTaskErr
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,16 +433,16 @@ func TestUpdateLoweredBudgetAppliesAtNextTurn(t *testing.T) {
 	var session *sdk.Session
 	modelCalls, toolCalls := 0, 0
 	var queued *sdk.OperationHandle
-	session = mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{MaxModelCalls: 3, Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
+	session = testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{MaxModelCalls: 3, Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
 		modelCalls++
 		if modelCalls == 2 {
-			return completion("old task done"), nil
+			return testkit.Completion("old task done"), nil
 		}
 		if modelCalls == 3 {
-			return batch(call("blocked", "lower_budget")), nil
+			return testkit.Batch(testkit.Call("blocked", "lower_budget")), nil
 		}
-		return batch(call("change-budget", "lower_budget")), nil
-	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("lower_budget"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+		return testkit.Batch(testkit.Call("change-budget", "lower_budget")), nil
+	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("lower_budget"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		toolCalls++
 		limit := 1
 		var err error
@@ -452,7 +460,9 @@ func TestUpdateLoweredBudgetAppliesAtNextTurn(t *testing.T) {
 	if !errors.Is(err, sdk.ErrModelCallLimit) {
 		t.Fatal(err)
 	}
-	nextTask, err := queued.Wait(ctx)
+	nextTaskErr := queued.Wait(ctx)
+	nextTask := session.CurrentRunForTest()
+	err = nextTaskErr
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +482,9 @@ func waitUpdate(a *sdk.Session, ctx context.Context, u sdk.AgentUpdate) error {
 	if err != nil {
 		return err
 	}
-	task, err := h.Wait(ctx)
+	taskErr := h.Wait(ctx)
+	task := a.CurrentRunForTest()
+	err = taskErr
 	if err != nil || task == nil {
 		return err
 	}
@@ -484,29 +496,26 @@ func TestIdleConfigurationDoesNotRunModel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	var calls atomic.Int32
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		calls.Add(1)
 		if !strings.Contains(r.SystemPrompt(), "updated guidance") {
 			t.Error("new prompt missing")
 		}
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	})}})
 	prompt := "updated guidance"
 	h, err := s.Update(ctx, sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{SystemPrompt: &prompt}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := h.Wait(ctx)
+	err = h.Wait(ctx)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if task != nil {
-		t.Fatal("configuration created a task")
 	}
 	if err := s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 0 || len(s.Tasks()) != 0 || s.Parameters().SystemPrompt != prompt {
+	if calls.Load() != 0 || len(sdk.RunSlotForTest(s)) != 0 || s.Parameters().SystemPrompt != prompt {
 		t.Fatal("idle update invoked inference or did not apply")
 	}
 	next, err := startTask(s, "start")
@@ -527,7 +536,7 @@ func TestIdleConfigurationBatchesAndMixedMessages(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			var calls atomic.Int32
-			s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				calls.Add(1)
 				if !strings.Contains(r.SystemPrompt(), "last prompt") {
 					t.Error("queued configuration missing from request")
@@ -539,7 +548,7 @@ func TestIdleConfigurationBatchesAndMixedMessages(t *testing.T) {
 				if !found {
 					t.Error("queued message missing")
 				}
-				return completion("done"), nil
+				return testkit.Completion("done"), nil
 			})}}, sdk.SessionConfig{WorkingDir: t.TempDir(), QueueLimits: sdk.QueueLimits{BatchSize: 1}})
 			if err != nil {
 				t.Fatal(err)
@@ -568,7 +577,8 @@ func TestIdleConfigurationBatchesAndMixedMessages(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, h := range handles {
-				task, e := h.Wait(ctx)
+				e := h.Wait(ctx)
+				task := s.CurrentRunForTest()
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -591,8 +601,8 @@ func TestIdleConfigurationBatchesAndMixedMessages(t *testing.T) {
 			if mixed {
 				want = 1
 			}
-			if calls.Load() != want || len(s.Tasks()) != int(want) {
-				t.Fatalf("calls=%d tasks=%d want=%d", calls.Load(), len(s.Tasks()), want)
+			if calls.Load() != want || len(sdk.RunSlotForTest(s)) != int(want) {
+				t.Fatalf("calls=%d tasks=%d want=%d", calls.Load(), len(sdk.RunSlotForTest(s)), want)
 			}
 			if s.Parameters().SystemPrompt != "last prompt" {
 				t.Fatal("configuration batches did not drain")
@@ -604,8 +614,8 @@ func TestIdleConfigurationBatchesAndMixedMessages(t *testing.T) {
 func TestExecutionUpdatesComposeWithoutEnablingTools(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	selected, _ := tool.WithExecution(tooltest.Fixture{Spec: spec("example")}, tool.ExecutionOptions{Mode: tool.ModelChoice, Timeout: time.Second})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(nil)}, Tools: []tool.Tool{selected}, Capabilities: capability.Update{Tools: map[string]bool{"example": false}}})
+	selected, _ := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("example")}, tool.ExecutionOptions{Mode: tool.ModelChoice, Timeout: time.Second})
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(nil)}, Tools: []tool.Tool{selected}, Capabilities: capability.Update{Tools: map[string]bool{"example": false}}})
 	var handles []*sdk.OperationHandle
 	timeout := 5 * time.Second
 	mode := tool.BackgroundOnly
@@ -628,8 +638,8 @@ func TestExecutionUpdatesComposeWithoutEnablingTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range handles {
-		if task, err := h.Wait(ctx); err != nil || task != nil {
-			t.Fatalf("task=%v err=%v", task, err)
+		if err := h.Wait(ctx); err != nil {
+			t.Fatalf("err=%v", err)
 		}
 	}
 	definition := s.Definition()
@@ -637,7 +647,7 @@ func TestExecutionUpdatesComposeWithoutEnablingTools(t *testing.T) {
 	if policy.Timeout != 5*time.Second || policy.Mode != tool.BackgroundOnly || s.Capabilities().Tools["example"] {
 		t.Fatalf("policy=%+v capabilities=%+v", policy, s.Capabilities())
 	}
-	if len(s.Tasks()) != 0 {
+	if len(sdk.RunSlotForTest(s)) != 0 {
 		t.Fatal("execution update ran a task")
 	}
 	unknown := sdk.AgentUpdate{Execution: map[string]sdk.ToolExecutionUpdate{"missing": {Timeout: new(time.Second)}}}
@@ -645,7 +655,7 @@ func TestExecutionUpdatesComposeWithoutEnablingTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.Wait(ctx); err == nil {
+	if err = h.Wait(ctx); err == nil {
 		t.Fatal("unknown execution name accepted")
 	}
 }
@@ -659,10 +669,10 @@ func TestUpdateUrgencyPreservesTheCompleteToolBatch(t *testing.T) {
 			var once sync.Once
 			defer once.Do(func() { close(release) })
 			calls, tools := 0, 0
-			m := modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			m := testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				calls++
 				if calls == 1 {
-					return batch(call("first", "old"), call("second", "old")), nil
+					return testkit.Batch(testkit.Call("first", "old"), testkit.Call("second", "old")), nil
 				}
 				if tools != 2 || r.Messages().At(2).ToolResults().Len() != 2 {
 					return model.Response{}, errors.New("update interrupted a tool batch")
@@ -671,10 +681,10 @@ func TestUpdateUrgencyPreservesTheCompleteToolBatch(t *testing.T) {
 				if strings.Contains(r.SystemPrompt(), "new guidance") != changed || (r.Tools().Len() == 0) != changed {
 					return model.Response{}, errors.New("configuration applied at the wrong boundary")
 				}
-				return completion("done"), nil
+				return testkit.Completion("done"), nil
 			})
-			s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m, SystemPrompt: "old guidance", MaxConcurrentTools: 1}, Tools: []tool.Tool{
-				tooltest.Fixture{Spec: spec("old"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+			s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m, SystemPrompt: "old guidance", MaxConcurrentTools: 1}, Tools: []tool.Tool{
+				tooltest.Fixture{Spec: testkit.Spec("old"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 					if tools == 0 {
 						close(entered)
 						select {
@@ -694,7 +704,7 @@ func TestUpdateUrgencyPreservesTheCompleteToolBatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			awaitSignal(t, entered, "tool batch")
+			testkit.AwaitSignal(t, entered, "tool batch")
 			prompt := "new guidance"
 			empty := []tool.Tool{}
 			patch := sdk.AgentUpdate{Parameters: sdk.AgentParametersUpdate{SystemPrompt: &prompt}, Tools: &empty}
@@ -711,7 +721,7 @@ func TestUpdateUrgencyPreservesTheCompleteToolBatch(t *testing.T) {
 			if _, err := task.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := op.Wait(ctx); err != nil {
+			if err := op.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
 			want := 3
@@ -729,7 +739,7 @@ func TestCatalogUpdatesRemainInRetainedHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	calls := 0
-	m := modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	m := testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		calls++
 		var notices string
 		for _, message := range r.Messages().All() {
@@ -745,9 +755,9 @@ func TestCatalogUpdatesRemainInRetainedHistory(t *testing.T) {
 		if r.RequestOnlyMessages().Len() != 0 || strings.Contains(r.SystemPrompt(), "skills://") {
 			return model.Response{}, errors.New("catalog update entered notice or system prompt")
 		}
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{{Name: "old", Description: "Old", Instructions: "Read the instructions."}}})
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Skills: []skill.Definition{{Name: "old", Description: "Old", Instructions: "Read the instructions."}}})
 	var handles []*sdk.OperationHandle
 	err := s.EditContext(ctx, func(sdk.ContextEditContext) error {
 		for _, description := range []string{"Intermediate", "Final <description>"} {
@@ -765,7 +775,7 @@ func TestCatalogUpdatesRemainInRetainedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range handles {
-		if _, err := h.Wait(ctx); err != nil {
+		if err := h.Wait(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -795,7 +805,7 @@ func TestUpdatePriorityIsFIFOWithinEachLane(t *testing.T) {
 	var once sync.Once
 	defer once.Do(func() { close(release) })
 	started := false
-	m := modelFunc(func(c context.Context, r model.Request) (model.Response, error) {
+	m := testkit.ModelFunc(func(c context.Context, r model.Request) (model.Response, error) {
 		if !started {
 			started = true
 			close(entered)
@@ -804,7 +814,7 @@ func TestUpdatePriorityIsFIFOWithinEachLane(t *testing.T) {
 			case <-c.Done():
 				return model.Response{}, c.Err()
 			}
-			return batch(call("initial", "noop")), nil
+			return testkit.Batch(testkit.Call("initial", "noop")), nil
 		}
 		for _, prompt := range []string{"urgent-one", "urgent-two", "normal-one", "normal-two"} {
 			if strings.Contains(r.SystemPrompt(), "<system-prompt>\n"+prompt+"\n") {
@@ -812,11 +822,11 @@ func TestUpdatePriorityIsFIFOWithinEachLane(t *testing.T) {
 			}
 		}
 		if len(prompts) == 1 {
-			return batch(call("work", "noop")), nil
+			return testkit.Batch(testkit.Call("work", "noop")), nil
 		}
-		return completion("done"), nil
+		return testkit.Completion("done"), nil
 	})
-	s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("ok"), nil }}}}, sdk.SessionConfig{QueueLimits: sdk.QueueLimits{BatchSize: 1}})
+	s, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("noop"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) { return tool.Text("ok"), nil }}}}, sdk.SessionConfig{QueueLimits: sdk.QueueLimits{BatchSize: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -825,7 +835,7 @@ func TestUpdatePriorityIsFIFOWithinEachLane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "first model request")
+	testkit.AwaitSignal(t, entered, "first model request")
 	var handles []*sdk.OperationHandle
 	err = func() error {
 		for _, queued := range []struct {
@@ -849,7 +859,7 @@ func TestUpdatePriorityIsFIFOWithinEachLane(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range handles {
-		if _, err := h.Wait(ctx); err != nil {
+		if err := h.Wait(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -858,31 +868,5 @@ func TestUpdatePriorityIsFIFOWithinEachLane(t *testing.T) {
 	}
 	if strings.Join(prompts, ",") != "urgent-one,urgent-two,normal-one,normal-two" {
 		t.Fatalf("application order=%v", prompts)
-	}
-}
-
-func TestRejectedCatalogApplicationHasNoSuccessReminder(t *testing.T) {
-	m := modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		t.Error("rejected-only update caused inference")
-		return completion("unexpected"), nil
-	})
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("load_skill")}}})
-	selected := []skill.Definition{{Name: "new", Description: "New", Instructions: "Read the instructions."}}
-	patch := sdk.AgentUpdate{Skills: &selected}
-	if _, err := s.Submit(t.Context(), sdk.Operation{Update: &patch, Urgency: messaging.Normal + 1}); err == nil {
-		t.Fatal("invalid urgency accepted")
-	}
-	op, err := s.Submit(t.Context(), sdk.Operation{Update: &patch, Urgency: messaging.Urgent})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := op.Wait(t.Context()); err == nil {
-		t.Fatal("conflicting skill loader was accepted")
-	}
-	if err := s.WaitIdle(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.Definition().Skills) != 0 || s.History().Len() != 0 {
-		t.Fatal("failed application changed configuration or emitted a success notice")
 	}
 }

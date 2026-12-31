@@ -108,7 +108,7 @@ func TestSDKRemoteManualDeliveryAndChannelControls(t *testing.T) {
 	if messages, err := receiver.PeekMessages(ctx, opts); err != nil || len(messages) != 0 {
 		t.Fatalf("discard left pending: %+v %v", messages, err)
 	}
-	if sender.History().Len() != 0 || receiver.History().Len() != 1 || len(receiver.Tasks()) != 0 {
+	if sender.History().Len() != 0 || receiver.History().Len() != 1 || receiver.Snapshot().Status != sdk.AgentUnassigned {
 		t.Fatal("broker operations changed unrelated history or created a task")
 	}
 }
@@ -173,7 +173,7 @@ func TestSDKRemoteWakePolicyAndBoundToolIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	messages, err := receiver.PeekMessages(ctx, messaging.ReadOptions{MaxMessages: 2, MaxBytes: 1024})
-	if err != nil || len(messages) != 1 || messages[0].From != sender.ID() || len(receiver.Tasks()) != 0 {
+	if err != nil || len(messages) != 1 || messages[0].From != sender.ID() || receiver.Snapshot().Status != sdk.AgentUnassigned {
 		t.Fatalf("remote tool identity/suppression: %+v %v", messages, err)
 	}
 	allow.Store(true)
@@ -193,8 +193,8 @@ func TestSDKRemoteWakePolicyAndBoundToolIdentity(t *testing.T) {
 	if err := receiver.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(receiver.Tasks()) != 1 {
-		t.Fatalf("remote wake admitted %d tasks", len(receiver.Tasks()))
+	if receiver.Snapshot().Status == sdk.AgentUnassigned {
+		t.Fatalf("remote wake status %s", receiver.Snapshot().Status)
 	}
 }
 
@@ -256,7 +256,7 @@ func TestSDKManualDeliveryTeardownJoinsRemoteAbort(t *testing.T) {
 			if _, err := other.CreateChannel(ctx, "shared-client-survives", messaging.ChannelOptions{}); err != nil {
 				t.Fatalf("SDK teardown closed the shared client: %v", err)
 			}
-			if s.History().Len() != 0 || len(s.Tasks()) != 0 {
+			if s.History().Len() != 0 || s.Snapshot().Status != sdk.AgentUnassigned {
 				t.Fatal("canceled manual delivery retained history or admitted a task")
 			}
 		})
@@ -431,7 +431,7 @@ func TestSDKRemoteDeferredPolicyStaysIdleAcrossSharedClientConsume(t *testing.T)
 	first := sent(t, producer, receiver.ID(), "first deferred", messaging.Normal)
 	awaitArrival(t, ctx, decided)
 	assertArrivalQuiet(t, ctx, decided)
-	if len(receiver.Tasks()) != 0 || receiver.History().Len() != 0 || calls.Load() != 0 {
+	if receiver.Snapshot().Status != sdk.AgentUnassigned || receiver.History().Len() != 0 || calls.Load() != 0 {
 		t.Fatal("deferred remote batch admitted work")
 	}
 	if n, err := sibling.DeliverPending(ctx); n != 1 || err != nil {
@@ -457,8 +457,8 @@ func TestSDKRemoteDeferredPolicyStaysIdleAcrossSharedClientConsume(t *testing.T)
 		t.Fatal(err)
 	}
 	assertArrivalQuiet(t, ctx, decided)
-	if decisions.Load() != 2 || calls.Load() != 1 || len(receiver.Tasks()) != 1 {
-		t.Fatalf("unexpected post-arrival work: decisions=%d calls=%d tasks=%d", decisions.Load(), calls.Load(), len(receiver.Tasks()))
+	if decisions.Load() != 2 || calls.Load() != 1 || receiver.Snapshot().Status == sdk.AgentUnassigned {
+		t.Fatalf("unexpected post-arrival work: decisions=%d calls=%d status=%s", decisions.Load(), calls.Load(), receiver.Snapshot().Status)
 	}
 }
 

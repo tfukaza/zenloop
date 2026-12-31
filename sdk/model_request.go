@@ -6,18 +6,22 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/tfukaza/zenloop/sdk/internal/request"
+
+	"github.com/tfukaza/zenloop/sdk/internal/runtime"
+
 	"github.com/tfukaza/zenloop/sdk/internal/prompt"
 	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 )
 
-func (a *Session) composeSystemPrompt(ctx context.Context, run *Task, call int, history []model.Message, definition *preparedDefinition) (string, []model.ToolDefinition, error) {
+func (a *Session) composeSystemPrompt(ctx context.Context, run *sessionTask, call int, history []model.Message, definition *preparedDefinition) (string, []model.ToolDefinition, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
 	promptContext := func() PromptContext {
-		return PromptContext{Context: ctx, Agent: a.agentContext(definition), TaskID: run.id,
+		return PromptContext{Context: ctx, Agent: a.agentContext(definition),
 			Messages: model.NewList(history), ModelCall: call}
 	}
 	guidance := definition.parameters.SystemPrompt
@@ -46,46 +50,11 @@ func (a *Session) nativeToolDefinitions(d *preparedDefinition, c tool.Descriptio
 	if len(d.deferredNames) == 0 {
 		return d.tools.ResolveDefinitions(c)
 	}
-	loaded := a.deferredExposure(d)
-	caps := model.ToolLoadingCapabilitiesOf(d.parameters.Model)
-	hosted := model.HostedDeferredSearch(d.parameters.Model)
-	local := !hosted
-	var visible []tool.Tool
-	for _, name := range d.tools.Names() {
-		if name == loadToolsName && caps.ClientSearch || (name == loadToolsName || name == searchToolsName) && !local {
-			continue
-		}
-		if !d.deferredNames[name] || loaded[name] || caps.ClientSearch || hosted {
-			t, _ := d.tools.Lookup(name)
-			visible = append(visible, t)
-		}
-	}
-	registry, err := tool.NewRegistry(visible)
-	if err != nil {
-		return nil, err
-	}
-	definitions, err := registry.ResolveDefinitions(c)
-	if err != nil {
-		return nil, err
-	}
-	a.mu.Lock()
-	versions := maps.Clone(a.toolExposureVersions)
-	a.mu.Unlock()
-	for i, definition := range definitions {
-		name := definition.Name()
-		if d.deferredNames[name] && (caps.ClientSearch || hosted) {
-			definitions[i] = definition.WithDeferred(true).WithExposureVersion(versions[name])
-		}
-		if name == searchToolsName && caps.ClientSearch {
-			in := definition.Input()
-			in.Description = "Find and load permitted tools by name or capability. An exact tool name loads that tool."
-			definitions[i], err = model.NewToolDefinition(in)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	return definitions, nil
+	return request.ToolDefinitions(c, d.parameters.Model, d.tools, d.deferredNames, a.deferredExposure(d), func() map[string]uint64 {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return maps.Clone(a.definition.toolExposureVersions)
+	})
 }
 
 func projectContextWindow(m model.Model, template model.RequestInput, window ContextWindow) model.Request {
@@ -110,7 +79,7 @@ func projectContextWindow(m model.Model, template model.RequestInput, window Con
 				}
 			}
 		}
-		suggestion := runtimeKeyInSection(entry.Runtime.Key, runtimeDeferredToolsSection)
+		suggestion := runtime.InSection(entry.Runtime.Key, runtime.DeferredToolsSection)
 		if suggestion && hosted {
 			continue
 		}

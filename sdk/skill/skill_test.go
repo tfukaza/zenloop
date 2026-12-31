@@ -358,7 +358,7 @@ func TestBundledScriptMetadataUsesSymbolicPolicyAndDynamicDescription(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			callbackCalls := 0
 			script := bundledScript()
-			script.Spec.DescriptionCallback = func(c tool.DescriptionContext) (string, error) {
+			script.Spec.Callbacks.Describe = func(c tool.DescriptionContext) (string, error) {
 				callbackCalls++
 				if c.Agent == nil || c.Agent.Name != "caller" {
 					t.Errorf("description caller: %+v", c.Agent)
@@ -366,7 +366,7 @@ func TestBundledScriptMetadataUsesSymbolicPolicyAndDynamicDescription(t *testing
 				c.Agent.Name = "MUTATED"
 				return "Dynamic script description", nil
 			}
-			wrapped, err := tool.WithExecution(script, tool.ExecutionOptions{Mode: tc.mode, Lifetime: work.TaskLifetime, Timeout: 3 * time.Second})
+			wrapped, err := tool.WithExecution(script, tool.ExecutionOptions{Mode: tc.mode, Lifetime: work.RunLifetime, Timeout: 3 * time.Second})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -396,7 +396,7 @@ func TestBundledScriptMetadataUsesSymbolicPolicyAndDynamicDescription(t *testing
 				t.Fatalf("description snapshot contract: calls=%d caller=%v metadata=%v", callbackCalls, c.Agent.Name, raw)
 			}
 			scriptMetadata := got.Scripts[0]
-			if scriptMetadata.Description != "Dynamic script description" || scriptMetadata.Execution.Mode != tc.want || scriptMetadata.Execution.Lifetime != "task" || scriptMetadata.Execution.Timeout != "3s" {
+			if scriptMetadata.Description != "Dynamic script description" || scriptMetadata.Execution.Mode != tc.want || scriptMetadata.Execution.Lifetime != "run" || scriptMetadata.Execution.Timeout != "3s" {
 				t.Fatalf("script metadata: %v", raw)
 			}
 		})

@@ -51,7 +51,7 @@ func run() error {
 		Parameters: agentctx.AgentParameters{
 			Model: m,
 			// Ask the model to delegate both reviews before waiting for either result.
-			SystemPrompt: "You coordinate website migration reviews. Use spawn_agent to launch risk_reviewer and validation_reviewer with the supplied plan before waiting for either. Use wait_agent with each returned task_id to wait for both reviews. Read their delivered results and summarize the risks, validation checklist, and publication recommendation in one final answer. If delegation fails, explain the limitation; do not invent a review.",
+			SystemPrompt: "You coordinate website migration reviews. Use spawn_agent to launch risk_reviewer and validation_reviewer with the supplied plan before waiting for either. Use wait_agent with each returned agent_id to wait for both reviews. Read their delivered results and summarize the risks, validation checklist, and publication recommendation in one final answer. If delegation fails, explain the limitation; do not invent a review.",
 		},
 		// Subagents makes spawn_agent available; WaitAgent lets the lead await reviews.
 		Subagents: []*sdk.Agent{riskReviewer, validationReviewer},

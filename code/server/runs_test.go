@@ -170,8 +170,8 @@ output: {result: steps.second.text}
 		t.Fatalf("restart repeated or lost run: %+v, %v, calls=%d", result, err, calls.Load())
 	}
 	if len(result.Steps) != 2 || result.Steps[0].Status != api.RunSucceeded ||
-		!strings.Contains(string(result.Steps[0].Result), "first result") || len(result.Steps[0].TaskIDs) != 1 ||
-		len(result.Steps[1].TaskIDs) != 1 {
+		!strings.Contains(string(result.Steps[0].Result), "first result") || len(result.Steps[0].AgentIDs) != 1 ||
+		len(result.Steps[1].AgentIDs) != 1 {
 		t.Fatalf("lost recorded steps: %+v", result.Steps)
 	}
 	observed, err := restarted.WaitRun(ctx, result.ID)
@@ -342,7 +342,8 @@ roles:
 					t.Fatal(err)
 				}
 			}
-			task, err := root.StartAssignment("start run")
+			err = root.Start("start run")
+			task := root
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -472,7 +473,8 @@ roles:
 				}
 			case "background":
 				close(gate)
-				followup, err := root.StartAssignment("inspect " + result.ID)
+				err := root.Start("inspect " + result.ID)
+				followup := root
 				if err != nil {
 					t.Fatal(err)
 				}

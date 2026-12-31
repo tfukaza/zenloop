@@ -70,7 +70,7 @@ func TestHibernationReadsWithoutLoadingAndWakesOnce(t *testing.T) {
 			t.Fatal("idle agent remained loaded")
 		}
 		a.mu.Lock()
-		evicted := len(a.history.nodes) == 0
+		evicted := len(a.conversation.history.nodes) == 0
 		a.mu.Unlock()
 		if !evicted {
 			t.Fatal("hibernate retained the agent's context nodes")
@@ -80,7 +80,7 @@ func TestHibernationReadsWithoutLoadingAndWakesOnce(t *testing.T) {
 			t.Fatalf("cold history inspection failed: %v", err)
 		}
 		fail.Store(true)
-		if _, err := a.StartInputTask(UserMessage{Text: "failed start"}); !errors.Is(err, unavailable) {
+		if _, err := a.StartRunForTest(UserMessage{Text: "failed start"}); !errors.Is(err, unavailable) {
 			t.Fatalf("wake error: %v", err)
 		}
 		if !a.Snapshot().Hibernated || a.Snapshot().ResidencyError == "" || m.calls.Load() != 0 {
@@ -166,7 +166,7 @@ func TestHibernationRetainsAcceptedInputAfterReadFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, handle := range []*OperationHandle{op, retry} {
-			if _, err := handle.Wait(ctx); err != nil {
+			if err := handle.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -268,7 +268,7 @@ func testHibernatedParentWakesOnlyForItsConversation(t *testing.T) {
 	if !a.Snapshot().Hibernated {
 		t.Fatal("idle agent with history stayed loaded")
 	}
-	for name, prepare := range map[string]func(...SpawnRequest) ([]*Session, error){"Spawn": a.Spawn, "PrepareChildren": a.PrepareChildren} {
+	for name, prepare := range map[string]func(...SpawnRequest) ([]*Session, error){"PrepareChildren": a.PrepareChildren} {
 		if children, err := prepare(SpawnRequest{Name: "worker", Instruction: "wait"}); err != nil || len(children) != 1 {
 			t.Fatalf("%s on a hibernated parent: %d children, %v", name, len(children), err)
 		}
@@ -339,7 +339,7 @@ func TestHibernationSkipsAgentsThatAreNotIdle(t *testing.T) {
 						t.Fatal(err)
 					}
 				default:
-					task, err := a.StartInputTask(UserMessage{Text: "work"})
+					task, err := a.StartRunForTest(UserMessage{Text: "work"})
 					if err != nil {
 						t.Fatal(err)
 					}

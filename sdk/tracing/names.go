@@ -41,8 +41,6 @@ const (
 
 	// EventToolQueued reports elapsed queue time when the invocation can begin.
 	EventToolQueued = "tool.queued"
-	// EventTaskChildWait reports time spent waiting for participating children.
-	EventTaskChildWait = "task.child_wait"
 	// EventModelRejected records a model request rejected before generation.
 	EventModelRejected = "model.rejected"
 

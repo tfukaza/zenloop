@@ -127,7 +127,7 @@ func TestSessionsAndStrictBoundary(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &other); err != nil || len(other.Messages) != 0 {
 		t.Fatalf("history leaked: %d %s", w.Code, w.Body)
 	}
-	if w = request("POST", "/api/v1/sessions/"+second.ID+"/tasks/"+session.Tasks()[0].ID()+"/cancel", "{}", "test-token"); w.Code != 404 {
+	if w = request("POST", "/api/v1/sessions/"+second.ID+"/agents/"+session.ID()+"/stop", "{}", "test-token"); w.Code != 404 {
 		t.Fatal(w.Code)
 	}
 	path := "/api/v1/sessions/" + first.ID
@@ -158,7 +158,7 @@ func TestSessionsAndStrictBoundary(t *testing.T) {
 		var got api.Receipt
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 ||
 			got.OperationID != receipt.OperationID || got.Status != "applied" ||
-			got.TaskID != session.Tasks()[0].ID() || got.Input == nil || got.Input.Text != "hello" {
+			got.Input == nil || got.Input.Text != "hello" {
 			t.Fatalf("retained receipt: %d %s", w.Code, w.Body)
 		}
 	}
@@ -181,7 +181,7 @@ func (g gatedModel) Generate(ctx context.Context, _ model.Request) (model.Respon
 	<-ctx.Done()
 	return model.Response{}, ctx.Err()
 }
-func TestShutdownCancelsWorkAndObservers(t *testing.T) {
+func TestStopAndShutdownCancelOwnedWork(t *testing.T) {
 	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
 	entered := make(chan context.Context, 1)
 	s, err := New(t.Context(), testProjectConfig(t, "token", gatedModel{entered}, ""))
@@ -204,7 +204,8 @@ func TestShutdownCancelsWorkAndObservers(t *testing.T) {
 	}
 	client, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	admitted := post(client, "/api/v1/sessions/"+session.ID+"/agents/"+session.RootAgentID+"/messages", `{"text":"wait"}`)
+	route := "/api/v1/sessions/" + session.ID + "/agents/" + session.RootAgentID
+	admitted := post(client, route+"/messages", `{"text":"wait"}`)
 	if admitted.Code != 202 {
 		t.Fatalf("admission: %d %s", admitted.Code, admitted.Body)
 	}
@@ -219,6 +220,23 @@ func TestShutdownCancelsWorkAndObservers(t *testing.T) {
 	cancel()
 	if err := work.Err(); err != nil {
 		t.Fatalf("client cancellation ended accepted work: %v", err)
+	}
+	if response := post(wait, route+"/stop", "{}"); response.Code != 202 {
+		t.Fatalf("stop: %d %s", response.Code, response.Body)
+	}
+	s.mu.Lock()
+	live := s.sessions[session.ID].session
+	s.mu.Unlock()
+	if _, err := live.Wait(wait); !errors.Is(err, context.Canceled) || live.Snapshot().Status != sdk.AgentStopped {
+		t.Fatalf("stop: %v status=%s", err, live.Snapshot().Status)
+	}
+	if response := post(wait, route+"/start", `{"text":"resume"}`); response.Code != 202 {
+		t.Fatalf("resume: %d %s", response.Code, response.Body)
+	}
+	select {
+	case work = <-entered:
+	case <-wait.Done():
+		t.Fatal("model did not resume")
 	}
 	if err := s.Close(wait); err != nil {
 		t.Fatal(err)
@@ -500,7 +518,7 @@ func TestMCPStartupUsesOneSnapshot(t *testing.T) {
 		}
 	}
 	checkCatalog(root)
-	children, err := root.Spawn(sdk.SpawnRequest{Name: "reviewer"})
+	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "reviewer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +527,7 @@ func TestMCPStartupUsesOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reload.Wait(t.Context()); err != nil {
+	if err := reload.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Close(t.Context()); err != nil {
@@ -596,7 +614,7 @@ func TestWorkerForkRestoresRootRecipeAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reload.Wait(t.Context()); err != nil {
+	if err := reload.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	request(path+"/close", "{}", 200)
@@ -610,7 +628,7 @@ func TestWorkerForkRestoresRootRecipeAndHistory(t *testing.T) {
 	if child.Parameters().SystemPrompt == restored.Parameters().SystemPrompt {
 		t.Fatal("restored branch inherited the updated parent recipe")
 	}
-	if len(child.Tasks()) != 0 {
+	if child.Snapshot().Status != sdk.AgentUnassigned {
 		t.Fatal("restored fork started without an assignment")
 	}
 }
@@ -657,7 +675,8 @@ func TestWorkerHibernatedAgentHistoryAndWake(t *testing.T) {
 		!root.Snapshot().Hibernated || inbox == "" || inbox != root.Inbox() {
 		t.Fatalf("cold inspection: %d %s, %v", rec.Code, rec.Body, err)
 	}
-	task, err := root.StartInputTask(sdk.UserMessage{Text: "wake assignment"})
+	err = root.StartInput(sdk.UserMessage{Text: "wake assignment"})
+	task := root
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -806,7 +825,7 @@ root:
 		t.Fatal("agent inspection rebound clients")
 	}
 	started, err := c.Start(ctx, session.ID, session.RootAgentID, api.MessageInput{Text: "first"})
-	if err != nil || started.TaskID == "" {
+	if err != nil || started.AgentID == "" {
 		t.Fatalf("start: %+v, %v", started, err)
 	}
 	select {

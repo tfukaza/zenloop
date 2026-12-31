@@ -64,7 +64,7 @@ func runtimeCandidateStart(window sdk.ContextWindow, entries int) int {
 	return 0
 }
 
-func runtimeCandidates(entries []sdk.ContextMessage, start int, taskID string, protected map[string]bool, exposures toolExposures) []runtimeCandidate {
+func runtimeCandidates(entries []sdk.ContextMessage, start int, inRun func(sdk.RuntimeContextRecord) bool, protected map[string]bool, exposures toolExposures) []runtimeCandidate {
 	const maxTextBytes = 240
 	var candidates []runtimeCandidate
 	total := len(entries) + exposures.candidateCount()
@@ -74,7 +74,7 @@ func runtimeCandidates(entries []sdk.ContextMessage, start int, taskID string, p
 		var text string
 		if idx < len(entries) {
 			entry := entries[idx]
-			if protected[entry.Runtime.Key] || (entry.Runtime.TaskID != "" && entry.Runtime.TaskID == taskID) {
+			if protected[entry.Runtime.Key] || inRun(entry.Runtime) {
 				continue
 			}
 			id, text = entry.ID, entry.Message.Text()

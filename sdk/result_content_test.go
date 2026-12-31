@@ -75,7 +75,7 @@ func TestToolContentThroughNativeHooksAndBackground(t *testing.T) {
 				return deferredComplete(), nil
 			})
 			hooks := make(chan tool.Result, 1)
-			a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{target}, Callbacks: AgentCallbacks{AfterTool: []AfterToolCallback{func(c ToolResultContext) {
+			a, err := NewSession(ctx, &Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{target}, Callbacks: AgentCallbacks{AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) {
 				// A call that never ran, or failed, has no content to hand on.
 				if !c.Invoked || c.Err != nil {
 					return
@@ -213,7 +213,7 @@ func TestBackgroundCompletionRetainsPartialContentInHistoryAndTranscript(t *test
 		t.Fatal(err)
 	}
 	defer a.Close(context.Background())
-	assignment, err := a.StartInputTask(UserMessage{Text: "run background"})
+	assignment, err := a.StartRunForTest(UserMessage{Text: "run background"})
 	if err != nil {
 		t.Fatal(err)
 	}

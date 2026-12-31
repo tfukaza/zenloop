@@ -1,25 +1,37 @@
 # ZenLoop SDK internals
 
-## Runtime package boundaries
+## Read the runtime
 
-| Responsibility | Start here |
+1. [Session construction](session.go) creates the shared runtime and root
+   agent. [Agent definitions](agent.go) describe what the host supplies.
+2. [Admission](admission.go) reserves the session and starts one assignment.
+   [Turn execution](turn.go) alternates model requests with tool calls.
+3. [Agent state and tree](agent_tree.go) expose lifecycle status and activity.
+   [Child creation](subagents.go) handles preparing, spawning, and forking.
+   [Teardown](lifecycle.go) cancels work and joins cleanup.
+4. [Conversation history](history.go) owns edits and transcript boundaries.
+   [Checkpoints](checkpoint.go) commit and restore retained agent state.
+
+## Find a component
+
+| Directory | Responsibility |
 | --- | --- |
-| Identity allocation | [SDK authority selection](internal/identity/identity.go) chooses the authority for session and tool IDs. [The session entry point](session.go) owns cancellation and shutdown tracking. [Word IDs](wordid/wordid.go) supplies the readable allocator. |
-| System prompt rendering | [Prompt rendering](internal/prompt/render.go) assembles resolved guidance and escapes runtime text. [Model request preparation](model_request.go) invokes callbacks and resolves tools. |
-| Agent teardown | [Teardown state](internal/lifecycle/teardown.go) coordinates the close and delete transitions and completion signals. [Session lifecycle](lifecycle.go) owns locking, child shutdown, and resource cleanup. |
-| Provider tool replay | [Tool replay](internal/toolreplay/replay.go) tracks the declarations, updates, and deferred exposures carried between model requests. [Request preparation](model_request.go) selects the conversation entries to replay. |
-| Agent filesystem views | [Workspace views](internal/workspaceview/view.go) combine path reservations and cache per-agent scopes. [Runtime path selection](managed_paths.go) chooses which definitions and skills each agent can read. |
-| Tool schemas | [Tool schema internals](internal/toolschema/) derive and compile schemas. [Tool authoring APIs](tool/) expose the typed contracts and registry that applications use. |
+| [Agent](internal/agent/) | Defaults and validation for agent definitions. |
+| [Lifecycle](internal/lifecycle/) and [agent lifetime](internal/agentlifetime/) | State transitions, cancellation, work joins, and shutdown signals. |
+| [Execution](internal/execution/) | Owned run inputs and validation of model-issued tool calls. |
+| [Scheduler](internal/scheduler/) | Wakeups, hibernation ticks, and eligibility for queued work. |
+| [Subagents](internal/subagents/) | Child creation limits and model-facing spawn and fork tools. |
+| [Queue](internal/queue/) and [delivery](internal/delivery/) | Operation priority, inbox claims, and message formatting. |
+| [Background](internal/background/) | Conversation messages and notices for child and tool work. |
+| [Conversation](internal/conversation/), [checkpoint](internal/checkpoint/), and [transcript](internal/transcript/) | Complete message units, durable writes, and buffered transcript output. |
+| [Runtime](internal/runtime/) | Model-visible catalog keys, revisions, and rendering. The [SDK runtime catalog](runtime.go) publishes those revisions. |
+| [Request](internal/request/) and [prompt](internal/prompt/) | Model-facing tool declarations and system guidance. |
+| [Tools](internal/tools/), [provider bindings](internal/providerbinding/), [tool replay](internal/toolreplay/), and [tool schemas](internal/toolschema/) | Batch execution, discovery contracts, provider protocols, retained exposures, and schema validation. |
+| [Resources](internal/resources/) and [workspace views](internal/workspaceview/) | Skills and docs catalogs and scoped filesystem views. |
+| [Identity](internal/identity/) and [telemetry](internal/telemetry/) | Identity allocation and per-agent trace measurements. |
 
-The internal packages have focused tests beside their implementation. The
-session-level tests cover behavior across those boundaries.
-
-## Runtime context
-
-The SDK records changes to model-visible capabilities in the agent context.
-Start with [runtime catalog updates](runtime_catalog.go), the
-[runtime context record types](runtime_context.go), and the
-[compaction package](compaction/README.md) for request rebuilding.
+[Integration tests](internal/integration/) cover the public entry points by
+feature.
 
 ## How OpenCode and Pi expose runtime changes
 

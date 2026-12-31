@@ -144,14 +144,13 @@ func (t *trial) task(ctx context.Context, turn int) (taskResult, error) {
 	out := taskResult{Turn: turn}
 	before, err := t.fixture.snapshot(t.dir)
 	if err == nil {
-		var task *sdk.Task
-		task, err = t.session.StartAssignment(ticket.Prompt)
+		err = t.session.Start(ticket.Prompt)
 		if err == nil {
 			wait, cancel := context.WithTimeout(ctx, 3*time.Minute)
-			result, waitErr := task.Wait(wait)
+			result, waitErr := t.session.Wait(wait)
 			if wait.Err() != nil {
-				task.Cancel()
-				result, _ = task.Wait(context.WithoutCancel(ctx))
+				t.session.Stop()
+				result, _ = t.session.Wait(context.WithoutCancel(ctx))
 			}
 			cancel()
 			out.SDKUsage = result.Usage

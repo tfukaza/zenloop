@@ -2,15 +2,14 @@ package sdk
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"github.com/tfukaza/zenloop/sdk/work"
 	"slices"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/work"
 )
 
 // AgentCallbacks lists optional behavior. A nil prompt callback uses static
@@ -30,8 +29,8 @@ type AgentCallbacks struct {
 	AfterModel       []AfterModelCallback
 	BeforeTask       []BeforeTaskCallback
 	AfterTask        []AfterTaskCallback
-	BeforeTool       []BeforeToolCallback
-	AfterTool        []AfterToolCallback
+	BeforeTool       []tool.BeforeCallCallback
+	AfterTool        []tool.AfterCallCallback
 	BeforeDelivery   []BeforeDeliveryCallback
 	AfterDelivery    []AfterDeliveryCallback
 	ShouldDeliver    ShouldDeliverCallback
@@ -64,15 +63,8 @@ func (c AgentCallbacks) validate() error {
 			return fmt.Errorf("AfterModel hook %d is nil", i)
 		}
 	}
-	for i, hook := range c.BeforeTask {
-		if hook == nil {
-			return fmt.Errorf("BeforeTask hook %d is nil", i)
-		}
-	}
-	for i, hook := range c.AfterTask {
-		if hook == nil {
-			return fmt.Errorf("AfterTask hook %d is nil", i)
-		}
+	if err := validateTaskCallbacks(c.BeforeTask, c.AfterTask); err != nil {
+		return err
 	}
 	for i, hook := range c.BeforeTool {
 		if hook == nil {
@@ -97,6 +89,20 @@ func (c AgentCallbacks) validate() error {
 	return nil
 }
 
+func validateTaskCallbacks(before []BeforeTaskCallback, after []AfterTaskCallback) error {
+	for i, hook := range before {
+		if hook == nil {
+			return fmt.Errorf("BeforeTask hook %d is nil", i)
+		}
+	}
+	for i, hook := range after {
+		if hook == nil {
+			return fmt.Errorf("AfterTask hook %d is nil", i)
+		}
+	}
+	return nil
+}
+
 // ReloadConfigCallback prepares a replacement patch for the invoking agent.
 // It receives an owned snapshot and runs outside runtime locks.
 type ReloadConfigCallback func(context.Context, *Agent) (AgentUpdate, error)
@@ -112,7 +118,6 @@ type ConfigurationContext struct {
 	context.Context
 	Agent      *agentctx.Agent
 	Definition Agent
-	TaskID     string
 	ModelCall  int
 }
 
@@ -129,7 +134,6 @@ type ContextPreparation struct{ SystemNotices []string }
 type ModelCallContext struct {
 	context.Context
 	Agent     *agentctx.Agent
-	TaskID    string
 	ModelCall int
 	Editor    *ContextEditor
 }
@@ -152,17 +156,22 @@ type ModelObservation struct {
 type ContextManagementContext struct {
 	context.Context
 	Agent               *agentctx.Agent
-	TaskID              string
 	ModelCall           int
 	Request             *model.PreparedRequest
 	Window              ContextWindow
 	Editor              *ContextEditor
 	RequestOnlyMessages model.List[model.Message]
+	runID               string
 	Previous            *ModelObservation
 	recordUsage         func(model.Usage) error
 	baseSystemPrompt    string
 	prepareWindow       func(ContextWindow) (*model.PreparedRequest, error)
 	currentToolExposure func(ToolExposure) bool
+}
+
+// InCurrentRun reports whether a runtime record belongs to this execution.
+func (c ContextManagementContext) InCurrentRun(record RuntimeContextRecord) bool {
+	return c.runID != "" && record.runID == c.runID
 }
 
 // CurrentToolExposure reports whether the registration that exposed a schema is
@@ -200,7 +209,6 @@ type BeforeModelCallback func(ctx ModelRequestContext) error
 type ModelRequestContext struct {
 	context.Context
 	Agent     *agentctx.Agent
-	TaskID    string
 	ModelCall int
 	Request   *model.PreparedRequest
 }
@@ -232,8 +240,7 @@ type AfterTaskCallback func(TaskResultContext)
 // TaskContext identifies a task with an owned agent snapshot.
 type TaskContext struct {
 	context.Context
-	Agent  *agentctx.Agent
-	TaskID string
+	Agent *agentctx.Agent
 }
 
 // Clients returns the invoking agent's immutable provider client registry.
@@ -243,41 +250,9 @@ func (c TaskContext) Clients() *model.ClientSet { return c.Agent.Clients() }
 // Err is the operation error; use Context.Err() for callback cancellation.
 type TaskResultContext struct {
 	TaskContext
-	Result TaskResult
+	Result SessionResult
 	Status work.Status
 	Err    error
-}
-
-// BeforeToolCallback validates a prepared tool invocation before side effects.
-// Errors become ordinary tool-error feedback; invalid calls never reach this hook.
-type BeforeToolCallback func(ToolCallContext) error
-
-// AfterToolCallback observes actual execution, including background completion.
-// It runs before the result is published and may overlap other tool callbacks.
-type AfterToolCallback func(ToolResultContext)
-
-// ToolCallContext contains owned business arguments and invocation identity.
-// WorkID is empty for foreground calls; TaskID is empty outside a task.
-type ToolCallContext struct {
-	context.Context
-	Agent     *agentctx.Agent
-	TaskID    string
-	CallID    string
-	ToolName  string
-	WorkID    string
-	Arguments json.RawMessage
-}
-
-// Clients returns the invoking agent's immutable provider client registry.
-func (c ToolCallContext) Clients() *model.ClientSet { return c.Agent.Clients() }
-
-// ToolResultContext carries owned output and the normalized execution error.
-// Invoked is false when policy or cancellation prevented execution.
-type ToolResultContext struct {
-	ToolCallContext
-	Result  tool.Result
-	Invoked bool
-	Err     error
 }
 
 // BeforeDeliveryCallback gates a reserved, nonempty delivery batch. An error
@@ -305,11 +280,10 @@ type FormatDeliveryCallback func(DeliveryContext) (string, error)
 
 // DeliveryContext contains independently owned metadata and message headers.
 // Strings are immutable. Changing this snapshot cannot alter the selected batch,
-// resolved limits, or another callback's snapshot. TaskID is empty outside a task.
+// resolved limits, or another callback's snapshot.
 type DeliveryContext struct {
 	context.Context
 	Agent    *agentctx.Agent
-	TaskID   string
 	Messages []messaging.Message
 	Limits   DeliveryLimits
 	Reason   DeliveryReason
@@ -330,29 +304,28 @@ type DeliveryResultContext struct {
 
 // ReviewTaskResultCallback reviews a candidate after pending work is drained.
 // Errors fail the task. It may submit work but must not wait on queued operations.
-type ReviewTaskResultCallback func(TaskEndContext) (TaskEndDecision, error)
+type ReviewTaskResultCallback func(TaskReviewContext) (TaskReviewDecision, error)
 
-// TaskEndDecision permits completion by default. Continue requests another turn;
+// TaskReviewDecision permits completion by default. Continue requests another turn;
 // Feedback supplies guidance scoped to the next response of that task.
-type TaskEndDecision struct {
+type TaskReviewDecision struct {
 	Continue bool
 	Feedback string
 }
 
-// TaskEndContext supplies owned agent/result snapshots and immutable history.
+// TaskReviewContext supplies owned agent/result snapshots and immutable history.
 // Agent reflects the effective configuration that produced the candidate response.
 // Result includes accumulated task statistics. Opaque provider replay is immutable
 // and shared; editable construction inputs do not change runtime state.
-type TaskEndContext struct {
+type TaskReviewContext struct {
 	context.Context
 	Agent    *agentctx.Agent
-	TaskID   string
 	Messages model.List[model.Message]
-	Result   TaskResult
+	Result   SessionResult
 }
 
 // Clients returns the invoking agent's immutable provider client registry.
-func (c TaskEndContext) Clients() *model.ClientSet { return c.Agent.Clients() }
+func (c TaskReviewContext) Clients() *model.ClientSet { return c.Agent.Clients() }
 
 // SystemPromptCallback computes behavioral guidance before each model call.
 // Its output is the verbatim content of the system-prompt section.
@@ -363,7 +336,6 @@ type SystemPromptCallback func(ctx PromptContext) (string, error)
 type PromptContext struct {
 	context.Context
 	Agent     *agentctx.Agent
-	TaskID    string
 	Messages  model.List[model.Message]
 	ModelCall int // One-based index of the upcoming call within this task.
 }
@@ -389,3 +361,104 @@ type ContextEditContext struct {
 
 // Clients returns the invoking agent's immutable provider client registry.
 func (c ContextEditContext) Clients() *model.ClientSet { return c.Agent.Clients() }
+
+// SessionCallbacks configures task hooks for a session and its descendants and
+// close hooks for that session. Task hooks run after the agent's hooks, from
+// the task's session up to the root. Each session runs hooks in registration
+// order. Hooks run synchronously outside state locks and may overlap across
+// sessions. They must return without waiting for work that depends on them.
+type SessionCallbacks struct {
+	BeforeTask []BeforeTaskCallback
+	AfterTask  []AfterTaskCallback
+	AfterClose []AfterCloseCallback
+}
+
+// AfterCloseCallback observes the end of a session's lifetime, including
+// deletion. It runs after agent-owned cleanup and before shutdown is signaled.
+// The root's shared runtime resources are released after this callback returns.
+type AfterCloseCallback func(SessionCloseContext)
+
+// SessionCloseContext identifies the closed session and its cleanup outcome.
+// Context is canceled. Deleted reports whether deletion owned the shutdown.
+type SessionCloseContext struct {
+	context.Context
+	AgentID string
+	Deleted bool
+	Err     error
+}
+
+func (c SessionCallbacks) empty() bool {
+	return len(c.BeforeTask) == 0 && len(c.AfterTask) == 0 && len(c.AfterClose) == 0
+}
+
+func (c SessionCallbacks) clone() SessionCallbacks {
+	c.BeforeTask = slices.Clone(c.BeforeTask)
+	c.AfterTask = slices.Clone(c.AfterTask)
+	c.AfterClose = slices.Clone(c.AfterClose)
+	return c
+}
+
+func (c SessionCallbacks) validate() error {
+	if err := validateTaskCallbacks(c.BeforeTask, c.AfterTask); err != nil {
+		return err
+	}
+	for i, hook := range c.AfterClose {
+		if hook == nil {
+			return fmt.Errorf("AfterClose hook %d is nil", i)
+		}
+	}
+	return nil
+}
+
+// RegisterCallbacks adds a snapshot of the callback lists to an open session.
+// BeforeTask is selected at admission and AfterTask at completion, so callers
+// can observe a task already in progress. The returned function unregisters
+// the callbacks. A hook already selected can still run.
+func (a *Session) RegisterCallbacks(callbacks SessionCallbacks) (unregister func(), err error) {
+	if err := callbacks.validate(); err != nil {
+		return nil, &ConfigError{err}
+	}
+	callbacks = callbacks.clone()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.lifecycleErrorLocked(agentFirst); err != nil {
+		return nil, err
+	}
+	if callbacks.empty() {
+		return func() {}, nil
+	}
+	a.sessionCallbacks = append(a.sessionCallbacks, &callbacks)
+	return func() {
+		a.mu.Lock()
+		a.sessionCallbacks = slices.DeleteFunc(a.sessionCallbacks, func(registered *SessionCallbacks) bool {
+			return registered == &callbacks
+		})
+		a.mu.Unlock()
+	}, nil
+}
+
+// taskCallbackSetsLocked snapshots registration order with runtime.mu and
+// agent.mu held. The registered callback sets are immutable.
+func (a *Session) taskCallbackSetsLocked() []*SessionCallbacks {
+	callbacks := slices.Clone(a.sessionCallbacks)
+	for parent := a.runtime.agentIndex[a.parentID]; parent != nil; parent = a.runtime.agentIndex[parent.parentID] {
+		parent.mu.Lock()
+		callbacks = append(callbacks, parent.sessionCallbacks...)
+		parent.mu.Unlock()
+	}
+	return callbacks
+}
+
+func (a *Session) notifySessionClosed(deleted bool, err error) {
+	a.mu.Lock()
+	callbacks := a.sessionCallbacks
+	a.sessionCallbacks = nil
+	a.mu.Unlock()
+
+	outcome := SessionCloseContext{Context: a.lifetime.Context, AgentID: a.id, Deleted: deleted, Err: err}
+	for _, set := range callbacks {
+		for _, after := range set.AfterClose {
+			after(outcome)
+		}
+	}
+}

@@ -12,7 +12,7 @@ var _ tool.Tool = (*ToFahrenheit)(nil)
 
 func (t ToFahrenheit) Definition() tool.Definition {
 	d := tool.Definition{Name: "to_fahrenheit", Description: "Convert a temperature from Celsius to Fahrenheit.\nUse this when reporting a temperature in Fahrenheit.", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"celsius": map[string]any{"description": "Temperature in Celsius.", "type": "number"}}, "required": []any{"celsius"}, "type": "object"}, OutputSchema: map[string]any{"additionalProperties": false, "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "type": "object"}}
-	d.DescriptionCallback = t.Describe
+	d.Callbacks.Describe = t.Describe
 	return d
 }
 func (t ToFahrenheit) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {

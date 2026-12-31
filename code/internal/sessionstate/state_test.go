@@ -2,16 +2,91 @@ package sessionstate_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tfukaza/zenloop/code"
 	"github.com/tfukaza/zenloop/code/internal/sessionstate"
 	codeyaml "github.com/tfukaza/zenloop/code/yaml"
 	"github.com/tfukaza/zenloop/sdk"
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 )
+
+func TestRestoreOmitsDeletedSubtreeAndKeepsParentReport(t *testing.T) {
+	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
+	project := t.TempDir()
+	store, err := sessionstate.Open(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	leaf := &sdk.Agent{Name: "leaf", Description: "leaf", Parameters: agentctx.AgentParameters{Model: fixtureModel("leaf")}}
+	branch := &sdk.Agent{Name: "branch", Description: "branch", Parameters: agentctx.AgentParameters{Model: fixtureModel("branch")}, Subagents: []*sdk.Agent{leaf}}
+	setup := code.SessionSetup{
+		Root:   &sdk.Agent{Parameters: agentctx.AgentParameters{Model: fixtureModel("root")}, Subagents: []*sdk.Agent{branch}},
+		Config: sdk.SessionConfig{WorkingDir: project},
+	}
+	ctx := t.Context()
+	root, err := store.Create(ctx, json.RawMessage(`{}`), setup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close(context.Background()) })
+	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "branch", Instruction: "branch work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := children[0]
+	_, err = child.PrepareChildren(sdk.SpawnRequest{Name: "leaf", Instruction: "leaf work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start("begin"); err != nil {
+		t.Fatal(err)
+	} else if _, err := child.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WaitIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Delete(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.Get(root.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.State.Agents) != 3 {
+		t.Fatalf("saved tree: %+v", saved.State.Agents)
+	}
+	for _, agent := range saved.State.Agents[1:] {
+		if agent.Status != sdk.AgentDeleted || agent.RunStatus != "" || len(agent.Messages) != 0 {
+			t.Fatalf("removed agent in the journal projection: %+v", agent)
+		}
+	}
+	restored, err := store.Restore(ctx, &saved, setup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restored.Close(context.Background()) })
+	if len(restored.Agents()) != 1 || restored.Snapshot().Status != sdk.AgentUnassigned {
+		t.Fatalf("restore changed the surviving root: %+v", restored.Agents())
+	}
+	for _, message := range restored.History().All() {
+		if strings.Contains(message.Text(), "branch answer") {
+			return
+		}
+	}
+	t.Fatal("parent conversation lost the child report")
+}
 
 type fixtureModel string
 
@@ -23,7 +98,7 @@ func (m fixtureModel) Generate(_ context.Context, _ model.Request) (model.Respon
 	}, nil
 }
 
-func TestRestoreRetainsChildConversationAndOutcome(t *testing.T) {
+func TestRestoreRetainsChildConversation(t *testing.T) {
 	t.Setenv("ZENLOOP_STATE_DIR", t.TempDir())
 	project := t.TempDir()
 	configDir := filepath.Join(project, ".zenloop")
@@ -56,8 +131,14 @@ func TestRestoreRetainsChildConversationAndOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close(context.Background()) })
-	children, err := root.Spawn(sdk.SpawnRequest{Name: "reviewer", Instruction: "Review"})
+	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "reviewer", Instruction: "Review"})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := children[0].Start(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := root.Start("Lead"); err != nil {
@@ -67,11 +148,7 @@ func TestRestoreRetainsChildConversationAndOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := children[0]
-	childTasks := child.Tasks()
-	if len(childTasks) != 1 {
-		t.Fatalf("unexpected child tasks: %v", childTasks)
-	}
-	childTask := childTasks[0].ID()
+
 	if err := root.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -133,12 +210,7 @@ func TestRestoreRetainsChildConversationAndOutcome(t *testing.T) {
 	if identities != 1 {
 		t.Fatalf("restored history has %d identity entries, want one", identities)
 	}
-	tasks := restoredChild.Tasks()
-	if len(tasks) != 1 || tasks[0].ID() != childTask {
-		t.Fatalf("child task identity changed: %v", tasks)
-	}
-	result, err := tasks[0].Wait(ctx)
-	if err != nil || result.Text != "reviewer answer" {
-		t.Fatalf("child outcome: %+v, %v", result, err)
+	if _, err := restoredChild.Wait(ctx); !errors.Is(err, sdk.ErrResultUnavailable) {
+		t.Fatalf("restored child result: %v", err)
 	}
 }

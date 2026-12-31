@@ -61,7 +61,7 @@ func (r *Registry) Names() []string {
 // HasDynamicDescriptions reports whether resolving descriptions invokes callbacks.
 func (r *Registry) HasDynamicDescriptions() bool {
 	for _, t := range r.ordered {
-		if t.spec.DescriptionCallback != nil {
+		if t.spec.Callbacks.Describe != nil {
 			return true
 		}
 	}
@@ -80,19 +80,23 @@ func (r *Registry) Definitions() []Definition {
 	return defs
 }
 
-// freezeDefinition normalizes caller-owned schemas while retaining the shared callback.
+// freezeDefinition snapshots caller-owned schemas and callback lists.
 func freezeDefinition(d Definition) (Definition, error) {
+	if err := d.Callbacks.validate(); err != nil {
+		return Definition{}, err
+	}
 	var frozen Definition
 	if err := jsonsnapshot.Freeze(d, &frozen); err != nil {
 		return Definition{}, err
 	}
-	frozen.DescriptionCallback = d.DescriptionCallback
+	frozen.Callbacks = d.Callbacks.clone()
 	return frozen, nil
 }
 
 func cloneDefinition(d Definition) Definition {
 	d.Parameters = jsonsnapshot.Object(d.Parameters)
 	d.OutputSchema = jsonsnapshot.Object(d.OutputSchema)
+	d.Callbacks = d.Callbacks.clone()
 	return d
 }
 
@@ -140,11 +144,11 @@ func resolveDescription(ctx DescriptionContext, d Definition) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if d.DescriptionCallback == nil {
+	if d.Callbacks.Describe == nil {
 		return d.Description, nil
 	}
 	ctx.Agent = ctx.Agent.Clone()
-	text, err := d.DescriptionCallback(ctx)
+	text, err := d.Callbacks.Describe(ctx)
 	if err != nil {
 		return "", fmt.Errorf("tool %q description callback: %w", d.Name, err)
 	}
@@ -248,6 +252,9 @@ func (r *Registry) Invoke(ctx Context, call model.ToolCall) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if ctx.CallID == "" {
+		ctx.CallID = call.ID()
+	}
 	return ExecuteForeground(ctx, p)
 }
 
@@ -264,7 +271,8 @@ func ExecuteForeground(ctx Context, p PreparedCall) (Result, error) {
 		defer cancel()
 		ctx.Context = timed
 	}
-	return p.Tool.Execute(ctx, slices.Clone(p.Arguments))
+	result, err, _ := p.Execute(ctx)
+	return result, err
 }
 
 // registeredTool owns one immutable registered binding and its validation schemas.
@@ -286,6 +294,49 @@ func (t *registeredTool) RequiresForeground() bool {
 	return requiresForeground(t.inner)
 }
 func (t *registeredTool) Execute(ctx Context, args json.RawMessage) (result Result, err error) {
+	result, err, _ = t.invoke(ctx, args)
+	return result, err
+}
+
+func (t *registeredTool) invoke(ctx Context, args json.RawMessage) (result Result, err error, invoked bool) {
+	callbacks := t.spec.Callbacks
+	arguments := args
+	if len(callbacks.AfterCall) != 0 {
+		arguments = slices.Clone(args)
+		defer func() {
+			for _, after := range callbacks.AfterCall {
+				after(CallResultContext{
+					CallContext: t.callContext(ctx, arguments), Result: result.Clone(),
+					Invoked: invoked, Err: err,
+				})
+			}
+		}()
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err, false
+	}
+	for _, before := range callbacks.BeforeCall {
+		err := before(t.callContext(ctx, arguments))
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err(), false
+		}
+		if err != nil {
+			return Result{}, fmt.Errorf("before tool call callback: %w", err), false
+		}
+	}
+	result, err = t.execute(ctx, args)
+	return result, err, true
+}
+
+func (t *registeredTool) callContext(ctx Context, args json.RawMessage) CallContext {
+	return CallContext{
+		Context: ctx.Context, Agent: ctx.Agent.Clone(),
+		CallID: ctx.CallID, ToolName: t.spec.Name, WorkID: ctx.WorkID,
+		Arguments: slices.Clone(args),
+	}
+}
+
+func (t *registeredTool) execute(ctx Context, args json.RawMessage) (result Result, err error) {
 	defer func() {
 		if recover() != nil {
 			result = Result{}
@@ -295,9 +346,6 @@ func (t *registeredTool) Execute(ctx Context, args json.RawMessage) (result Resu
 			err = ctx.Err()
 		}
 	}()
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
 	result, err = t.inner.Execute(ctx, args)
 	for i, part := range result.Content {
 		if !part.Image.Empty() && part.Text != "" {

@@ -1,9 +1,11 @@
 package sdk_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,14 +17,15 @@ import (
 
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
+	"github.com/tfukaza/zenloop/sdk/messaging"
+	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
+	"github.com/tfukaza/zenloop/sdk/work"
 )
 
-// A cleanup failure is reported by the agent that failed, by every ancestor
-// whose shutdown includes it, and by the session, but not by unrelated agents.
-// A session span ends with an error when its own cleanup or that of a
-// descendant ended by the same Close or Delete failed. An ancestor ended later
-// keeps its own clean outcome.
+// A retained cleanup failure belongs to its agent and can be queried up the
+// tree. Once an agent is removed, only callers joining deletion see its error.
 func TestCleanupFailureReachesTheEndedSubtreeAndTheSession(t *testing.T) {
 	failure := errors.New("leaf unregister failed")
 	for _, tc := range []struct {
@@ -39,9 +42,9 @@ func TestCleanupFailureReachesTheEndedSubtreeAndTheSession(t *testing.T) {
 		ending := tc.ending
 		t.Run(ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				tree := newPreparedTree(t)
+				tree := newPreparedTree(t, nil)
 				ctx := tree.ctx
-				tree.hooks.failUnregister(tree.leaf.ID(), failure)
+				tree.hooks.FailUnregister(tree.leaf.ID(), failure)
 				reports := func(label string, err error, want bool) {
 					t.Helper()
 					if errors.Is(err, failure) != want || (!want && err != nil) {
@@ -57,24 +60,28 @@ func TestCleanupFailureReachesTheEndedSubtreeAndTheSession(t *testing.T) {
 					reports("branch close", tree.branch.Close(ctx), true)
 					reports("leaf after branch close", tree.leaf.WaitClosed(ctx), true)
 					reports("sibling close", tree.sibling.Close(ctx), false)
+				case "root close":
+					reports("root close", tree.root.Close(ctx), true)
 				case "leaf delete":
 					reports("leaf delete", tree.leaf.Delete(ctx), true)
-					reports("repeated leaf delete", tree.leaf.Delete(ctx), true)
-					reports("branch idle after leaf deletion", tree.branch.WaitIdle(ctx), true)
-					reports("root idle after leaf deletion", tree.root.WaitIdle(ctx), true)
-					reports("sibling idle after leaf deletion", tree.sibling.WaitIdle(ctx), false)
+					reports("repeated leaf delete", tree.leaf.Delete(ctx), false)
 				case "branch delete":
+					tree.models["root"].Then(testkit.Receiving(t, testkit.Replies("noted"), `kind="agent_cleanup"`, failure.Error()))
 					reports("branch delete", tree.branch.Delete(ctx), true)
-					reports("repeated branch delete", tree.branch.Delete(ctx), true)
-					reports("root idle after branch deletion", tree.root.WaitIdle(ctx), true)
+					reports("repeated branch delete", tree.branch.Delete(ctx), false)
+					reports("root idle after branch deletion", tree.root.WaitIdle(ctx), false)
 				case "root delete":
 					reports("root delete", tree.root.Delete(ctx), true)
 				}
-				reports("root close", tree.root.Close(ctx), true)
-				reports("leaf after session close", tree.leaf.WaitClosed(ctx), true)
-				reports("branch after session close", tree.branch.WaitClosed(ctx), true)
+				retained := strings.HasSuffix(ending, " close")
+				reports("leaf cleanup query", tree.leaf.CleanupError(), retained)
+				reports("branch cleanup query", tree.branch.CleanupError(), retained)
+				reports("root cleanup query", tree.root.CleanupError(), retained)
+				reports("sibling cleanup query", tree.sibling.CleanupError(), false)
+				reports("root close", tree.root.Close(ctx), retained)
+				reports("leaf after session close", tree.leaf.WaitClosed(ctx), retained)
+				reports("branch after session close", tree.branch.WaitClosed(ctx), retained)
 				reports("sibling after session close", tree.sibling.WaitClosed(ctx), false)
-				reports("repeated root close", tree.root.Close(ctx), true)
 				for name, a := range map[string]*sdk.Session{"leaf": tree.leaf, "branch": tree.branch, "sibling": tree.sibling, "root": tree.root} {
 					want := tracing.OutcomeSuccess
 					if slices.Contains(tc.failedSpans, name) {
@@ -90,12 +97,11 @@ func TestCleanupFailureReachesTheEndedSubtreeAndTheSession(t *testing.T) {
 	}
 }
 
-// Session shutdown records the outcome of the work it cancels, a background
-// tool and a descendant's task alike, in history and in the transcript file
-// before that file is closed.
+// Shutdown records canceled tools and leaves the conversation free of empty
+// reports from canceled children.
 func TestRootCloseRecordsCanceledWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tree := newRunningTree(t, blocksUntilCanceled, blocksUntilCanceled)
+		tree := newRunningTree(t, testkit.BlocksUntilCanceled, testkit.BlocksUntilCanceled)
 		run, err := tree.root.StartTool("hold", json.RawMessage(`{}`))
 		if err != nil {
 			t.Fatal(err)
@@ -112,8 +118,8 @@ func TestRootCloseRecordsCanceledWork(t *testing.T) {
 			requireRecordedOnce(t, tree, a, id)
 		}
 		recorded(tree.root, run.ID())
-		recorded(tree.root, tree.branchTask.ID())
-		recorded(tree.branch, tree.leafTask.ID())
+		requireNoChildReport(t, tree, tree.root, tree.branch.ID())
+		requireNoChildReport(t, tree, tree.branch, tree.leaf.ID())
 		tree.settle()
 	})
 }
@@ -139,8 +145,7 @@ func requireRecordedOnce(t *testing.T, tree *lifecycleTree, a *sdk.Session, id s
 // its transcript file, and the later session shutdown does not record it again.
 func TestChildCloseRecordsCanceledWorkOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tree := newRunningTree(t, blocksUntilCanceled, blocksUntilCanceled)
-		tree.expectRootNotice("canceled")
+		tree := newRunningTree(t, testkit.BlocksUntilCanceled, testkit.BlocksUntilCanceled)
 		run, err := tree.branch.StartTool("hold", json.RawMessage(`{}`))
 		if err != nil {
 			t.Fatal(err)
@@ -150,230 +155,234 @@ func TestChildCloseRecordsCanceledWorkOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireRecordedOnce(t, tree, tree.branch, run.ID())
-		requireRecordedOnce(t, tree, tree.branch, tree.leafTask.ID())
+		requireNoChildReport(t, tree, tree.branch, tree.leaf.ID())
 		synctest.Wait()
 		if err := tree.root.Close(tree.ctx); err != nil {
 			t.Fatal(err)
 		}
 		requireRecordedOnce(t, tree, tree.branch, run.ID())
-		requireRecordedOnce(t, tree, tree.branch, tree.leafTask.ID())
-		requireRecordedOnce(t, tree, tree.root, tree.branchTask.ID())
+		requireNoChildReport(t, tree, tree.branch, tree.leaf.ID())
+		requireNoChildReport(t, tree, tree.root, tree.branch.ID())
 		tree.settle()
 	})
 }
 
-// One cleanup failure is reported once by each waiter it reaches, and a waiter
-// keeps returning the same error after the session has closed.
-func TestCleanupFailureIsReportedOnce(t *testing.T) {
-	failure := errors.New("leaf unregister failed")
-	for _, ending := range []string{"leaf close", "leaf delete"} {
-		t.Run(ending, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				tree := newPreparedTree(t)
-				ctx := tree.ctx
-				tree.hooks.failUnregister(tree.leaf.ID(), failure)
-				counts := map[string]int{}
-				if ending == "leaf close" {
-					counts["leaf close"] = occurrences(tree.leaf.Close(ctx), failure)
+func requireNoChildReport(t *testing.T, tree *lifecycleTree, parent *sdk.Session, childID string) {
+	t.Helper()
+	for _, text := range []string{testkit.HistoryText(parent.History()), transcriptText(t, tree.transcript(parent))} {
+		if strings.Contains(text, `<background-result id="`+childID+`"`) {
+			t.Errorf("unexpected report for canceled child %s", childID)
+		}
+	}
+}
+
+func TestDeletionLogsAndDeliversCleanupFailureOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		tree := newPreparedTree(t, slog.New(slog.NewTextHandler(&log, nil)))
+		failure := errors.New("branch unregister failed")
+		tree.hooks.FailUnregister(tree.branch.ID(), failure)
+		release := make(chan struct{})
+		tree.hooks.HoldUnregister(tree.branch.ID(), release)
+		tree.models["root"].Then(testkit.Receiving(t, testkit.Replies("cleanup noted"),
+			`<background-result id="`+tree.branch.ID()+`" kind="agent_cleanup"`, failure.Error()))
+		results := make(chan error, 2)
+		for range 2 {
+			go func() { results <- tree.branch.Delete(tree.ctx) }()
+		}
+		synctest.Wait()
+		if _, ok := tree.root.Agent(tree.branch.ID()); !ok || tree.branch.Snapshot().Status != sdk.AgentDeleting {
+			t.Fatal("branch removed before cleanup finished")
+		}
+		close(release)
+		for range 2 {
+			if err := <-results; testkit.Occurrences(err, failure) != 1 {
+				t.Fatalf("joining deletion returned %v", err)
+			}
+		}
+		if !strings.Contains(log.String(), "agent_id="+tree.branch.ID()) || strings.Count(log.String(), failure.Error()) != 1 {
+			t.Fatalf("cleanup log = %q", log.String())
+		}
+		if err := tree.root.WaitIdle(tree.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := tree.root.Wait(tree.ctx); err != nil || result.Text != "cleanup noted" {
+			t.Fatalf("parent result after notification: %+v, %v", result, err)
+		}
+		if _, ok := tree.root.Agent(tree.branch.ID()); ok || tree.branch.CleanupError() != nil || tree.root.CleanupError() != nil {
+			t.Fatal("removed branch still contributes to cleanup reports")
+		}
+		if err := tree.branch.Delete(tree.ctx); err != nil {
+			t.Fatalf("deletion replayed a historical error: %v", err)
+		}
+		tree.settle()
+	})
+}
+
+type shutdownGateBroker struct {
+	messaging.Broker
+	entered, release chan struct{}
+	calls            atomic.Int32
+	once             sync.Once
+	failure          error
+}
+
+func (b *shutdownGateBroker) Unregister(ctx context.Context, id string) error {
+	b.calls.Add(1)
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return errors.Join(b.Broker.Unregister(ctx, id), b.failure)
+}
+
+func TestRootTaskEndJoinsSharedCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		waitCtx, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancelWait()
+		failure := errors.New("cleanup failed")
+		b := &shutdownGateBroker{Broker: testkit.LifecycleBroker(t), entered: make(chan struct{}), release: make(chan struct{}), failure: failure}
+		var release sync.Once
+		t.Cleanup(func() { release.Do(func() { close(b.release) }) })
+		s, err := sdk.NewSession(waitCtx, &sdk.Agent{Parameters: agentctx.AgentParameters{RunEnd: agentctx.RunEndDelete, Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+			return testkit.Completion("retained result"), nil
+		})}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Messaging: b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { release.Do(func() { close(b.release) }); _ = s.Close(context.Background()) })
+		task, err := startTask(s, "finish")
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := task.Wait(waitCtx)
+		if err != nil || result.Text != "retained result" {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+		testkit.AwaitSignal(t, b.entered, "unregister entry")
+		select {
+		case <-s.Done():
+			t.Fatal("shutdown skipped blocked cleanup")
+		default:
+		}
+		if !s.Closed() {
+			t.Fatal("root deletion left admission open")
+		}
+		results := make(chan error, 4)
+		for i := range 4 {
+			go func() {
+				if i%2 == 0 {
+					results <- s.Close(waitCtx)
 				} else {
-					counts["leaf delete"] = occurrences(tree.leaf.Delete(ctx), failure)
+					results <- s.WaitClosed(waitCtx)
 				}
-				counts["branch close"] = occurrences(tree.branch.Close(ctx), failure)
-				counts["root close"] = occurrences(tree.root.Close(ctx), failure)
-				counts["leaf after session close"] = occurrences(tree.leaf.WaitClosed(ctx), failure)
-				counts["branch after session close"] = occurrences(tree.branch.WaitClosed(ctx), failure)
-				counts["repeated root close"] = occurrences(tree.root.Close(ctx), failure)
-				for waiter, count := range counts {
-					if count != 1 {
-						t.Errorf("%s reports the failure %d times, want once", waiter, count)
-					}
-				}
-				tree.settle()
-			})
-		})
-	}
-}
-
-// Idle and result waits report deletion cleanup failures and never a close
-// cleanup failure; a close failure belongs to Close and WaitClosed. The rule is
-// the same for a child as for the root.
-func TestWaitErrorsReportDeletionCleanupOnly(t *testing.T) {
-	failure := errors.New("leaf unregister failed")
-	for _, ending := range []string{"leaf close", "leaf delete"} {
-		t.Run(ending, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h := newStateHarness(t, "wait errors", false)
-				ctx, root := h.ctx, h.root
-				h.models["root"].then(replies("ready"))
-				h.models["worker"].then(replies("worker result"))
-				worker := h.prepare(root, "worker")
-				if _, err := h.start(root, "go").Wait(ctx); err != nil {
-					t.Fatal(err)
-				}
-				leaf := h.prepare(worker, "leaf")
-				h.hooks.failUnregister(leaf.ID(), failure)
-				deletion := ending == "leaf delete"
-				if deletion {
-					if err := leaf.Delete(ctx); !errors.Is(err, failure) {
-						t.Fatalf("leaf delete: %v", err)
-					}
-				} else if err := leaf.Close(ctx); !errors.Is(err, failure) {
-					t.Fatalf("leaf close: %v", err)
-				}
-				for name, a := range map[string]*sdk.Session{"worker": worker, "root": root} {
-					if err := a.WaitIdle(ctx); errors.Is(err, failure) != deletion || (!deletion && err != nil) {
-						t.Errorf("%s idle wait: %v, want failure=%v", name, err, deletion)
-					}
-					result, err := a.Wait(ctx)
-					if errors.Is(err, failure) != deletion || (!deletion && (err != nil || result.Text == "")) {
-						t.Errorf("%s result wait: %q %v, want failure=%v", name, result.Text, err, deletion)
-					}
-				}
-				if err := worker.Close(ctx); !errors.Is(err, failure) {
-					t.Errorf("worker close after a descendant's cleanup failure: %v", err)
-				}
-				if err := root.Close(ctx); !errors.Is(err, failure) {
-					t.Errorf("session close after a descendant's cleanup failure: %v", err)
-				}
-				for _, scripted := range h.models {
-					scripted.settled()
-				}
-			})
-		})
-	}
-}
-
-// The last checkpoint of a deleted agent records the deleted status.
-func TestDeleteCheckpointsTheDeletedStatus(t *testing.T) {
-	var mu sync.Mutex
-	status := make(map[string]sdk.AgentStatus)
-	root, err := sdk.NewSession(t.Context(), &sdk.Agent{
-		Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "root")},
-		Subagents:  []*sdk.Agent{{Name: "worker", Description: "worker", Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "worker")}}},
-	}, sdk.SessionConfig{WorkingDir: t.TempDir(), Checkpoint: func(c sdk.Checkpoint) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if c.Agent != nil {
-			status[c.Agent.ID] = c.Agent.Status
+			}()
 		}
-		return nil
-	}})
+		synctest.Wait()
+		release.Do(func() { close(b.release) })
+		for range 4 {
+			if err := testkit.AwaitError(t, results, "shared shutdown"); !errors.Is(err, failure) {
+				t.Fatalf("cleanup error: %v", err)
+			}
+		}
+		if b.calls.Load() != 1 {
+			t.Fatalf("unregister called %d times", b.calls.Load())
+		}
+		if err = s.WaitClosed(waitCtx); err != nil {
+			t.Fatalf("recorded deletion error retained: %v", err)
+		}
+		again, err := task.Wait(waitCtx)
+		if err != nil || again.Text != result.Text {
+			t.Fatalf("cleanup changed task result: %+v %v", again, err)
+		}
+	})
+}
+
+func TestSessionShutdownWaitsForCleanup(t *testing.T) {
+	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(ctx context.Context, _ model.Request) (model.Response, error) {
+		close(entered)
+		<-ctx.Done()
+		close(canceled)
+		<-release
+		return model.Response{}, ctx.Err()
+	})}})
+	r, err := startTask(s, "task")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = root.Close(context.Background()) })
-	children, err := root.Spawn(sdk.SpawnRequest{Name: "worker", Instruction: "work"})
-	if err != nil {
+	testkit.AwaitSignal(t, entered, "provider entry")
+	waitCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err = s.Close(waitCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("close wait: %v", err)
+	}
+	testkit.AwaitSignal(t, canceled, "provider cleanup")
+	select {
+	case <-r.Done():
+		t.Fatal("reported done before cleanup")
+	default:
+	}
+	if _, err = startTask(s, "late"); !errors.Is(err, sdk.ErrSessionClosed) {
+		t.Fatal("shutdown admission")
+	}
+	close(release)
+	if err = s.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := children[0].Delete(t.Context()); err != nil {
-		t.Fatal(err)
+	if _, err = r.Wait(context.Background()); !errors.Is(err, context.Canceled) || r.Status() != work.Canceled {
+		t.Fatalf("cancel result/status: %v %s", err, r.Status())
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if got := status[children[0].ID()]; got != sdk.AgentDeleted {
-		t.Fatalf("last checkpointed status of the deleted agent: %q", got)
+	if s.History().Len() != 1 {
+		t.Fatal("shutdown erased history")
 	}
 }
 
-// A checkpoint sink that fails during a deletion is reported once by each waiter.
-func TestDeletionCheckpointFailureIsReportedOnce(t *testing.T) {
-	journalFull := errors.New("journal full")
-	var failing atomic.Bool
-	root, err := sdk.NewSession(t.Context(), &sdk.Agent{
-		Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "root")},
-		Subagents:  []*sdk.Agent{{Name: "worker", Description: "worker", Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "worker")}}},
-	}, sdk.SessionConfig{WorkingDir: t.TempDir(), Checkpoint: func(sdk.Checkpoint) error {
-		if failing.Load() {
-			return journalFull
+func TestConcurrentAdmissionAndInspection(t *testing.T) {
+	release := make(chan struct{})
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(ctx context.Context, _ model.Request) (model.Response, error) {
+		select {
+		case <-release:
+			return testkit.Completion("done"), nil
+		case <-ctx.Done():
+			return model.Response{}, ctx.Err()
 		}
-		return nil
-	}})
-	if err != nil {
-		t.Fatal(err)
+	})}})
+	const callers = 16
+	outcomes := make(chan error, callers)
+	for range callers {
+		go func() {
+			err := s.Start("message")
+			// Exercise management concurrently with admission and background execution.
+			_ = s.History()
+			_ = s.Snapshot()
+			_ = s.Agents()
+			_ = s.Closed()
+			outcomes <- err
+		}()
 	}
-	t.Cleanup(func() { _ = root.Close(context.Background()) })
-	children, err := root.Spawn(sdk.SpawnRequest{Name: "worker", Instruction: "work"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	child, ctx := children[0], t.Context()
-	failing.Store(true)
-	for waiter, err := range map[string]error{
-		"delete":             child.Delete(ctx),
-		"root idle wait":     root.WaitIdle(ctx),
-		"child closed wait":  child.WaitClosed(ctx),
-		"session close":      root.Close(ctx),
-		"repeated root wait": root.WaitClosed(ctx),
-	} {
-		if count := occurrences(err, journalFull); count != 1 {
-			t.Errorf("%s reports the checkpoint failure %d times, want once: %v", waiter, count, err)
+	accepted := 0
+	for range callers {
+		err := <-outcomes
+		if err == nil {
+			accepted++
+		} else if !errors.Is(err, sdk.ErrBusy) {
+			t.Error(err)
 		}
 	}
-}
-
-// slowSessionEnds records session span ends only after a pause, so a teardown
-// that publishes its end before its span has ended is visible to the caller.
-type slowSessionEnds struct {
-	tracing.ProcessorBase
-	mu    sync.Mutex
-	ended []string
-}
-
-func (p *slowSessionEnds) OnSpanEnd(_ context.Context, s tracing.SpanSnapshot) {
-	if s.Kind != tracing.KindSession {
-		return
+	if accepted != 1 || len(sdk.RunSlotForTest(s)) != 1 {
+		t.Fatalf("accepted %d overlapping tasks", accepted)
 	}
-	time.Sleep(time.Second)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.ended = append(p.ended, s.Name)
-}
-
-func (p *slowSessionEnds) hasEnded(id string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Contains(p.ended, id)
-}
-
-// A child's session span has ended by the time its Close or Delete returns.
-func TestChildSessionSpanEndsBeforeTeardownReturns(t *testing.T) {
-	for _, ending := range []string{"close", "delete"} {
-		t.Run(ending, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				spans := new(slowSessionEnds)
-				provider, err := tracing.NewProvider(tracing.Config{Processors: []tracing.Processor{spans}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				root, err := sdk.NewSession(t.Context(), &sdk.Agent{
-					Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "root")},
-					Subagents:  []*sdk.Agent{{Name: "worker", Description: "worker", Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "worker")}}},
-				}, sdk.SessionConfig{WorkingDir: t.TempDir(), Tracing: provider})
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					_ = root.Close(context.Background())
-					_ = provider.Shutdown(context.Background())
-				})
-				children, err := root.Spawn(sdk.SpawnRequest{Name: "worker", Instruction: "wait"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				child := children[0]
-				if ending == "close" {
-					err = child.Close(t.Context())
-				} else {
-					err = child.Delete(t.Context())
-				}
-				if err != nil {
-					t.Fatalf("child %s: %v", ending, err)
-				}
-				if !spans.hasEnded(child.ID()) {
-					t.Fatalf("child %s returned before its session span ended", ending)
-				}
-			})
-		})
+	close(release)
+	if _, err := s.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.History().Len() != 2 {
+		t.Fatal("rejected admissions changed history")
 	}
 }

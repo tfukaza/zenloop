@@ -46,7 +46,7 @@ func TestExecutionModesAndArguments(t *testing.T) {
 		{"unknown business field", tool.ModelChoice, `{"value":1,"other":true,"background":true}`, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			wrapped, err := tool.WithExecution(executionBase(), tool.ExecutionOptions{Mode: test.mode, Lifetime: work.TaskLifetime, Timeout: time.Minute})
+			wrapped, err := tool.WithExecution(executionBase(), tool.ExecutionOptions{Mode: test.mode, Lifetime: work.RunLifetime, Timeout: time.Minute})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,7 @@ func TestExecutionModesAndArguments(t *testing.T) {
 			if err != nil {
 				return
 			}
-			if prepared.Background != test.bg || prepared.Options.Lifetime != work.TaskLifetime || prepared.Options.Timeout != time.Minute {
+			if prepared.Background != test.bg || prepared.Options.Lifetime != work.RunLifetime || prepared.Options.Timeout != time.Minute {
 				t.Fatalf("prepared: %+v", prepared)
 			}
 			var data map[string]json.RawMessage
@@ -91,16 +91,16 @@ func TestModelChosenBackgroundLifetime(t *testing.T) {
 		invalid    bool
 	}{
 		{"default session", tool.ModelChoice, work.SessionLifetime, `,"background":true`, work.SessionLifetime, true, false},
-		{"choose task", tool.ModelChoice, work.SessionLifetime, `,"background":true,"lifetime":"task"`, work.TaskLifetime, true, false},
-		{"configured task", tool.BackgroundOnly, work.TaskLifetime, "", work.TaskLifetime, true, false},
-		{"choose session", tool.BackgroundOnly, work.TaskLifetime, `,"lifetime":"session"`, work.SessionLifetime, true, false},
-		{"omitted background", tool.ModelChoice, work.SessionLifetime, `,"lifetime":"task"`, 0, false, true},
-		{"explicit foreground", tool.ModelChoice, work.SessionLifetime, `,"background":false,"lifetime":"task"`, 0, false, true},
-		{"foreground-only", tool.ForegroundOnly, work.SessionLifetime, `,"lifetime":"task"`, 0, false, true},
+		{"choose task", tool.ModelChoice, work.SessionLifetime, `,"background":true,"lifetime":"run"`, work.RunLifetime, true, false},
+		{"configured task", tool.BackgroundOnly, work.RunLifetime, "", work.RunLifetime, true, false},
+		{"choose session", tool.BackgroundOnly, work.RunLifetime, `,"lifetime":"session"`, work.SessionLifetime, true, false},
+		{"omitted background", tool.ModelChoice, work.SessionLifetime, `,"lifetime":"run"`, 0, false, true},
+		{"explicit foreground", tool.ModelChoice, work.SessionLifetime, `,"background":false,"lifetime":"run"`, 0, false, true},
+		{"foreground-only", tool.ForegroundOnly, work.SessionLifetime, `,"lifetime":"run"`, 0, false, true},
 		{"invalid string", tool.BackgroundOnly, work.SessionLifetime, `,"lifetime":"forever"`, 0, false, true},
 		{"invalid type", tool.BackgroundOnly, work.SessionLifetime, `,"lifetime":1`, 0, false, true},
 		{"strict foreground", tool.ModelChoice, work.SessionLifetime, `,"background":false,"lifetime":null`, work.SessionLifetime, false, false},
-		{"null uses default", tool.BackgroundOnly, work.TaskLifetime, `,"lifetime":null`, work.TaskLifetime, true, false},
+		{"null uses default", tool.BackgroundOnly, work.RunLifetime, `,"lifetime":null`, work.RunLifetime, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configured, err := tool.WithExecution(executionBase(), tool.ExecutionOptions{

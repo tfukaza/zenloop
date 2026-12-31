@@ -222,7 +222,7 @@ func generate(patterns []string, check bool) error {
 				body.WriteString("t.ConfigureDefinition(&d);")
 			}
 			if d.describe {
-				body.WriteString("d.DescriptionCallback=t.Describe;")
+				body.WriteString("d.Callbacks.Describe=t.Describe;")
 			}
 			body.WriteString("return d }\n")
 			fmt.Fprintf(&body, "func (t %s) Execute(ctx tool.Context, raw json.RawMessage)(tool.Result,error){", d.receiver)

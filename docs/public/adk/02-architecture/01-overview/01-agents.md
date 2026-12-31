@@ -4,7 +4,21 @@ slug: sdk/architecture/agents
 
 # Agents
 
-The heart of ZenLoop, or any harness for that matter, are the agents. Agents take instructions and run LLMs in a loop to execute its task, calling tools along the way.
+An `sdk.Agent` defines an agent's model, instructions, tools, and available subagents. An `sdk.Session` is one instance of that definition with its own ID and conversation. `NewSession` creates the root of a runtime. Every child is a session with the same API, and the tree shares resources such as the workspace and messaging backend.
+
+## Parents and children
+
+Declare the recipes a parent can use in `Agent.Subagents`. A recipe can produce multiple child sessions, each with its own ID and history. A child can also have children of its own. Closing or deleting a child affects its subtree. Closing the root shuts down the entire runtime.
+
+The model can call `spawn_agent` to start a child while the parent keeps working. If the parent needs the child to finish before its next step, it can call `wait_agent` with the child ID. Go callers can prepare children with `PrepareChildren` and call `Start` on each session they want to run. When a workflow needs the children to finish before their lead starts, the workflow chooses that order explicitly.
+
+A child's final model answer enters its direct parent's conversation. The child can stay available for follow-up, close while retaining its own history, or delete its subtree after the parent records the answer.
+
+## Agent status
+
+A new session is `unassigned`. Its first accepted run opens the session. An open session reports `running` during a run and `idle` when the run ends. `Stop` cancels current work and leaves the session `stopped` until an explicit `Start`. A fatal error leaves it `failed`. `Close` and `Delete` end the lifetime of the target subtree.
+
+See [agent teams](../../03-reference/04-agent-teams.md) for delegation and [session lifecycle](../../03-reference/03-runtime/02-session-lifecycle.md) for the state transitions and shutdown behavior.
 
 ## Provider and Models
 

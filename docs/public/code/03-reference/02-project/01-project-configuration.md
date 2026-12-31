@@ -152,7 +152,7 @@ The root YAML format is:
 session:
   work_limits:
     max_background_tools: 2
-    max_subagent_tasks: 4
+    max_subagents: 4
   policy:
     tools:
       deny: [bash]

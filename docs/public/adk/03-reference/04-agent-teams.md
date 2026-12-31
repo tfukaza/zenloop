@@ -12,7 +12,7 @@ The host starts one root task and prints its final answer. The lead is instructe
 | API | Behavior |
 | --- | --- |
 | `Agent.Subagents` | Declares which child definitions the parent can spawn. |
-| `Session.Spawn` | Prepares a child session in host code. |
+| `Session.PrepareChildren` | Creates child sessions for the host to start explicitly. |
 | `spawn_agent` | Starts a declared child from a model tool call. |
 | `Session.Wait` | Returns a result after the target and its participating descendants settle. |
 

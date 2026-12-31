@@ -31,7 +31,7 @@ func ToolParameters(schema model.JSON, strict bool) any {
 		required = append(required, "background")
 	}
 	values, _ := lifetime["enum"].([]any)
-	if slices.Equal(values, []any{"task", "session", nil}) && !slices.Contains(required, any("lifetime")) {
+	if slices.Equal(values, []any{"run", "session", nil}) && !slices.Contains(required, any("lifetime")) {
 		required = append(required, "lifetime")
 	}
 	if len(required) > 0 {

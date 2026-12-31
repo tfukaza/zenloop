@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/internal/telemetry"
+
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 )
@@ -35,16 +37,16 @@ type deliveryEvent struct {
 }
 
 func (a *Session) emitWorkEvent(ctx context.Context, taskID string, e diagnosticEvent) {
-	if a.session.tracing == nil {
+	if a.runtime.tracing == nil {
 		return
 	}
-	attrs := map[string]string{"agent_id": a.id, "parent_id": a.parentID, "session_id": a.session.id, "task_id": taskID, "tool": e.ToolName, "call_id": e.CallID, "work_id": e.WorkID, "outcome": tracing.Outcome(e.Err), "stage": e.Stage}
+	attrs := map[string]string{"agent_id": a.id, "parent_id": a.parentID, "session_id": a.runtime.id, "task_id": taskID, "tool": e.ToolName, "call_id": e.CallID, "work_id": e.WorkID, "outcome": tracing.Outcome(e.Err), "stage": e.Stage}
 	if e.Err != nil {
-		if text, keep := a.session.tracing.Capture(ctx, tracing.ContentError, e.Err.Error()); keep {
+		if text, keep := a.runtime.tracing.Capture(ctx, tracing.ContentError, e.Err.Error()); keep {
 			attrs[tracing.ContentAttributePrefix+tracing.ContentError] = text
 		}
 	}
-	measurements := traceUsage(e.Usage)
+	measurements := telemetry.Usage(e.Usage)
 	measurements["duration_s"] = e.Duration.Seconds()
 	if e.Kind == tracing.EventTaskEnd {
 		measurements["model_calls"] = float64(e.ModelCalls)
@@ -62,32 +64,15 @@ func (a *Session) emitWorkEvent(ctx context.Context, taskID string, e diagnostic
 		measurements["delivery_count"] = float64(e.Delivery.Count)
 		measurements["delivery_bytes"] = float64(e.Delivery.Bytes)
 	}
-	a.session.tracing.Emit(ctx, tracing.Event{Kind: string(e.Kind), Attributes: attrs, Measurements: measurements})
+	a.runtime.tracing.Emit(ctx, tracing.Event{Kind: string(e.Kind), Attributes: attrs, Measurements: measurements})
 }
 
 // emitDeliveryEvent checks tracing itself so that an untraced delivery does not
 // allocate the event's heap copy.
 func (a *Session) emitDeliveryEvent(ctx context.Context, taskID string, kind string, delivery deliveryEvent, err error) {
-	if a.session.tracing == nil {
+	if a.runtime.tracing == nil {
 		return
 	}
 	event := delivery
 	a.emitWorkEvent(ctx, taskID, diagnosticEvent{Kind: kind, Delivery: &event, Err: err})
-}
-
-func traceUsage(u model.Usage) map[string]float64 {
-	m := map[string]float64{"model.input_tokens": float64(u.InputTokens), "model.output_tokens": float64(u.OutputTokens), "model.total_tokens": float64(u.TotalTokens)}
-	if u.CachedInputTokens != nil {
-		m["model.cached_input_tokens"] = float64(*u.CachedInputTokens)
-	}
-	if u.CacheWriteTokens != nil {
-		m["model.cache_write_tokens"] = float64(*u.CacheWriteTokens)
-	}
-	if u.ReasoningTokens != nil {
-		m["model.reasoning_tokens"] = float64(*u.ReasoningTokens)
-	}
-	if u.ToolUseInputTokens != nil {
-		m["model.tool_use_input_tokens"] = float64(*u.ToolUseInputTokens)
-	}
-	return m
 }

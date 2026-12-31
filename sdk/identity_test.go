@@ -22,6 +22,8 @@ import (
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/work"
+
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
 func readableIdentity(id, prefix string) bool {
@@ -29,24 +31,24 @@ func readableIdentity(id, prefix string) bool {
 }
 
 func TestAgentIdentityAndContinuationAreRetained(t *testing.T) {
-	ctx := deliveryContext(t)
+	ctx := testkit.DeliveryContext(t)
 	var id string
 	requests, reviews := 0, 0
-	s := mustSession(t, sdk.Agent{Name: "reviewer", Parameters: agentctx.AgentParameters{SystemPromptSections: []string{"identity"}, Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Name: "reviewer", Parameters: agentctx.AgentParameters{SystemPromptSections: []string{"identity"}, Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		requests++
-		if !runtimeTextIn(r, id) || strings.Contains(r.SystemPrompt(), id) {
+		if !testkit.RuntimeTextIn(r, id) || strings.Contains(r.SystemPrompt(), id) {
 			t.Errorf("identity projection is incorrect: %s", r.SystemPrompt())
 		}
-		if runtimeTextIn(r, "Check the result once more.") != (requests == 2) {
+		if testkit.RuntimeTextIn(r, "Check the result once more.") != (requests == 2) {
 			t.Errorf("continuation projection is incorrect on request %d", requests)
 		}
 		if requests > 2 {
 			return model.Response{}, errors.New("unexpected extra generation")
 		}
-		return completion("candidate"), nil
-	})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(sdk.TaskEndContext) (sdk.TaskEndDecision, error) {
+		return testkit.Completion("candidate"), nil
+	})}, Callbacks: sdk.AgentCallbacks{ReviewTaskResult: func(sdk.TaskReviewContext) (sdk.TaskReviewDecision, error) {
 		reviews++
-		return sdk.TaskEndDecision{Continue: reviews == 1, Feedback: "Check the result once more."}, nil
+		return sdk.TaskReviewDecision{Continue: reviews == 1, Feedback: "Check the result once more."}, nil
 	}}})
 	id = s.ID()
 	task, err := startTask(s, "review")
@@ -62,17 +64,17 @@ func TestAgentIdentityAndContinuationAreRetained(t *testing.T) {
 }
 
 func TestReadableAgentIdentitySurvivesUpdatesAndFollowup(t *testing.T) {
-	ctx := deliveryContext(t)
+	ctx := testkit.DeliveryContext(t)
 	var id string
 	var requests atomic.Int32
-	s := mustSession(t, sdk.Agent{
+	s := testkit.MustSession(t, sdk.Agent{
 		Name: "reviewer/../../<unsafe>",
-		Parameters: agentctx.AgentParameters{SystemPromptSections: []string{"identity"}, Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+		Parameters: agentctx.AgentParameters{SystemPromptSections: []string{"identity"}, Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 			requests.Add(1)
-			if !runtimeTextIn(r, id) || strings.Contains(r.SystemPrompt(), id) {
+			if !testkit.RuntimeTextIn(r, id) || strings.Contains(r.SystemPrompt(), id) {
 				t.Errorf("identity missing from retained context: %s", r.SystemPrompt())
 			}
-			return completion("done"), nil
+			return testkit.Completion("done"), nil
 		})},
 		Callbacks: sdk.AgentCallbacks{
 			SystemPrompt: func(sdk.PromptContext) (string, error) { return "custom guidance", nil },
@@ -106,19 +108,19 @@ func TestReadableAgentIdentitySurvivesUpdatesAndFollowup(t *testing.T) {
 }
 
 func TestReadableSiblingIdentitiesAndParentReferences(t *testing.T) {
-	ctx := deliveryContext(t)
+	ctx := testkit.DeliveryContext(t)
 	observed := make(chan string, 2)
-	child := &sdk.Agent{Name: "reviewer", Description: "Reviews code", Parameters: agentctx.AgentParameters{SystemPromptSections: []string{"identity"}, Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		return completion("reviewed"), nil
+	child := &sdk.Agent{Name: "reviewer", Description: "Reviews code", Parameters: agentctx.AgentParameters{SystemPromptSections: []string{"identity"}, Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return testkit.Completion("reviewed"), nil
 	})}, Callbacks: sdk.AgentCallbacks{BeforeModel: []sdk.BeforeModelCallback{func(c sdk.ModelRequestContext) error {
-		if !runtimeTextIn(c.Request.Request(), "This agent ID: "+c.Agent.ID) {
+		if !testkit.RuntimeTextIn(c.Request.Request(), "This agent ID: "+c.Agent.ID) {
 			t.Error("child prompt does not identify its own instance")
 		}
 		observed <- c.Agent.ID
 		return nil
 	}}}}
-	s := mustSession(t, sdk.Agent{Name: "root", Subagents: []*sdk.Agent{child}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-		return completion("acknowledged"), nil
+	s := testkit.MustSession(t, sdk.Agent{Name: "root", Subagents: []*sdk.Agent{child}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+		return testkit.Completion("acknowledged"), nil
 	})}})
 	seen := map[string]bool{s.ID(): true}
 	for range 2 {
@@ -133,17 +135,17 @@ func TestReadableSiblingIdentitiesAndParentReferences(t *testing.T) {
 		if got := <-observed; got != agent.ID() {
 			t.Fatalf("child callback identity %q, want %q", got, agent.ID())
 		}
-	}
-	if err := s.WaitIdle(ctx); err != nil {
-		t.Fatal(err)
+		if err := s.WaitIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
 func TestReadableToolIdentitiesPreserveNativeCorrelation(t *testing.T) {
-	ctx := deliveryContext(t)
+	ctx := testkit.DeliveryContext(t)
 	var modelIDs, beforeIDs, executedIDs, afterIDs []string
 	step := 0
-	s := mustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+	s := testkit.MustSession(t, sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 		step++
 		if step > 1 {
 			calls := r.Messages().At(r.Messages().Len() - 2).ToolCalls()
@@ -163,13 +165,13 @@ func TestReadableToolIdentitiesPreserveNativeCorrelation(t *testing.T) {
 			}
 		}
 		if step <= 2 {
-			return batch(call("native-1", "read_file")), nil
+			return testkit.Batch(testkit.Call("native-1", "read_file")), nil
 		}
 		if step != 3 {
 			return model.Response{}, errors.New("unexpected extra generation")
 		}
-		return completion("done"), nil
-	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: spec("read_file"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+		return testkit.Completion("done"), nil
+	})}, Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("read_file"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 		executedIDs = append(executedIDs, c.CallID)
 		return tool.Text("contents"), nil
 	}}}, Callbacks: sdk.AgentCallbacks{
@@ -181,8 +183,8 @@ func TestReadableToolIdentitiesPreserveNativeCorrelation(t *testing.T) {
 				}
 			}
 		}},
-		BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error { beforeIDs = append(beforeIDs, c.CallID); return nil }},
-		AfterTool:  []sdk.AfterToolCallback{func(c sdk.ToolResultContext) { afterIDs = append(afterIDs, c.CallID) }},
+		BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error { beforeIDs = append(beforeIDs, c.CallID); return nil }},
+		AfterTool:  []tool.AfterCallCallback{func(c tool.CallResultContext) { afterIDs = append(afterIDs, c.CallID) }},
 	}})
 	task, err := startTask(s, "read twice")
 	if err != nil {
@@ -199,12 +201,12 @@ func TestReadableToolIdentitiesPreserveNativeCorrelation(t *testing.T) {
 func TestReadableBackgroundInvocationHasOneIdentity(t *testing.T) {
 	for _, source := range []string{"model", "direct"} {
 		t.Run(source, func(t *testing.T) {
-			ctx := deliveryContext(t)
+			ctx := testkit.DeliveryContext(t)
 			entered := make(chan string, 1)
 			release := make(chan struct{})
 			var invocationID string
 			var calls atomic.Int32
-			wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: spec("slow"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
+			wrapped, err := tool.WithExecution(tooltest.Fixture{Spec: testkit.Spec("slow"), Fn: func(c tool.Context, _ json.RawMessage) (json.RawMessage, error) {
 				entered <- c.CallID
 				select {
 				case <-release:
@@ -216,17 +218,17 @@ func TestReadableBackgroundInvocationHasOneIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := mustSession(t, sdk.Agent{Tools: []tool.Tool{wrapped}, Parameters: agentctx.AgentParameters{Model: modelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
+			s := testkit.MustSession(t, sdk.Agent{Tools: []tool.Tool{wrapped}, Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(_ context.Context, r model.Request) (model.Response, error) {
 				n := calls.Add(1)
 				if source == "model" && n == 1 {
-					return batch(model.NewToolCall(model.ToolCallInput{ID: "native-bg", Name: "slow", Arguments: json.RawMessage(`{"background":true}`)})), nil
+					return testkit.Batch(model.NewToolCall(model.ToolCallInput{ID: "native-bg", Name: "slow", Arguments: json.RawMessage(`{"background":true}`)})), nil
 				}
 				if source == "model" && n == 2 {
 					result := r.Messages().At(2).ToolResults().At(0)
 					if result.HasWork() == false || result.CallID() != result.Work().ID {
 						t.Errorf("launch introduced a second identity: %+v", result)
 					}
-					return completion("launched"), nil
+					return testkit.Completion("launched"), nil
 				}
 				found := false
 				for _, msg := range r.Messages().All() {
@@ -235,8 +237,8 @@ func TestReadableBackgroundInvocationHasOneIdentity(t *testing.T) {
 				if !found {
 					t.Errorf("completion lost invocation identity %q", invocationID)
 				}
-				return completion("acknowledged"), nil
-			})}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+				return testkit.Completion("acknowledged"), nil
+			})}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 				if c.CallID != c.WorkID {
 					t.Errorf("callback call=%q work=%q", c.CallID, c.WorkID)
 				}
@@ -300,12 +302,12 @@ func (b *failingIdentityBroker) ReserveIDs(ctx context.Context, count int) ([]st
 func TestIdentityAllocationFailureDoesNotAdmitTask(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {
 		t.Run(source, func(t *testing.T) {
-			ctx := deliveryContext(t)
+			ctx := testkit.DeliveryContext(t)
 			want := errors.New("identity authority unavailable")
-			broker := &failingIdentityBroker{Broker: lifecycleBroker(t), err: want}
+			broker := &failingIdentityBroker{Broker: testkit.LifecycleBroker(t), err: want}
 			failed := make(chan string, 1)
 			var failures atomic.Int32
-			s := newDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{}}, sdk.SessionConfig{Messaging: broker}, traceEvents(t, []func(traceObservation){func(c traceObservation) {
+			s := testkit.NewDeliverySession(t, &sdk.Agent{Callbacks: sdk.AgentCallbacks{}}, sdk.SessionConfig{Messaging: broker}, testkit.TraceEvents(t, []func(testkit.TraceObservation){func(c testkit.TraceObservation) {
 				if c.Event.Kind == "scheduling_failed" {
 					failures.Add(1)
 					select {
@@ -334,8 +336,8 @@ func TestIdentityAllocationFailureDoesNotAdmitTask(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if task, err := handle.Wait(ctx); task != nil || !errors.Is(err, want) {
-					t.Fatalf("queued task=%v err=%v", task, err)
+				if err := handle.Wait(ctx); !errors.Is(err, want) {
+					t.Fatalf("queued err=%v", err)
 				}
 				select {
 				case err := <-failed:
@@ -352,8 +354,8 @@ func TestIdentityAllocationFailureDoesNotAdmitTask(t *testing.T) {
 					t.Fatalf("failed agent accepted another operation: %v", err)
 				}
 			}
-			if len(s.Tasks()) != 0 || s.History().Len() != 0 {
-				t.Fatalf("failed allocation admitted work: tasks=%d history=%d", len(s.Tasks()), s.History().Len())
+			if len(sdk.RunSlotForTest(s)) != 0 || s.History().Len() != 0 {
+				t.Fatalf("failed allocation admitted work: tasks=%d history=%d", len(sdk.RunSlotForTest(s)), s.History().Len())
 			}
 			if err := s.WaitIdle(ctx); err != nil {
 				t.Fatal(err)
@@ -376,22 +378,22 @@ func TestIdentityAllocationFailureDoesNotAdmitTask(t *testing.T) {
 }
 
 func TestIdentityAllocationFailureAfterModelPreservesUsageWithoutUnassignedHistory(t *testing.T) {
-	ctx := deliveryContext(t)
+	ctx := testkit.DeliveryContext(t)
 	want := errors.New("identity authority unavailable")
-	broker := &failingIdentityBroker{Broker: lifecycleBroker(t), err: want}
+	broker := &failingIdentityBroker{Broker: testkit.LifecycleBroker(t), err: want}
 	var s *sdk.Session
 	var observed error
 	var executions atomic.Int32
 	definition := &sdk.Agent{
-		Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-			response := batch(call("native-call", "read_file"))
+		Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+			response := testkit.Batch(testkit.Call("native-call", "read_file"))
 			messageInput := response.Message.Input()
 			messageInput.Replay = model.NewReplay("test", "test", "endpoint", []model.JSON{model.NewJSON([]byte(`{}`))})
 			response.Message = model.NewMessage(messageInput)
 			response.Usage = model.Usage{InputTokens: 7, OutputTokens: 3, TotalTokens: 10}
 			return response, nil
 		})},
-		Tools: []tool.Tool{tooltest.Fixture{Spec: spec("read_file"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
+		Tools: []tool.Tool{tooltest.Fixture{Spec: testkit.Spec("read_file"), Fn: func(tool.Context, json.RawMessage) (json.RawMessage, error) {
 			executions.Add(1)
 			return tool.Text("must not execute"), nil
 		}}},
@@ -417,7 +419,7 @@ func TestIdentityAllocationFailureAfterModelPreservesUsageWithoutUnassignedHisto
 			}},
 		},
 	}
-	s = newDeliverySession(t, definition, sdk.SessionConfig{Messaging: broker})
+	s = testkit.NewDeliverySession(t, definition, sdk.SessionConfig{Messaging: broker})
 	task, err := startTask(s, "read")
 	if err != nil {
 		t.Fatal(err)
@@ -458,21 +460,21 @@ func (b *cancellableIdentityBroker) ReserveIDs(ctx context.Context, count int) (
 	return b.failingIdentityBroker.ReserveIDs(ctx, count)
 }
 
-func TestTaskLifetimeSpawnCancelsIdentityAllocationWithParent(t *testing.T) {
-	ctx := deliveryContext(t)
+func TestRunLifetimeSpawnCancelsIdentityAllocationWithParent(t *testing.T) {
+	ctx := testkit.DeliveryContext(t)
 	exhausted := errors.New("exhausted local reservation")
 	broker := &cancellableIdentityBroker{
-		failingIdentityBroker: &failingIdentityBroker{Broker: lifecycleBroker(t), err: exhausted},
+		failingIdentityBroker: &failingIdentityBroker{Broker: testkit.LifecycleBroker(t), err: exhausted},
 		entered:               make(chan struct{}, 1),
 	}
 	var s *sdk.Session
 	spawned := make(chan error, 1)
-	s = newDeliverySession(t, &sdk.Agent{
-		Parameters: agentctx.AgentParameters{SubagentLifetime: work.TaskLifetime, Model: newScriptedModel(t, "parent", callsTool("spawn_agent", map[string]string{"name": "reviewer", "instruction": "review"}))},
-		Subagents:  []*sdk.Agent{childDefinition("reviewer")},
+	s = testkit.NewDeliverySession(t, &sdk.Agent{
+		Parameters: agentctx.AgentParameters{SubagentLifetime: work.RunLifetime, Model: testkit.NewScriptedModel(t, "parent", testkit.CallsTool("spawn_agent", map[string]string{"name": "reviewer", "instruction": "review"}))},
+		Subagents:  []*sdk.Agent{testkit.ChildDefinition("reviewer")},
 		Callbacks: sdk.AgentCallbacks{
 			// The spawn call has its identity; the child's must come from an authority that blocks.
-			BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+			BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 				broker.fail.Store(true)
 				for i := 0; ; i++ {
 					_, err := s.NewID(c, "probe")
@@ -486,7 +488,7 @@ func TestTaskLifetimeSpawnCancelsIdentityAllocationWithParent(t *testing.T) {
 				broker.block.Store(true)
 				return nil
 			}},
-			AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) { spawned <- c.Err }},
+			AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) { spawned <- c.Err }},
 		},
 	}, sdk.SessionConfig{Messaging: broker})
 	parent, err := startTask(s, "delegate review")
@@ -536,18 +538,18 @@ func TestDirectAdmissionReleasesReservation(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
-				hooks := &inboxHooks{}
-				s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: modelFunc(func(context.Context, model.Request) (model.Response, error) {
-					return completion("done"), nil
-				})}}, sdk.SessionConfig{Messaging: hookedBroker{Broker: lifecycleBroker(t), hooks: hooks}})
+				hooks := &testkit.InboxHooks{}
+				s, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.ModelFunc(func(context.Context, model.Request) (model.Response, error) {
+					return testkit.Completion("done"), nil
+				})}}, sdk.SessionConfig{Messaging: testkit.HookedBroker{Broker: testkit.LifecycleBroker(t), Hooks: hooks}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer s.Close(context.Background())
-				hooks.exhaustReservedIDs(t, ctx, s)
+				hooks.ExhaustReservedIDs(t, ctx, s)
 				entered, release := make(chan struct{}), make(chan struct{})
 				var first sync.Once
-				hooks.onReserveIDs(func(c context.Context) error {
+				hooks.OnReserveIDs(func(c context.Context) error {
 					held := false
 					first.Do(func() { held = true })
 					if !held {
@@ -604,12 +606,14 @@ func TestDirectAdmissionReleasesReservation(t *testing.T) {
 					t.Fatal("WaitIdle after rejected start:", err)
 				}
 				if queued == nil {
-					if len(s.Tasks()) != 0 {
+					if len(sdk.RunSlotForTest(s)) != 0 {
 						t.Fatal("rejected start admitted a task")
 					}
 				} else {
-					task, err := queued.Wait(ctx)
-					if err != nil || task == nil || len(s.Tasks()) != 1 || s.History().Len() == 0 || s.History().At(0).Text() != "queued" {
+					taskErr := queued.Wait(ctx)
+					task := s.CurrentRunForTest()
+					err = taskErr
+					if err != nil || task == nil || len(sdk.RunSlotForTest(s)) != 1 || s.History().Len() == 0 || s.History().At(0).Text() != "queued" {
 						t.Fatalf("queued input was not delivered: task=%v err=%v", task, err)
 					}
 				}

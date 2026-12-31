@@ -230,12 +230,12 @@ func TestHostCatalogEditsCanBeRefreshedAndInvoked(t *testing.T) {
 				for _, result := range message.ToolResults().All() {
 					if result.Name() == "spawn_agent" {
 						var ack struct {
-							TaskID string `json:"task_id"`
+							AgentID string `json:"agent_id"`
 						}
 						if err := result.Data().Decode(&ack); err != nil {
 							return model.Response{}, err
 						}
-						taskID = ack.TaskID
+						taskID = ack.AgentID
 					}
 					if result.Name() == "load_skill" {
 						foundSkill = true
@@ -249,7 +249,7 @@ func TestHostCatalogEditsCanBeRefreshedAndInvoked(t *testing.T) {
 			if taskID == "" || !foundSkill {
 				return model.Response{}, errors.New("spawn did not return a task")
 			}
-			return batch(call("wait", "wait_agent", map[string]string{"task_id": taskID})), nil
+			return batch(call("wait", "wait_agent", map[string]string{"agent_id": taskID})), nil
 		case 5:
 			joined := ""
 			for _, message := range r.Messages().All() {

@@ -149,7 +149,7 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if count != 2 || len(receiver.Tasks()) != 0 {
+	if count != 2 || receiver.Snapshot().Status != sdk.AgentUnassigned {
 		return errors.New("manual delivery did not insert two messages without inference")
 	}
 	fmt.Printf("Inserted %d messages without starting a model task.\n", count)

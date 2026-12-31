@@ -194,7 +194,7 @@ func TestNativeMCPBackgroundCallUsesSharedHooksAndWaitTool(t *testing.T) {
 		}
 		return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
 	})
-	hook := func(c sdk.ToolCallContext) {
+	hook := func(c tool.CallContext) {
 		t.Helper()
 		if c.ToolName != name {
 			return
@@ -203,16 +203,16 @@ func TestNativeMCPBackgroundCallUsesSharedHooksAndWaitTool(t *testing.T) {
 			t.Errorf("hook identity/business args: %+v", c)
 		}
 	}
-	agent, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{wrapped, background.WaitTool{}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+	agent, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{wrapped, background.WaitTool{}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 		if c.ToolName == name {
 			before.Add(1)
 			hook(c)
 		}
 		return nil
-	}}, AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) {
+	}}, AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) {
 		if c.ToolName == name {
 			after.Add(1)
-			hook(c.ToolCallContext)
+			hook(c.CallContext)
 		}
 	}}}}, sdk.SessionConfig{WorkingDir: t.TempDir()})
 	if err != nil {
@@ -295,7 +295,7 @@ func TestUnloadedMCPCodeInvocationUsesSharedPolicyAndHooks(t *testing.T) {
 				}
 				return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
 			})
-			recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name}}, DeferredTools: []sdk.DeferredTool{{Tool: remote}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+			recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name}}, DeferredTools: []sdk.DeferredTool{{Tool: remote}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 				if c.ToolName == name {
 					hooks.Add(1)
 				}
@@ -405,7 +405,7 @@ func TestCodeMCPModelChoiceReturnsHandleUsableByWaitTool(t *testing.T) {
 		}
 		return model.Response{StopReason: model.Complete, Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"})}, nil
 	})
-	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name, arguments: json.RawMessage(`{"arguments":{},"background":true}`)}, background.WaitTool{}}, DeferredTools: []sdk.DeferredTool{{Tool: wrapped}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []sdk.BeforeToolCallback{func(c sdk.ToolCallContext) error {
+	recipe := &sdk.Agent{Parameters: agentctx.AgentParameters{Model: m}, Tools: []tool.Tool{catalogBridge{registry: registry, remote: name, arguments: json.RawMessage(`{"arguments":{},"background":true}`)}, background.WaitTool{}}, DeferredTools: []sdk.DeferredTool{{Tool: wrapped}}, Callbacks: sdk.AgentCallbacks{BeforeTool: []tool.BeforeCallCallback{func(c tool.CallContext) error {
 		if c.ToolName == name {
 			before.Add(1)
 			if c.WorkID == "" || string(c.Arguments) != `{}` {
@@ -413,7 +413,7 @@ func TestCodeMCPModelChoiceReturnsHandleUsableByWaitTool(t *testing.T) {
 			}
 		}
 		return nil
-	}}, AfterTool: []sdk.AfterToolCallback{func(c sdk.ToolResultContext) {
+	}}, AfterTool: []tool.AfterCallCallback{func(c tool.CallResultContext) {
 		if c.ToolName == name {
 			after.Add(1)
 		}

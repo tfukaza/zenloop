@@ -35,15 +35,11 @@ type Agent struct {
 	Name           string `json:"name"`
 	ParentID       string `json:"parent_id,omitempty"`
 	Status         string `json:"status"`
+	RunStatus      string `json:"run_status,omitempty"`
 	Residency      string `json:"residency,omitempty"`
 	ResidencyError string `json:"residency_error,omitempty"`
-	ActiveTaskID   string `json:"active_task_id,omitempty"`
-	Model          string `json:"model"`
-}
-type Task struct {
-	ID      string `json:"id"`
-	AgentID string `json:"agent_id"`
-	Status  string `json:"status"`
+
+	Model string `json:"model"`
 }
 type Work struct {
 	ID               string          `json:"id"`
@@ -61,7 +57,6 @@ type Session struct {
 	Closed      bool    `json:"closed"`
 	Residency   string  `json:"residency"`
 	Agents      []Agent `json:"agents"`
-	Tasks       []Task  `json:"tasks"`
 	Background  []Work  `json:"background"`
 }
 type ContextMessage struct {
@@ -73,11 +68,11 @@ type ContextMessage struct {
 
 // RuntimeContextRecord carries metadata for a catalog revision or task continuation.
 type RuntimeContextRecord struct {
-	Key       string `json:"key,omitempty"`
-	Revision  uint64 `json:"revision,omitempty"`
-	Removed   bool   `json:"removed,omitempty"`
-	TaskID    string `json:"task_id,omitempty"`
-	ModelCall int    `json:"model_call,omitempty"`
+	Key      string `json:"key,omitempty"`
+	Revision uint64 `json:"revision,omitempty"`
+	Removed  bool   `json:"removed,omitempty"`
+
+	ModelCall int `json:"model_call,omitempty"`
 }
 type QueuedMessage struct {
 	Content []model.ContentPart `json:"content,omitempty"`
@@ -92,14 +87,14 @@ type AgentDetail struct {
 	InterruptedMessages []QueuedMessage  `json:"interrupted_messages,omitempty"`
 }
 type Receipt struct {
-	OperationID string        `json:"operation_id"`
-	Status      string        `json:"status"`
-	TaskID      string        `json:"task_id,omitempty"`
-	Error       string        `json:"error,omitempty"`
-	Input       *MessageInput `json:"input,omitempty"`
+	OperationID string `json:"operation_id"`
+	Status      string `json:"status"`
+
+	Error string        `json:"error,omitempty"`
+	Input *MessageInput `json:"input,omitempty"`
 }
 type Started struct {
-	TaskID string `json:"task_id"`
+	AgentID string `json:"agent_id"`
 }
 type Changed struct {
 	SessionID string `json:"session_id"`
@@ -162,12 +157,12 @@ func (s RunStatus) Terminal() bool { return s != "" && s != RunRunning }
 
 // RunStep identifies an execution, including its enclosing block and iteration.
 type RunStep struct {
-	Path     string          `json:"path"`
-	Status   RunStatus       `json:"status"`
-	AgentIDs []string        `json:"agent_ids,omitempty"`
-	TaskIDs  []string        `json:"task_ids,omitempty"`
-	Result   json.RawMessage `json:"result,omitempty"`
-	Error    string          `json:"error,omitempty"`
+	Path     string    `json:"path"`
+	Status   RunStatus `json:"status"`
+	AgentIDs []string  `json:"agent_ids,omitempty"`
+
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // RunCaller identifies the model invocation that admitted a run.
@@ -211,16 +206,16 @@ type ModelChoice struct {
 
 // ProjectSettings describes the current project configuration.
 type ProjectSettings struct {
-	ToolPlacement          ToolPlacement      `json:"tool_placement"`
-	Models                 []ModelChoice      `json:"models"`
-	Credentials            []CredentialStatus `json:"credentials"`
-	IdleHibernateAfter     string             `json:"idle_hibernate_after"`
-	DisableIdleWakeup      bool               `json:"disable_idle_wakeup"`
-	MaxPendingOperations   int                `json:"max_pending_operations,omitempty"`
-	MaxPendingBytes        int                `json:"max_pending_bytes,omitempty"`
-	OperationBatchSize     int                `json:"operation_batch_size,omitempty"`
-	MaxBackgroundTools     int                `json:"max_background_tools,omitempty"`
-	MaxActiveSubagentTasks int                `json:"max_active_subagent_tasks,omitempty"`
+	ToolPlacement        ToolPlacement      `json:"tool_placement"`
+	Models               []ModelChoice      `json:"models"`
+	Credentials          []CredentialStatus `json:"credentials"`
+	IdleHibernateAfter   string             `json:"idle_hibernate_after"`
+	DisableIdleWakeup    bool               `json:"disable_idle_wakeup"`
+	MaxPendingOperations int                `json:"max_pending_operations,omitempty"`
+	MaxPendingBytes      int                `json:"max_pending_bytes,omitempty"`
+	OperationBatchSize   int                `json:"operation_batch_size,omitempty"`
+	MaxBackgroundTools   int                `json:"max_background_tools,omitempty"`
+	MaxSubagents         int                `json:"max_subagents,omitempty"`
 }
 
 // AgentSettings describes the last committed settings of one agent.

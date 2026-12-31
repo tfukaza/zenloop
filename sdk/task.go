@@ -6,15 +6,18 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
+
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
-// TaskResult contains the accepted answer and accumulated task statistics.
+// SessionResult contains the accepted answer and usage for the latest session run.
 // Output is validated JSON for structured agents and nil otherwise. Text contains
-// the same JSON in structured mode. Failed tasks publish neither answer field.
-type TaskResult struct {
+// the same JSON in structured mode. Failed runs publish neither answer field.
+type SessionResult struct {
 	Output     json.RawMessage  `json:"output,omitempty"`
 	Text       string           `json:"text"`
 	Usage      model.Usage      `json:"usage"`
@@ -23,7 +26,7 @@ type TaskResult struct {
 	StopReason model.StopReason `json:"stop_reason,omitempty"`
 }
 
-func (r TaskResult) clone() TaskResult {
+func (r SessionResult) clone() SessionResult {
 	r.Usage = r.Usage.Clone()
 	r.Output = slices.Clone(r.Output)
 	return r
@@ -39,56 +42,45 @@ func terminalStatus(err error, canceled bool) work.Status {
 	return work.Failed
 }
 
-// Task is a series of turns ending when queues are empty and completion is
-// allowed, or when execution fails or is canceled.
-// A turn is one LLM call, its output, and its complete requested tool batch.
-// Task retains its outcome independently of subsequent tasks.
-// Cancel requests stopping; Done/Wait establish that execution has fully stopped.
-// Do not copy a Task.
-type Task struct {
-	supervised    bool
+// sessionTask owns one stretch of execution and the latest result within a
+// session. Its identity stays inside the executor and diagnostic events.
+type sessionTask struct {
 	traceReady    chan struct{}
 	traceIdentity tracing.SpanContext
-	deleteOnEnd   bool
+	runEnd        agentctx.RunEndAction
 	ctx           context.Context
 	owner         *Session
 	info          work.Info
 	id            string
-	ancestors     []string
-	agentID       string
-	sessionID     string
 	cancel        context.CancelFunc
 	done          chan struct{}
 	mu            sync.Mutex
-	result        TaskResult
+	result        SessionResult
 	err           error
 }
 
-func (r *Task) ID() string { return r.id }
+func (r *sessionTask) ID() string { return r.id }
 
-func (r *Task) AgentID() string { return r.agentID }
+func (r *sessionTask) AgentID() string { return r.info.AgentID }
 
-// SessionID identifies the shared root runtime, including for child assignments.
-// AgentID identifies the particular conversation that executed this task.
-func (r *Task) SessionID() string { return r.sessionID }
-
-func (r *Task) Cancel() {
+func (r *sessionTask) Cancel() {
 	r.mu.Lock()
 	owner := r.owner
 	r.mu.Unlock()
 	if owner != nil {
 		owner.mu.Lock()
-		if owner.active == r {
-			owner.suppressResume = true
+		if owner.activeTaskLocked() == r {
+			owner.stopTaskLocked(r)
 		}
 		owner.mu.Unlock()
+		return
 	}
 	r.cancel()
 }
 
-func (r *Task) Done() <-chan struct{} { return r.done }
+func (r *sessionTask) Done() <-chan struct{} { return r.done }
 
-func (r *Task) Status() work.Status {
+func (r *sessionTask) Status() work.Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.info.Status
@@ -97,14 +89,14 @@ func (r *Task) Status() work.Status {
 // Wait includes work consumed at text or structured completion boundaries.
 // Wait cancellation affects only this waiter. Repeated waits return the retained
 // result. On wait cancellation, no partial result is published.
-func (r *Task) Wait(ctx context.Context) (TaskResult, error) {
+func (r *sessionTask) Wait(ctx context.Context) (SessionResult, error) {
 	select {
 	case <-r.done:
 	default:
 		select {
 		case <-r.done:
 		case <-ctx.Done():
-			return TaskResult{}, ctx.Err()
+			return SessionResult{}, ctx.Err()
 		}
 	}
 	r.mu.Lock()
@@ -114,65 +106,78 @@ func (r *Task) Wait(ctx context.Context) (TaskResult, error) {
 	return result, r.err
 }
 
-func (r *Task) finish(result TaskResult, err error, canceled bool) {
+func (r *sessionTask) finish(result SessionResult, err error, canceled bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	result = result.clone()
 	r.result, r.err = result, err
 	r.owner = nil
 	r.info.Status = terminalStatus(err, canceled)
-	close(r.done)
 }
 
 // Snapshot returns background identity and retained execution status.
-func (r *Task) Snapshot() work.Info {
+func (r *sessionTask) Snapshot() work.Info {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.info
 }
 
-// Wait waits for current subtree work, completion delivery, and summaries to settle.
-// It returns this session's latest retained assignment result, or ErrNotStarted if
-// no assignment has started. Canceling ctx stops only this waiter and returns no
-// partial result. Repeated waits retain the outcome until new work completes.
-func (a *Session) Wait(ctx context.Context) (TaskResult, error) {
-	if ctx == nil {
-		return TaskResult{}, errNilContext
-	}
+// Stop requests cancellation of the current run and leaves the session available
+// for another Start. Use Cancel to shut down the session.
+func (a *Session) Stop() {
 	a.mu.Lock()
-	started := a.started || len(a.tasks) > 0
+	if task := a.activeTaskLocked(); task != nil {
+		a.stopTaskLocked(task)
+	}
 	a.mu.Unlock()
-	if !started {
-		return TaskResult{}, ErrNotStarted
-	}
-	if err := a.WaitIdle(ctx); err != nil {
-		return TaskResult{}, err
-	}
-	var task *Task
-	for _, candidate := range a.Tasks() {
-		if candidate.agentID == a.id {
-			task = candidate
-		}
-	}
-	if task == nil {
-		return TaskResult{}, ErrNotStarted
-	}
-	return task.Wait(ctx)
+	a.runtime.notifyObservers()
 }
 
-// Tasks returns retained handles in admission order, including the active task.
-func (a *Session) Tasks() []*Task {
-	s := a.session
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var tasks []*Task
-	for _, task := range s.tasks {
-		for _, id := range task.ancestors {
-			if id == a.id {
-				tasks = append(tasks, task)
-				break
-			}
-		}
+func (a *Session) stopTaskLocked(task *sessionTask) {
+	if a.state == lifecycle.Open {
+		a.state = lifecycle.Stopping
 	}
-	return tasks
+	task.cancel()
+}
+
+func (a *Session) runStatusLocked() work.Status {
+	if task := a.currentTask; task != nil {
+		return task.Status()
+	}
+	return ""
+}
+
+// activeTaskLocked returns the task only while it owns execution.
+func (a *Session) activeTaskLocked() *sessionTask {
+	if task := a.currentTask; a.runStatusLocked() == work.Running {
+		return task
+	}
+	return nil
+}
+
+// Wait waits for the current run and the session's subtree to settle. It returns
+// the latest result available in this session. Canceling ctx affects the wait.
+func (a *Session) Wait(ctx context.Context) (SessionResult, error) {
+	if ctx == nil {
+		return SessionResult{}, errNilContext
+	}
+	a.mu.Lock()
+	task := a.currentTask
+	a.mu.Unlock()
+	if task == nil {
+		if a.Snapshot().Status == AgentDeleted {
+			return SessionResult{}, ErrAgentDeleted
+		}
+		return SessionResult{}, ErrNotStarted
+	}
+	if err := a.WaitIdle(ctx); err != nil {
+		return SessionResult{}, err
+	}
+	a.mu.Lock()
+	task = a.currentTask
+	a.mu.Unlock()
+	if task == nil {
+		return SessionResult{}, ErrAgentDeleted
+	}
+	return task.Wait(ctx)
 }

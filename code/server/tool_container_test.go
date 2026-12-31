@@ -107,7 +107,8 @@ func TestOfflineWorkerSharesModelRunPlacement(t *testing.T) {
 	s.mu.Lock()
 	session := s.sessions[current.ID].session
 	s.mu.Unlock()
-	run, err := session.StartAssignment("run")
+	err = session.Start("run")
+	run := session
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,8 @@ func TestOfflineProviderRoutesStayOnHost(t *testing.T) {
 			}
 			defer closeScope()
 			defer current.Close(context.Background())
-			task, err := current.StartAssignment("model probe")
+			err = current.Start("model probe")
+			task := current
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -205,7 +207,7 @@ func TestOfflineProviderRoutesStayOnHost(t *testing.T) {
 			write(configYAML(alternate.URL))
 			reload, err := current.Reload(ctx)
 			if err == nil {
-				_, err = reload.Wait(ctx)
+				err = reload.Wait(ctx)
 			}
 			if err == nil {
 				t.Fatal("reload accepted changed provider route")

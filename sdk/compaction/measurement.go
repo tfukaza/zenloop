@@ -139,7 +139,7 @@ func messageBytes(messages model.List[model.Message]) int64 {
 			}
 			if result.HasWork() {
 				info := result.Work()
-				size += int64(len(info.ID)+len(info.Kind)+len(info.Name)+len(info.AgentID)+len(info.InvokedByAgentID)+len(info.OriginTaskID)+len(info.Status)) + 128
+				size += int64(len(info.ID)+len(info.Kind)+len(info.Name)+len(info.AgentID)+len(info.InvokedByAgentID)+len(info.Status)) + 128
 			}
 		}
 	}

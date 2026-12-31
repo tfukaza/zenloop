@@ -176,7 +176,7 @@ func TestDeferredToolsReloadChangesExposureWithoutInference(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = op.Wait(t.Context()); err != nil {
+		if err := op.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if len(requests) != before {
@@ -220,7 +220,8 @@ func TestRestoredCallerReadsAssignedDefinitionBySourceFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	task, err := session.StartInputTask(sdk.UserMessage{Text: "inspect assigned definition"})
+	err = session.StartInput(sdk.UserMessage{Text: "inspect assigned definition"})
+	task := session
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,8 +351,8 @@ func TestSandboxBindingAcrossDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(ctx)
-	if err == nil && task == nil {
+	err = op.Wait(ctx)
+	if err == nil {
 		err = session.Start("Continue with the updated configuration.")
 	}
 	if err != nil {

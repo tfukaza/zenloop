@@ -90,8 +90,8 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task, err := sectionUpdate.Wait(t.Context()); err != nil || task != nil || m.calls != 0 {
-		t.Fatalf("section update started inference: task=%v err=%v calls=%d", task, err, m.calls)
+	if err := sectionUpdate.Wait(t.Context()); err != nil || m.calls != 0 {
+		t.Fatalf("section update started inference: err=%v calls=%d", err, m.calls)
 	}
 	sections[0] = "identity"
 	if got := s.Parameters().SystemPromptSections; !slices.Contains(got, "skills") || !slices.Contains(got, "agents") || len(got) != 2 {
@@ -102,9 +102,9 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		task, err := op.Wait(t.Context())
-		if err != nil || task != nil || m.calls != 0 {
-			t.Fatalf("update task=%v err=%v calls=%d", task, err, m.calls)
+		err = op.Wait(t.Context())
+		if err != nil || m.calls != 0 {
+			t.Fatalf("update err=%v calls=%d", err, m.calls)
 		}
 		if s.Capabilities().Tools["bash"] != enabled {
 			t.Fatal("selection not applied")
@@ -113,7 +113,7 @@ func TestTypedConfigurationIgnoresFilesAndUpdatesWithoutInference(t *testing.T) 
 	before := s.Name()
 	op, err := code.ApplyAgentConfig(t.Context(), s, agentrecipe.AgentConfigUpdate{Name: new("must-not-apply"), Capabilities: capability.Update{Tools: map[string]bool{"unknown": true}}}, code.Bindings{})
 	if err == nil {
-		_, err = op.Wait(t.Context())
+		err = op.Wait(t.Context())
 	}
 	if err == nil || s.Name() != before {
 		t.Fatal("invalid patch partially applied")
@@ -165,7 +165,7 @@ func TestTypedModelReplacementIsComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = op.Wait(t.Context()); err != nil {
+	if err = op.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if called != 1 || m.calls != 0 {
@@ -189,7 +189,7 @@ func TestRuntimeExecutionPreservesSelectionsAndCompactionReplacementIsExplicit(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = op.Wait(t.Context()); err != nil {
+	if err = op.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if s.Capabilities().Tools["bash"] || m.calls != 0 {
@@ -202,7 +202,7 @@ func TestRuntimeExecutionPreservesSelectionsAndCompactionReplacementIsExplicit(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = op.Wait(t.Context()); err != nil {
+	if err = op.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if s.Definition().Callbacks.ManageContext != nil || m.calls != 0 {
@@ -304,7 +304,7 @@ func TestQueuedCodeSkillListClearsGrantsAddedByEarlierReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, operation := range []*sdk.OperationHandle{reload, update} {
-		if _, err := operation.Wait(ctx); err != nil {
+		if err := operation.Wait(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}

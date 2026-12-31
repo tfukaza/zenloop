@@ -237,7 +237,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/agents/{agent}/start", s.start)
 	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/agents/{agent}/fork", s.forkAgent)
 	mux.HandleFunc("GET "+api.Prefix+"/sessions/{session}/operations/{operation}", s.receipt)
-	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/tasks/{task}/cancel", s.cancelTask)
+	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/agents/{agent}/stop", s.stopAgent)
 	mux.HandleFunc("GET "+api.Prefix+"/sessions/{session}/work/{work}", s.inspectWork)
 	mux.HandleFunc("POST "+api.Prefix+"/sessions/{session}/work/{work}/cancel", s.cancelWork)
 	mux.HandleFunc("GET "+api.Prefix+"/agents", s.listAgents)
@@ -497,13 +497,13 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	task, err := a.StartInputTask(sdk.UserMessage{Text: in.Text, Content: in.Content})
+	err := a.StartInput(sdk.UserMessage{Text: in.Text, Content: in.Content})
 	if err != nil {
 		failure(w, 409, err)
 		return
 	}
 	s.notify(h.session.ID())
-	write(w, 202, api.Started{TaskID: task.ID()})
+	write(w, 202, api.Started{AgentID: a.ID()})
 }
 func (s *Server) forkAgent(w http.ResponseWriter, r *http.Request) {
 	if err := decode(w, r, &struct{}{}); err != nil {
@@ -557,19 +557,22 @@ func (s *Server) receipt(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, savedReceipt(op))
 	}
 }
-func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
+func (s *Server) stopAgent(w http.ResponseWriter, r *http.Request) {
+	if err := decode(w, r, &struct{}{}); err != nil {
+		failure(w, 400, err)
+		return
+	}
 	h := s.writableSession(w, r)
 	if h == nil {
 		return
 	}
-	for _, t := range h.session.Tasks() {
-		if t.ID() == r.PathValue("task") {
-			t.Cancel()
-			write(w, 202, map[string]bool{"accepted": true})
-			return
-		}
+	agent, ok := h.session.Agent(r.PathValue("agent"))
+	if !ok {
+		failure(w, 404, fmt.Errorf("unknown agent"))
+		return
 	}
-	failure(w, 404, fmt.Errorf("unknown task"))
+	agent.Stop()
+	write(w, 202, map[string]bool{"accepted": true})
 }
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan string, 64)
@@ -715,7 +718,7 @@ func (s *Server) readCommitted(w http.ResponseWriter, r *http.Request) (sessions
 }
 
 func savedAgentDTO(agent sdk.AgentCheckpoint) api.Agent {
-	return api.Agent{ID: agent.ID, Name: agent.Name, ParentID: agent.ParentID, Status: string(agent.Status), ActiveTaskID: agent.ActiveTaskID, Model: agent.Model}
+	return api.Agent{ID: agent.ID, Name: agent.Name, ParentID: agent.ParentID, Status: string(agent.Status), RunStatus: string(agent.RunStatus), Model: agent.Model}
 }
 
 func (s *Server) agentResidency(sessionID string, out api.Agent) api.Agent {
@@ -742,18 +745,13 @@ func (s *Server) savedDTO(v sessionstate.Saved, loaded bool) api.Session {
 	if loaded {
 		residency = "loaded"
 	}
-	out := api.Session{ID: v.ID, RootAgentID: v.ID, Closed: !loaded, Residency: residency, Agents: []api.Agent{}, Tasks: []api.Task{}, Background: []api.Work{}}
+	out := api.Session{ID: v.ID, RootAgentID: v.ID, Closed: !loaded, Residency: residency, Agents: []api.Agent{}, Background: []api.Work{}}
 	for _, a := range v.State.Agents {
 		if a.Status != sdk.AgentDeleting && a.Status != sdk.AgentDeleted {
 			out.Agents = append(out.Agents, s.agentResidency(v.ID, savedAgentDTO(a)))
 		}
 	}
-	for _, task := range v.State.Tasks {
-		out.Tasks = append(out.Tasks, api.Task{ID: task.Info.ID, AgentID: task.Info.AgentID, Status: string(task.Info.Status)})
-		if task.Info.InvokedByAgentID != "" {
-			out.Background = append(out.Background, savedWorkDTO(task.Info))
-		}
-	}
+
 	for _, item := range v.State.Work {
 		out.Background = append(out.Background, savedWorkDTO(item.Info))
 	}
@@ -766,7 +764,7 @@ func savedReceipt(op sdk.OperationCheckpoint) api.Receipt {
 		u = "urgent"
 	}
 	return api.Receipt{
-		OperationID: string(op.ID), Status: string(op.Status), TaskID: op.TaskID, Error: op.Error,
+		OperationID: string(op.ID), Status: string(op.Status), Error: op.Error,
 		Input: &api.MessageInput{Text: op.Input.Text, Content: op.Input.Content, Urgency: u},
 	}
 }
@@ -793,7 +791,7 @@ func (s *Server) inspectAgent(w http.ResponseWriter, r *http.Request) {
 				ID: string(message.ID), Kind: message.Kind, Message: value,
 				Runtime: api.RuntimeContextRecord{
 					Key: runtime.Key, Revision: runtime.Revision, Removed: runtime.Removed,
-					TaskID: runtime.TaskID, ModelCall: runtime.ModelCall,
+					ModelCall: runtime.ModelCall,
 				},
 			})
 		}
@@ -827,17 +825,7 @@ func (s *Server) inspectWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("work")
-	for _, task := range v.State.Tasks {
-		if task.Info.ID == id {
-			out := savedWorkDTO(task.Info)
-			out.Status, out.Error = string(task.Info.Status), task.Error
-			if task.Info.Status != work.Running {
-				out.Output, _ = json.Marshal(task.Result)
-			}
-			write(w, 200, out)
-			return
-		}
-	}
+
 	for _, item := range v.State.Work {
 		if item.Info.ID == id {
 			out := savedWorkDTO(item.Info)
@@ -943,7 +931,7 @@ func (s *Server) reloadSettings(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusConflict, err)
 		return
 	}
-	if _, err := op.Wait(r.Context()); err != nil {
+	if err := op.Wait(r.Context()); err != nil {
 		switch {
 		case errors.Is(err, sdk.ErrCheckpoint):
 			failure(w, http.StatusInternalServerError, fmt.Errorf("could not commit the configuration reload"))

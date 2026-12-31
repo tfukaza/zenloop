@@ -129,7 +129,7 @@ func BenchmarkHarnessRounds(b *testing.B) {
 					b.Fatal(err)
 				}
 				for range 10 {
-					run, err := session.StartInputTask(UserMessage{Text: "benchmark question"})
+					run, err := session.StartRunForTest(UserMessage{Text: "benchmark question"})
 					if err != nil {
 						b.Fatal(err)
 					}

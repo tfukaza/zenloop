@@ -19,7 +19,7 @@ aliases:
 | `Wait` / `Close` | Waits for a result or requests shutdown and joins cleanup. |
 | `History` / `EditContext` | Inspects messages or edits the working context. |
 | `Update` | Submits a configuration change. |
-| `Spawn` | Prepares a child session. |
+| `PrepareChildren` | Creates child sessions for explicit starts. |
 
 ## Definition ownership
 
@@ -31,9 +31,11 @@ Each declared child needs a model, name, and description. Sibling names must be 
 
 `Session.Start` admits an assignment and records it as a user message. A task may include several turns. Each turn makes a model call and runs any foreground tools requested by the response. Each session runs one task at a time. Use `Session.Submit` to queue input while it is busy.
 
-`Session.Spawn` prepares children for the host to start. Starting a parent also starts its prepared descendants and waits for participating children before the parent's first model call. The model-facing spawn tool starts the child immediately. Each child keeps its own history.
+`Session.PrepareChildren` creates children for the host to start explicitly. Each call to `Start` runs the addressed session. The model-facing `spawn_agent` tool creates and starts a child in the background. Each child keeps its own history.
 
 `Session.Wait` returns the target's latest result once its subtree settles. Canceling the wait context ends only that wait. `Session.Cancel` closes admission and requests shutdown. `Session.Close` also waits for subtree cleanup. Closing the root releases shared resources.
+
+`Session.Snapshot()` reports lifecycle status and the activities currently in progress. A running task can report both `AgentActivityRunningTask` and `AgentActivityReadingInbox` at a delivery boundary. A host can also peek at the inbox during a model call, so a snapshot can show both inbox and model activity. Each kind appears once in `AgentSnapshot.Activities`, in sorted order. Use `Session.Observe` to be notified when a snapshot may have changed. Activity is live information, so checkpoints do not store it.
 
 ## Model requests
 
@@ -49,7 +51,26 @@ Use `Session.RegisterSystemNotice` for continuously changing state, such as a ta
 
 `Session.History` returns an immutable snapshot of the working conversation. `Session.EditContext` lets the application edit it while idle. During a model call, the context hooks can edit it before generation. Set `SessionConfig.TranscriptDir` to record original messages and edits for inspection.
 
-Applications can persist checkpoints and use `sdk.RestoreSession` to rebind saved conversations to agent definitions. A restored runtime starts idle. The application decides how to resume interrupted work.
+Applications can persist checkpoints and use `sdk.RestoreSession` to rebind
+saved conversations to agent definitions. The restore state includes retained
+run status. An interrupted run is reported by `Session.Wait` as `ErrRunInterrupted`,
+and the application decides when to start new work. An agent stopped before
+shutdown still requires an explicit start. A checkpoint with `DeletedAgents`
+records removal of the whole subtree in one transition. A metadata update with
+an empty agent status preserves the last recoverable lifecycle and run status.
+
+Every agent checkpoint includes `fork_kind`. It identifies the definition used
+to restore or inspect the agent. Each fork stays a child of the agent that
+created it. A fork of a fork keeps its definition origin.
+
+| Value | Definition origin |
+| --- | --- |
+| `none` | The ordinary root or a declared child. |
+| `root_definition` | A fork using the root definition. |
+| `child_definition` | A fork using a named child definition. |
+
+Saved state from before this schema change needs a new session and checkpoint
+journal. A missing or unknown kind is rejected on restore.
 
 ## Workspace
 

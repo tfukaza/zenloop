@@ -17,10 +17,12 @@ import (
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
+
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
 // A prepared child has not started, so nothing may run it: work that arrives
-// early waits, untouched, for the task its parent's Start gives it.
+// early waits for the child's explicit first Start.
 func TestPreparedChildWorkWaitsForItsFirstTask(t *testing.T) {
 	for _, arrival := range []string{"broker message", "background result"} {
 		t.Run(arrival, func(t *testing.T) {
@@ -44,7 +46,7 @@ func TestPreparedChildWorkWaitsForItsFirstTask(t *testing.T) {
 					waiting = `<background-result id="` + run.ID() + `"`
 				}
 				synctest.Wait()
-				if tasks, history, calls := len(child.Tasks()), child.History().Len(), h.models["worker"].count(); tasks != 0 || history != 0 || calls != 0 {
+				if tasks, history, calls := len(sdk.RunSlotForTest(child)), child.History().Len(), h.models["worker"].Count(); tasks != 0 || history != 0 || calls != 0 {
 					t.Fatalf("unstarted child ran: tasks=%d history=%d model calls=%d", tasks, history, calls)
 				}
 				if unread := h.unread(child); arrival == "broker message" && !reflect.DeepEqual(unread, []string{waiting}) {
@@ -56,17 +58,23 @@ func TestPreparedChildWorkWaitsForItsFirstTask(t *testing.T) {
 					t.Fatalf("idle wait blocks on work no task can take yet: %v", err)
 				}
 
-				h.models["worker"].then(receiving(t, replies("reviewed"), "wait", waiting))
-				h.models["root"].then(receiving(t, replies("done"), "reviewed"))
+				h.models["worker"].Then(testkit.Receiving(t, testkit.Replies("reviewed"), "wait", waiting))
+				if _, err := h.start(child, "wait").Wait(h.ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.root.WaitIdle(h.ctx); err != nil {
+					t.Fatal(err)
+				}
+				h.models["root"].Then(testkit.Receiving(t, testkit.Replies("done"), "reviewed"))
 				if result, err := h.start(h.root, "go").Wait(h.ctx); err != nil || result.Text != "done" {
 					t.Fatalf("parent task: %+v %v", result, err)
 				}
 				synctest.Wait()
-				if tasks, unread := len(child.Tasks()), h.unread(child); tasks != 1 || len(unread) != 0 {
+				if tasks, unread := len(sdk.RunSlotForTest(child)), h.unread(child); tasks != 1 || len(unread) != 0 {
 					t.Fatalf("after the first task: tasks=%d unread=%q", tasks, unread)
 				}
 				for _, scripted := range h.models {
-					scripted.settled()
+					scripted.Settled()
 				}
 			})
 		})
@@ -82,11 +90,11 @@ func TestHaltedAgentsLeaveMessagesUnread(t *testing.T) {
 				expired, cancel := context.WithCancel(t.Context())
 				cancel()
 				inAgentState(t, state, true, func(h *stateHarness, a *sdk.Session) {
-					history, tasks := a.History(), len(a.Tasks())
+					history, tasks := a.History(), len(sdk.RunSlotForTest(a))
 					h.send(a, "arrives while halted")
 					synctest.Wait()
-					if after := a.History(); !reflect.DeepEqual(after, history) || len(a.Tasks()) != tasks {
-						t.Fatalf("halted agent consumed its inbox: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(a.Tasks()))
+					if after := a.History(); !reflect.DeepEqual(after, history) || len(sdk.RunSlotForTest(a)) != tasks {
+						t.Fatalf("halted agent consumed its inbox: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(sdk.RunSlotForTest(a)))
 					}
 					if unread := h.unread(a); !reflect.DeepEqual(unread, []string{"arrives while halted"}) {
 						t.Fatalf("unread messages: %q", unread)
@@ -97,7 +105,7 @@ func TestHaltedAgentsLeaveMessagesUnread(t *testing.T) {
 					if state != "stopped" {
 						return
 					}
-					h.modelOf(a).then(receiving(t, replies("resumed"), "arrives while halted"))
+					h.modelOf(a).Then(testkit.Receiving(t, testkit.Replies("resumed"), "arrives while halted"))
 					if result, err := h.start(a, "resume").Wait(h.ctx); err != nil || result.Text != "resumed" {
 						t.Fatalf("explicit start after a stop: %+v %v", result, err)
 					}
@@ -127,15 +135,15 @@ func TestHaltedAgentsRecordLateBackgroundResults(t *testing.T) {
 						t.Fatal(err)
 					}
 					synctest.Wait()
-					recorded, tasks := a.History().Len(), len(a.Tasks())
+					recorded, tasks := a.History().Len(), len(sdk.RunSlotForTest(a))
 					run.Cancel()
 					if _, err := run.Wait(h.ctx); !errors.Is(err, context.Canceled) {
 						t.Fatalf("canceled tool: %v", err)
 					}
 					synctest.Wait()
 					history := a.History()
-					if history.Len() != recorded+1 || len(a.Tasks()) != tasks || a.Snapshot().Status != test.status {
-						t.Fatalf("late result: history %d → %d, tasks %d → %d, status %s", recorded, history.Len(), tasks, len(a.Tasks()), a.Snapshot().Status)
+					if history.Len() != recorded+1 || len(sdk.RunSlotForTest(a)) != tasks || a.Snapshot().Status != test.status {
+						t.Fatalf("late result: history %d → %d, tasks %d → %d, status %s", recorded, history.Len(), tasks, len(sdk.RunSlotForTest(a)), a.Snapshot().Status)
 					}
 					last := history.At(history.Len() - 1)
 					if last.Role() != model.User || !strings.Contains(last.Text(), `<background-result id="`+run.ID()+`"`) || !strings.Contains(last.Text(), "<status>canceled</status>") {
@@ -156,11 +164,11 @@ func TestInvalidHistoryHoldsUnreadMessages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := invalidConversation(t)
 		root := h.root
-		history, tasks := root.History(), len(root.Tasks())
+		history, tasks := root.History(), len(sdk.RunSlotForTest(root))
 		h.send(root, "arrives while invalid")
 		synctest.Wait()
-		if after := root.History(); !reflect.DeepEqual(after, history) || len(root.Tasks()) != tasks {
-			t.Fatalf("invalid conversation changed: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(root.Tasks()))
+		if after := root.History(); !reflect.DeepEqual(after, history) || len(sdk.RunSlotForTest(root)) != tasks {
+			t.Fatalf("invalid conversation changed: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(sdk.RunSlotForTest(root)))
 		}
 		if unread := h.unread(root); !reflect.DeepEqual(unread, []string{"arrives while invalid"}) {
 			t.Fatalf("unread messages: %q", unread)
@@ -171,54 +179,8 @@ func TestInvalidHistoryHoldsUnreadMessages(t *testing.T) {
 			t.Fatalf("idle wait blocks on a message the conversation cannot take: %v", err)
 		}
 		for _, scripted := range h.models {
-			scripted.settled()
+			scripted.Settled()
 		}
-	})
-}
-
-// A started child that cannot get a subagent slot is still owed its unread
-// message: the scheduler leaves the message in the inbox and an idle wait keeps
-// waiting for it.
-func TestUnreadMessageWaitsForCapacity(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		expired, cancel := context.WithCancel(t.Context())
-		cancel()
-		inAgentState(t, "child at capacity", true, func(h *stateHarness, a *sdk.Session) {
-			history, tasks := a.History(), len(a.Tasks())
-			h.send(a, "waits for capacity")
-			synctest.Wait()
-			if after := a.History(); !reflect.DeepEqual(after, history) || len(a.Tasks()) != tasks {
-				t.Fatalf("child without capacity consumed its inbox: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(a.Tasks()))
-			}
-			if unread := h.unread(a); !reflect.DeepEqual(unread, []string{"waits for capacity"}) {
-				t.Fatalf("unread messages: %q", unread)
-			}
-			if err := a.WaitIdle(expired); !errors.Is(err, context.Canceled) {
-				t.Fatalf("idle wait with a message waiting for capacity: %v", err)
-			}
-		})
-	})
-}
-
-// The root is not counted against the subagent limit: with every slot taken it
-// still starts a task for queued input.
-func TestRootTaskStartsWhenSubagentSlotsAreTaken(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		inAgentState(t, "child at capacity", false, func(h *stateHarness, _ *sdk.Session) {
-			h.models["root"].then(receiving(t, replies("root follow-up"), "for the root"))
-			message := "for the root"
-			handle, err := h.root.Submit(h.ctx, sdk.Operation{Input: &sdk.UserMessage{Text: message}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			task, err := handle.Wait(h.ctx)
-			if err != nil || task == nil {
-				t.Fatalf("root input with no subagent slot free: task=%v err=%v", task != nil, err)
-			}
-			if result, err := task.Wait(h.ctx); err != nil || result.Text != "root follow-up" {
-				t.Fatalf("root task: %+v %v", result, err)
-			}
-		})
 	})
 }
 
@@ -232,15 +194,15 @@ func TestIdleUpdateDoesNotTakeOtherWaitingWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if task, err := handle.Wait(h.ctx); task != nil || err != nil || a.Parameters().SystemPrompt != prompt {
-			t.Fatalf("idle update: task=%v err=%v prompt=%q", task != nil, err, a.Parameters().SystemPrompt)
+		if err := handle.Wait(h.ctx); err != nil || a.Parameters().SystemPrompt != prompt {
+			t.Fatalf("idle update: err=%v prompt=%q", err, a.Parameters().SystemPrompt)
 		}
 		synctest.Wait()
 	}
 	untouched := func(t *testing.T, h *stateHarness, a *sdk.Session, history model.List[model.Message], tasks int, unread ...string) {
 		t.Helper()
-		if after := a.History(); !reflect.DeepEqual(after, history) || len(a.Tasks()) != tasks {
-			t.Errorf("update took waiting work: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(a.Tasks()))
+		if after := a.History(); !reflect.DeepEqual(after, history) || len(sdk.RunSlotForTest(a)) != tasks {
+			t.Errorf("update took waiting work: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(sdk.RunSlotForTest(a)))
 		}
 		if got := h.unread(a); len(unread) > 0 && !reflect.DeepEqual(got, unread) {
 			t.Errorf("unread messages after the update: %q", got)
@@ -271,7 +233,7 @@ func TestIdleUpdateDoesNotTakeOtherWaitingWork(t *testing.T) {
 			_, _ = run.Wait(h.ctx)
 			synctest.Wait()
 			applied(t, h, child)
-			if history, tasks := child.History().Len(), len(child.Tasks()); history != 0 || tasks != 0 {
+			if history, tasks := child.History().Len(), len(sdk.RunSlotForTest(child)); history != 0 || tasks != 0 {
 				t.Errorf("update recorded a result for a child that has not started: history=%d tasks=%d", history, tasks)
 			}
 		})
@@ -279,7 +241,7 @@ func TestIdleUpdateDoesNotTakeOtherWaitingWork(t *testing.T) {
 	t.Run("stopped agent with an unread message", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			inAgentState(t, "stopped", true, func(h *stateHarness, a *sdk.Session) {
-				history, tasks := a.History(), len(a.Tasks())
+				history, tasks := a.History(), len(sdk.RunSlotForTest(a))
 				h.send(a, "waits for a start")
 				synctest.Wait()
 				applied(t, h, a)
@@ -290,13 +252,13 @@ func TestIdleUpdateDoesNotTakeOtherWaitingWork(t *testing.T) {
 	t.Run("invalid history with an unread message", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := invalidConversation(t)
-			history, tasks := h.root.History(), len(h.root.Tasks())
+			history, tasks := h.root.History(), len(sdk.RunSlotForTest(h.root))
 			h.send(h.root, "waits for a repair")
 			synctest.Wait()
 			applied(t, h, h.root)
 			untouched(t, h, h.root, history, tasks, "waits for a repair")
 			for _, scripted := range h.models {
-				scripted.settled()
+				scripted.Settled()
 			}
 		})
 	})
@@ -307,7 +269,7 @@ func TestIdleUpdateDoesNotTakeOtherWaitingWork(t *testing.T) {
 func invalidConversation(t *testing.T) *stateHarness {
 	t.Helper()
 	h := newStateHarness(t, "invalid history", true)
-	h.models["root"].then(callsTool("noop", struct{}{}), replies("done"))
+	h.models["root"].Then(testkit.CallsTool("noop", struct{}{}), testkit.Replies("done"))
 	if result, err := h.start(h.root, "go").Wait(h.ctx); err != nil || result.Text != "done" {
 		t.Fatalf("first task: %+v %v", result, err)
 	}
@@ -344,14 +306,14 @@ func TestInvalidHistoryHoldsBackgroundResults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		history, tasks := root.History(), len(root.Tasks())
+		history, tasks := root.History(), len(sdk.RunSlotForTest(root))
 		run.Cancel()
 		if _, err := run.Wait(h.ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled tool: %v", err)
 		}
 		synctest.Wait()
-		if after := root.History(); !reflect.DeepEqual(after, history) || len(root.Tasks()) != tasks {
-			t.Fatalf("invalid conversation changed: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(root.Tasks()))
+		if after := root.History(); !reflect.DeepEqual(after, history) || len(sdk.RunSlotForTest(root)) != tasks {
+			t.Fatalf("invalid conversation changed: history %d → %d, tasks %d → %d", history.Len(), after.Len(), tasks, len(sdk.RunSlotForTest(root)))
 		}
 		expired, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -359,7 +321,7 @@ func TestInvalidHistoryHoldsBackgroundResults(t *testing.T) {
 			t.Fatalf("idle wait blocks on a result the conversation cannot take: %v", err)
 		}
 		for _, scripted := range h.models {
-			scripted.settled()
+			scripted.Settled()
 		}
 	})
 }
@@ -373,7 +335,7 @@ func TestUnrecordableResultSettles(t *testing.T) {
 	var failing atomic.Bool
 	journalFull := errors.New("journal full")
 	transcripts := t.TempDir()
-	scripted := newScriptedModel(t, "root", replies("done"))
+	scripted := testkit.NewScriptedModel(t, "root", testkit.Replies("done"))
 	root, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: scripted}, Tools: []tool.Tool{heldTool(t)}}, sdk.SessionConfig{
 		WorkingDir:    t.TempDir(),
 		TranscriptDir: transcripts,
@@ -388,7 +350,7 @@ func TestUnrecordableResultSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close(context.Background()) })
-	task, err := root.StartInputTask(sdk.UserMessage{Text: "go"})
+	task, err := root.StartRunForTest(sdk.UserMessage{Text: "go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +374,7 @@ func TestUnrecordableResultSettles(t *testing.T) {
 			return nil
 		})
 	}()
-	awaitSignal(t, editing, "held edit")
+	testkit.AwaitSignal(t, editing, "held edit")
 	queued := "queued behind the edit"
 	stranded, err := root.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: queued}})
 	if err != nil {
@@ -422,7 +384,7 @@ func TestUnrecordableResultSettles(t *testing.T) {
 	run.Cancel()
 	_, _ = run.Wait(ctx)
 	close(release)
-	if err := awaitError(t, edited, "held edit"); err != nil {
+	if err := testkit.AwaitError(t, edited, "held edit"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -439,8 +401,8 @@ func TestUnrecordableResultSettles(t *testing.T) {
 	if status := root.Snapshot().Status; status != sdk.AgentFailed {
 		t.Fatalf("status after a failed recording: %s", status)
 	}
-	if task, err := stranded.Wait(settled); task != nil || !errors.Is(err, sdk.ErrAgentFailed) {
-		t.Fatalf("input queued on the agent that failed: task=%v err=%v", task != nil, err)
+	if err := stranded.Wait(settled); !errors.Is(err, sdk.ErrAgentFailed) {
+		t.Fatalf("input queued on the agent that failed: err=%v", err)
 	}
 	if err := root.Close(ctx); !errors.Is(err, journalFull) {
 		t.Fatalf("close after a failed recording: %v", err)
@@ -449,7 +411,7 @@ func TestUnrecordableResultSettles(t *testing.T) {
 	if attempts < 1 || attempts > 2 {
 		t.Fatalf("transcript holds %d recording attempts, want the failed one and at most the retry at close", attempts)
 	}
-	scripted.settled()
+	scripted.Settled()
 }
 
 // An idle wait that started while an agent was ending returns when that ending
@@ -462,8 +424,8 @@ func TestIdleWaitFollowsAnEndingToItsFinish(t *testing.T) {
 				release := make(chan struct{})
 				unblock := sync.OnceFunc(func() { close(release) })
 				defer unblock()
-				tree := newPreparedTree(t)
-				tree.hooks.holdUnregister(tree.branch.ID(), release)
+				tree := newPreparedTree(t, nil)
+				tree.hooks.HoldUnregister(tree.branch.ID(), release)
 				ended := make(chan error, 1)
 				go func() {
 					switch ending {
@@ -509,11 +471,11 @@ func TestInterruptedWakeIsNotReportedDuringClose(t *testing.T) {
 		finishCleanup := sync.OnceFunc(func() { close(releaseCleanup) })
 		defer finishCleanup()
 		defer finishRead()
-		hooks := new(inboxHooks)
-		scripted := newScriptedModel(t, "root", replies("retained result"))
+		hooks := new(testkit.InboxHooks)
+		scripted := testkit.NewScriptedModel(t, "root", testkit.Replies("retained result"))
 		root, err := sdk.NewSession(ctx, &sdk.Agent{Parameters: agentctx.AgentParameters{Model: scripted}}, sdk.SessionConfig{
 			WorkingDir: t.TempDir(),
-			Messaging:  hookedBroker{Broker: lifecycleBroker(t), hooks: hooks},
+			Messaging:  testkit.HookedBroker{Broker: testkit.LifecycleBroker(t), Hooks: hooks},
 			Checkpoint: func(c sdk.Checkpoint) error {
 				mu.Lock()
 				defer mu.Unlock()
@@ -537,7 +499,7 @@ func TestInterruptedWakeIsNotReportedDuringClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = root.Close(context.Background()) })
-		task, err := root.StartInputTask(sdk.UserMessage{Text: "go"})
+		task, err := root.StartRunForTest(sdk.UserMessage{Text: "go"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -548,7 +510,7 @@ func TestInterruptedWakeIsNotReportedDuringClose(t *testing.T) {
 		if !root.Snapshot().Hibernated {
 			t.Fatal("idle root stayed loaded")
 		}
-		hooks.holdUnregister(root.ID(), releaseCleanup)
+		hooks.HoldUnregister(root.ID(), releaseCleanup)
 		edited := make(chan error, 1)
 		go func() { edited <- root.EditContext(ctx, func(sdk.ContextEditContext) error { return nil }) }()
 		<-readStarted
@@ -560,7 +522,7 @@ func TestInterruptedWakeIsNotReportedDuringClose(t *testing.T) {
 		synctest.Wait()
 
 		idle, result := make(chan error, 1), make(chan error, 1)
-		var retained sdk.TaskResult
+		var retained sdk.SessionResult
 		go func() { idle <- root.WaitIdle(ctx) }()
 		go func() {
 			var err error

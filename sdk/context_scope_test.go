@@ -15,6 +15,8 @@ import (
 	"time"
 	"weak"
 
+	"github.com/tfukaza/zenloop/sdk/internal/transcript"
+
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/internal/identity"
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -83,11 +85,11 @@ func TestContextScopeValidatesAfterPendingMutation(t *testing.T) {
 			a := session
 			// Enough real IDs keep the selection record blocked in the pipe until drained.
 			for range 8192 {
-				a.history.appendMessage(model.NewMessage(model.MessageInput{Role: model.User, Text: "retained"}))
+				a.conversation.history.appendMessage(model.NewMessage(model.MessageInput{Role: model.User, Text: "retained"}))
 			}
-			a.history.appendMessage(model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "call", Name: "tool"})}}))
-			resultID = a.history.appendMessage(model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "call", Name: "tool"})}}))
-			a.transcript = &transcriptLog{file: writer}
+			a.conversation.history.appendMessage(model.NewMessage(model.MessageInput{Role: model.Assistant, ToolCalls: []model.ToolCall{model.NewToolCall(model.ToolCallInput{ID: "call", Name: "tool"})}}))
+			resultID = a.conversation.history.appendMessage(model.NewMessage(model.MessageInput{Role: model.Tool, ToolResults: []model.ToolResult{model.NewToolResult(model.ToolResultInput{CallID: "call", Name: "tool"})}}))
+			a.conversation.transcript = transcript.New("", writer)
 			if err := reader.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +99,7 @@ func TestContextScopeValidatesAfterPendingMutation(t *testing.T) {
 					finished <- a.EditContext(ctx, func(ctx ContextEditContext) error { return edit(ctx.Editor) })
 					return
 				}
-				run, err := session.StartInputTask(UserMessage{Text: "next task"})
+				run, err := session.StartRunForTest(UserMessage{Text: "next task"})
 				if err == nil {
 					_, err = run.Wait(ctx)
 				}
@@ -213,7 +215,7 @@ func TestReplaceWritesOneMutationBeforeChangingHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			if fail {
-				if err := a.transcript.file.Close(); err != nil {
+				if err := replaceTranscriptWriter(a, closedTranscriptWriter{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -229,7 +231,7 @@ func TestReplaceWritesOneMutationBeforeChangingHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, err := os.ReadFile(a.transcript.path)
+			raw, err := os.ReadFile(a.conversation.transcript.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,20 +262,20 @@ func TestDeletionReleasesObservedRequest(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	a := s
-	task, err := s.StartInputTask(UserMessage{Text: "retained input"})
+	task, err := s.StartRunForTest(UserMessage{Text: "retained input"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := task.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if a.observation == nil {
+	if a.conversation.observation == nil {
 		t.Fatal("missing observation")
 	}
 	if err := a.Delete(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if a.observation != nil {
+	if a.conversation.observation != nil {
 		t.Fatal("deleted agent retained model request")
 	}
 }

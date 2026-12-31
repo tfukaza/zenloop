@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	"github.com/tfukaza/zenloop/sdk/tracing"
 	"github.com/tfukaza/zenloop/sdk/tracing/jsontrace"
 	"github.com/tfukaza/zenloop/sdk/tracing/oteladapter"
+	"github.com/tfukaza/zenloop/sdk/workflow"
 	"golang.org/x/term"
 )
 
@@ -148,7 +150,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	maxCalls := flags.Int("max-model-calls", 32, "Maximum model calls per task")
 	concurrency := flags.Int("max-concurrent-tools", 4, "Maximum simultaneous tools per task")
 	maxBackgroundTools := flags.Int("max-background-tools", 4, "Maximum active background tools in the session")
-	maxSubagentTasks := flags.Int("max-subagent-tasks", 16, "Maximum active subagent tasks in the session")
+	maxSubagents := flags.Int("max-subagents", 16, "Maximum retained subagents in the session")
 	maxOutput := flags.Int("max-output-tokens", 4096, "Maximum model output tokens per response")
 	modelTimeout := flags.Duration("model-timeout", 120*time.Second, "Timeout for each model request")
 	toolTimeout := flags.Duration("tool-timeout", 60*time.Second, "Timeout for each tool call")
@@ -167,7 +169,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return err
 	}
-	if *maxBackgroundTools < 1 || *maxSubagentTasks < 1 {
+	if *maxBackgroundTools < 1 || *maxSubagents < 1 {
 		return fmt.Errorf("background tool and subagent task limits must be positive")
 	}
 	if flags.NArg() != 0 {
@@ -312,7 +314,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		TranscriptDir: *transcriptDir,
 		RootOverrides: overrides,
 		ResolveModel:  resolveModel,
-		WorkLimits:    sdk.WorkLimits{MaxBackgroundTools: *maxBackgroundTools, MaxSubagentTasks: *maxSubagentTasks},
+		WorkLimits:    sdk.WorkLimits{MaxBackgroundTools: *maxBackgroundTools, MaxSubagents: *maxSubagents},
 	}
 	options := codeyaml.OpenOptions{Clients: savedClients, ToolContainer: placement}
 	if *save {
@@ -791,80 +793,88 @@ func runResume(ctx context.Context, args []string, stdout, stderr io.Writer) (re
 }
 
 func executeDefinitionAssignment(ctx context.Context, session *sdk.Session, members []sdk.SpawnRequest, id, prompt string, machine bool, stdout, stderr io.Writer) error {
-	var required map[string]bool
+	var children []*sdk.Session
 	if len(members) != 0 {
 		for i := range members {
+			members[i].RecordOnly = true
 			members[i].Instruction += "\n\nTeam assignment:\n" + prompt
 		}
-		children, err := session.Spawn(members...)
+		var err error
+		children, err = session.PrepareChildren(members...)
 		if err != nil {
 			return errors.Join(err, session.Close(context.Background()))
 		}
-		required = make(map[string]bool, len(children))
-		for _, child := range children {
-			required[child.ID()] = true
-		}
+
 	}
-	return executeAssignment(ctx, session, required, id, prompt, machine, stdout, stderr)
+	return executeAssignment(ctx, session, children, id, prompt, machine, stdout, stderr)
 }
 
-func executeAssignment(ctx context.Context, session *sdk.Session, required map[string]bool, id, prompt string, machine bool, stdout, stderr io.Writer) (resultErr error) {
+func executeAssignment(ctx context.Context, session *sdk.Session, children []*sdk.Session, id, prompt string, machine bool, stdout, stderr io.Writer) (resultErr error) {
 	defer func() { resultErr = errors.Join(resultErr, session.Close(context.Background())) }()
 	if id != "" && !machine {
 		if _, err := fmt.Fprintln(stderr, "session_id", id); err != nil {
 			return err
 		}
 	}
-	prior := len(session.Tasks())
-	var result sdk.TaskResult
-	taskErr := session.Start(prompt)
-	if taskErr != nil && id == "" {
-		return taskErr
+	var result sdk.SessionResult
+	var mu sync.Mutex
+	var outcomes error
+	required := make(map[string]bool, len(children))
+	for _, child := range children {
+		required[child.ID()] = true
 	}
-	if taskErr == nil {
-		taskErr = session.WaitIdle(ctx)
+	unsubscribe, err := session.RegisterCallbacks(sdk.SessionCallbacks{AfterTask: []sdk.AfterTaskCallback{func(outcome sdk.TaskResultContext) {
+		mu.Lock()
+		defer mu.Unlock()
+		item := outcome.Result
+		result.Usage.Add(item.Usage)
+		result.ModelCalls += item.ModelCalls
+		result.ToolCalls += item.ToolCalls
+		if outcome.Agent.ID == session.ID() {
+			result.Text, result.Output, result.StopReason = item.Text, item.Output, item.StopReason
+			outcomes = errors.Join(outcomes, outcome.Err)
+		} else if required[outcome.Agent.ID] && outcome.Err != nil {
+			outcomes = errors.Join(outcomes, fmt.Errorf("required team member %s: %w", outcome.Agent.ID, outcome.Err))
+		}
+	}}})
+	if err != nil {
+		return err
 	}
-	if taskErr == nil || ctx.Err() == nil {
-		tasks := session.Tasks()
-		if len(tasks) > prior {
-			var aggregate sdk.TaskResult
-			for _, task := range tasks[prior:] {
-				item, err := task.Wait(ctx)
-				aggregate.Usage.Add(item.Usage)
-				aggregate.ModelCalls += item.ModelCalls
-				aggregate.ToolCalls += item.ToolCalls
-				if task.AgentID() == session.ID() {
-					aggregate.Text = item.Text
-					aggregate.Output = item.Output
-					aggregate.StopReason = item.StopReason
-					if err != nil {
-						taskErr = errors.Join(taskErr, err)
-					}
-				} else if required[task.AgentID()] && err != nil {
-					taskErr = errors.Join(taskErr, fmt.Errorf("required team member %s: %w", task.AgentID(), err))
-				}
-			}
-			result = aggregate
+	defer unsubscribe()
+	runErr := workflow.StartTeam(ctx, session, children, prompt)
+	if runErr != nil && id == "" {
+		return runErr
+	}
+	if runErr == nil {
+		runErr = session.WaitIdle(ctx)
+		if runErr != nil {
+			session.Cancel()
+			_ = session.WaitClosed(context.WithoutCancel(ctx))
 		}
 	}
+	mu.Lock()
+	runErr = errors.Join(runErr, outcomes)
+	// The encoder uses a stable snapshot even if a callback was selected before unsubscribe.
+	final := result
+	mu.Unlock()
 	if machine {
 		output := struct {
-			sdk.TaskResult
+			sdk.SessionResult
 			SessionID string `json:"session_id,omitempty"`
 			Error     string `json:"error,omitempty"`
-		}{TaskResult: result, SessionID: id}
-		if taskErr != nil {
-			output.Error = taskErr.Error()
+		}{SessionResult: final, SessionID: id}
+		if runErr != nil {
+			output.Error = runErr.Error()
 		}
 		if err := json.NewEncoder(stdout).Encode(output); err != nil {
-			return errors.Join(taskErr, err)
+			return errors.Join(runErr, err)
 		}
-	} else if result.Text != "" {
-		if _, err := fmt.Fprintln(stdout, result.Text); err != nil {
-			return errors.Join(taskErr, err)
+	} else if final.Text != "" {
+		if _, err := fmt.Fprintln(stdout, final.Text); err != nil {
+			return errors.Join(runErr, err)
 		}
 	}
-	return taskErr
+	return runErr
 }
 
 func openRunTracing(ctx context.Context, verbose bool, stderr io.Writer) (*slog.Logger, *tracing.Provider, func(), error) {

@@ -1,5 +1,5 @@
 // Command structured sets Agent.OutputSchema and prints the validated JSON result
-// from TaskResult.Output. It sends a real OpenAI request.
+// from SessionResult.Output. It sends a real OpenAI request.
 package main
 
 import (

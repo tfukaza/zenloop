@@ -530,7 +530,7 @@ func run() error {
 		taskCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 		started := time.Now()
 		err = session.Start(assignment)
-		var result sdk.TaskResult
+		var result sdk.SessionResult
 		if err == nil {
 			result, err = session.Wait(taskCtx)
 		}

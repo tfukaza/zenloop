@@ -36,7 +36,6 @@ type Progress struct {
 	Path     string
 	Status   Status
 	AgentIDs []string
-	TaskIDs  []string
 	Result   json.RawMessage
 	Error    string
 }
@@ -91,7 +90,6 @@ func (e *Runner) recordStep(step Progress) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	step.AgentIDs = slices.Clone(step.AgentIDs)
-	step.TaskIDs = slices.Clone(step.TaskIDs)
 	step.Result = slices.Clone(step.Result)
 	return e.observe(step)
 }
@@ -344,36 +342,46 @@ func (e *Runner) repeat(ctx context.Context, path, scope string, repeat *Repeat,
 	return Values{"steps": out}, ErrExhausted
 }
 
+type assignmentResult struct {
+	agentID string
+	result  sdk.SessionResult
+	err     error
+}
+
 func (e *Runner) assignment(ctx context.Context, target RunTarget, scope, slot, prompt string, state *Progress) (Values, error) {
-	agent, tasks, err := e.admitAssignment(ctx, target, scope, slot, prompt, state)
+	agent, members, done, unsubscribe, err := e.admitAssignment(ctx, target, scope, slot, prompt, state)
 	if err != nil {
 		return nil, err
 	}
-	// Wait for the lead's exact assignment and every initial member assignment.
-	type completed struct {
-		task   *sdk.Task
-		result sdk.TaskResult
-		err    error
-	}
-	done := make(chan completed, len(tasks))
-	for _, task := range tasks {
-		go func() {
-			result, err := task.Wait(ctx)
-			done <- completed{task, result, err}
-		}()
+	defer unsubscribe()
+	if len(members) != 0 {
+		if err := StartTeam(ctx, agent, members, prompt); err != nil {
+			for _, member := range members {
+				err = errors.Join(err, member.Delete(context.WithoutCancel(ctx)))
+			}
+			return nil, err
+		}
 	}
 	var output Values
 	var first error
-	for range tasks {
-		item := <-done
+	for range cap(done) {
+		var item assignmentResult
+		select {
+		case item = <-done:
+		case <-ctx.Done():
+			first = errors.Join(first, ctx.Err())
+			agent.Cancel()
+			_ = agent.WaitIdle(context.WithoutCancel(ctx))
+			return nil, first
+		}
 		if item.err != nil && first == nil {
 			first = item.err
-			if item.task.AgentID() != agent.ID() {
-				first = fmt.Errorf("required team member %s: %w", item.task.AgentID(), item.err)
+			if item.agentID != agent.ID() {
+				first = fmt.Errorf("required team member %s: %w", item.agentID, item.err)
 			}
 			agent.Cancel()
 		}
-		if item.task.AgentID() == agent.ID() && item.err == nil {
+		if item.agentID == agent.ID() && item.err == nil {
 			output = Values{"text": item.result.Text}
 			if item.result.Output != nil {
 				output["output"] = item.result.Output
@@ -403,11 +411,11 @@ func (e *Runner) assignment(ctx context.Context, target RunTarget, scope, slot, 
 	return output, first
 }
 
-func (e *Runner) admitAssignment(ctx context.Context, target RunTarget, scope, slot, prompt string, state *Progress) (_ *sdk.Session, _ []*sdk.Task, err error) {
+func (e *Runner) admitAssignment(ctx context.Context, target RunTarget, scope, slot, prompt string, state *Progress) (_ *sdk.Session, _ []*sdk.Session, _ chan assignmentResult, _ func(), err error) {
 	e.admit.Lock()
 	defer e.admit.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	agent := e.session
 	var children []*sdk.Session
@@ -433,9 +441,9 @@ func (e *Runner) admitAssignment(ctx context.Context, target RunTarget, scope, s
 		key = scope + ":" + slot
 		agent = e.retained[key]
 		if slot == "" || agent == nil {
-			prepared, err := e.session.PrepareChildren(sdk.SpawnRequest{Name: target.Agent})
+			prepared, err := prepareChildren(ctx, e.session, sdk.SpawnRequest{Name: target.Agent})
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			agent = prepared[0]
 			created = agent
@@ -447,12 +455,13 @@ func (e *Runner) admitAssignment(ctx context.Context, target RunTarget, scope, s
 	if len(target.Members) > 0 {
 		members := append([]sdk.SpawnRequest(nil), target.Members...)
 		for i := range members {
+			members[i].RecordOnly = true
 			members[i].Instruction += "\n\nTeam assignment:\n" + prompt
 		}
 		var err error
-		children, err = agent.PrepareChildren(members...)
+		children, err = prepareChildren(ctx, agent, members...)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 	state.AgentIDs = append(state.AgentIDs, agent.ID())
@@ -460,25 +469,61 @@ func (e *Runner) admitAssignment(ctx context.Context, target RunTarget, scope, s
 		state.AgentIDs = append(state.AgentIDs, child.ID())
 	}
 	if err := e.recordStep(*state); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	task, err := agent.StartAssignment(prompt)
+	members := append([]*sdk.Session{agent}, children...)
+	results := make(chan assignmentResult, len(members))
+	var unsubscribers []func()
+	unsubscribe := func() {
+		for _, stop := range unsubscribers {
+			stop()
+		}
+	}
+	for _, member := range members {
+		read := sync.Once{}
+		stop, err := member.RegisterCallbacks(sdk.SessionCallbacks{AfterTask: []sdk.AfterTaskCallback{func(outcome sdk.TaskResultContext) {
+			if outcome.Agent.ID == member.ID() {
+				read.Do(func() {
+					results <- assignmentResult{member.ID(), outcome.Result, outcome.Err}
+				})
+			}
+		}}})
+		if err != nil {
+			unsubscribe()
+			return nil, nil, nil, nil, err
+		}
+		unsubscribers = append(unsubscribers, stop)
+	}
+	if len(children) == 0 {
+		if err := agent.Start(prompt); err != nil {
+			unsubscribe()
+			return nil, nil, nil, nil, err
+		}
+	}
+	return agent, children, results, unsubscribe, nil
+}
+
+// Results from a previous step may briefly reserve this parent for delivery.
+func prepareChildren(ctx context.Context, parent *sdk.Session, requests ...sdk.SpawnRequest) ([]*sdk.Session, error) {
+	changes, err := parent.Observe(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	tasks := []*sdk.Task{task}
-	for _, child := range children {
-		tasks = append(tasks, child.Tasks()[0])
+	defer changes.Close()
+	for {
+		children, err := parent.PrepareChildren(requests...)
+		if !errors.Is(err, sdk.ErrBusy) {
+			return children, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case _, open := <-changes.Changed:
+			if !open {
+				return nil, sdk.ErrSessionClosed
+			}
+		}
 	}
-	for _, task := range tasks {
-		state.TaskIDs = append(state.TaskIDs, task.ID())
-	}
-	if err := e.recordStep(*state); err != nil {
-		agent.Cancel()
-		_ = agent.WaitIdle(context.WithoutCancel(ctx))
-		return nil, nil, err
-	}
-	return agent, tasks, nil
 }
 
 // AssignmentText combines an instruction and structured inputs.

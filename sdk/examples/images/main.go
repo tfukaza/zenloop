@@ -56,7 +56,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err = handle.Wait(ctx); err != nil {
+	if err = handle.Wait(ctx); err != nil {
 		return err
 	}
 	m.enabled = true

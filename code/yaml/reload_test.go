@@ -86,7 +86,10 @@ func TestHarnessUpfrontModelAndReload(t *testing.T) {
 	}
 	loaded.Root.Callbacks.SystemPrompt = func(sdk.PromptContext) (string, error) { return "GO CALLBACK", nil }
 	endCalls := 0
-	loaded.Root.Callbacks.ReviewTaskResult = func(sdk.TaskEndContext) (sdk.TaskEndDecision, error) { endCalls++; return sdk.TaskEndDecision{}, nil }
+	loaded.Root.Callbacks.ReviewTaskResult = func(sdk.TaskReviewContext) (sdk.TaskReviewDecision, error) {
+		endCalls++
+		return sdk.TaskReviewDecision{}, nil
+	}
 	session, err := sdk.NewSession(t.Context(), loaded.Root, loaded.Config)
 	if err != nil {
 		t.Fatal(err)
@@ -97,8 +100,8 @@ func TestHarnessUpfrontModelAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(t.Context())
-	if err == nil && task == nil {
+	err = op.Wait(t.Context())
+	if err == nil {
 		err = session.Start("Continue with the updated configuration.")
 	}
 	if err != nil {
@@ -192,7 +195,7 @@ func TestFullReloadRetainsDeniedBuiltinCatalogWithoutEnablingIt(t *testing.T) {
 	}
 	h, err := s.Update(t.Context(), sdk.AgentUpdate{Capabilities: capability.Update{Tools: map[string]bool{"bash": true}}})
 	if err == nil {
-		_, err = h.Wait(t.Context())
+		err = h.Wait(t.Context())
 	}
 	if err == nil {
 		t.Fatal("denied builtin re-enabled")
@@ -200,7 +203,7 @@ func TestFullReloadRetainsDeniedBuiltinCatalogWithoutEnablingIt(t *testing.T) {
 	replacements := s.Definition().Tools
 	h, err = s.Update(t.Context(), sdk.AgentUpdate{Tools: &replacements, Capabilities: capability.Update{Tools: map[string]bool{"bash": true}}})
 	if err == nil {
-		_, err = h.Wait(t.Context())
+		err = h.Wait(t.Context())
 	}
 	if err == nil {
 		t.Fatal("replacement tool catalog bypassed denied builtin")
@@ -226,7 +229,7 @@ func TestReloadTargetsInvokingFileAgentAndPreservesExistingSiblings(t *testing.T
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close(context.Background()) })
-	children, err := root.Spawn(sdk.SpawnRequest{Name: "child", Instruction: "task"}, sdk.SpawnRequest{Name: "child", Instruction: "task"})
+	children, err := root.PrepareChildren(sdk.SpawnRequest{Name: "child", Instruction: "task"}, sdk.SpawnRequest{Name: "child", Instruction: "task"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +259,7 @@ func reloadForTest(ctx context.Context, s *sdk.Session) (*sdk.OperationHandle, e
 	if err != nil {
 		return nil, err
 	}
-	_, err = h.Wait(ctx)
+	err = h.Wait(ctx)
 	return h, err
 }
 
@@ -293,7 +296,7 @@ func TestSavedChildReloadUsesNamedDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rebound, err := bound.Config.RestoreAgent(t.Context(), sdk.AgentCheckpoint{Name: child.Name, Binding: patch.CheckpointBinding})
+	rebound, err := bound.Config.RestoreAgent(t.Context(), sdk.AgentCheckpoint{ParentID: "root", ForkKind: sdk.ForkNone, Name: child.Name, Binding: patch.CheckpointBinding})
 	if err != nil || rebound.OutputSchema != nil || rebound.Parameters.SystemPrompt != "Updated review" || rebound.Parameters.Model.ModelID() != "child-model" {
 		t.Fatalf("rebound child: %+v, %v", rebound, err)
 	}
@@ -342,4 +345,57 @@ type recipeTestModel string
 func (m recipeTestModel) ModelID() string { return string(m) }
 func (m recipeTestModel) Generate(context.Context, model.Request) (model.Response, error) {
 	panic("binding must not run inference")
+}
+
+func TestForkBindingsUseDefinitionOrigin(t *testing.T) {
+	dir := t.TempDir()
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", `model: {id: root-model}
+limits: {max_model_calls: 9}
+subagents: [worker]
+`)
+	writeHarnessFile(t, dir, ".zenloop/agents/worker.yaml", `version: 1
+kind: Agent
+name: worker
+model: {id: child-model}
+limits: {max_model_calls: 3}
+`)
+	cfg := codeyaml.SessionConfig{
+		WorkingDir: dir,
+		ResolveModel: func(_ context.Context, definition code.ModelDefinition) (model.Model, error) {
+			return recipeTestModel(definition.ID), nil
+		},
+	}
+	_, raw, _, err := codeyaml.OpenSession(t.Context(), cfg, codeyaml.OpenOptions{Persist: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup, _, _, err := codeyaml.OpenSession(t.Context(), cfg, codeyaml.OpenOptions{Recipe: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind  sdk.ForkKind
+		name  string
+		model string
+		calls int
+	}{
+		{sdk.ForkNone, "worker", "child-model", 3},
+		{sdk.ForkFromRootDefinition, "lead", "root-model", 9},
+		{sdk.ForkFromChildDefinition, "worker", "child-model", 3},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			saved := sdk.AgentCheckpoint{ID: "fork", ParentID: "root", Name: tc.name, ForkKind: tc.kind, Binding: raw}
+			rebound, err := setup.Config.RestoreAgent(t.Context(), saved)
+			if err != nil || rebound.Parameters.Model.ModelID() != tc.model {
+				t.Fatalf("rebound definition: %+v, %v", rebound, err)
+			}
+			inspected, err := codeyaml.InspectAgent("root", saved)
+			if err != nil || inspected.MaxModelCalls != tc.calls {
+				t.Fatalf("inspected definition: %+v, %v", inspected, err)
+			}
+		})
+	}
+	if _, err := codeyaml.InspectAgent("root", sdk.AgentCheckpoint{ID: "fork", ParentID: "root", Binding: raw}); err == nil {
+		t.Fatal("inspection accepted a missing fork kind")
+	}
 }

@@ -7,7 +7,7 @@ unchanged RAM use.
 
 ## Controlled scheduler workload
 
-[`BenchmarkScheduler`](../../../sdk/scheduler_bench_test.go) runs 1, 8, 32, or 128 child
+[`BenchmarkScheduler`](../../../sdk/internal/integration/scheduler/scheduler_bench_test.go) runs 1, 8, 32, or 128 child
 workers and one stopped coordinator: total agents are **N + 1**. The coordinator
 performs one canceled setup model call, then only retains child completions.
 Each measured burst delivers one message to every child and waits for inference,
@@ -99,7 +99,7 @@ Use the same benchmark source and toolchain in both checkouts. Run sequentially;
 do not mix timing with race tests or other benchmarks.
 
 ```sh
-go test -c -o /tmp/zenloop-sdk.test ./sdk
+go test -c -o /tmp/zenloop-sdk.test ./sdk/internal/integration/scheduler
 /usr/bin/time -l /tmp/zenloop-sdk.test \
   -test.run '^$' -test.bench '^BenchmarkScheduler$' \
   -test.benchtime=20x -test.count=3 -test.benchmem

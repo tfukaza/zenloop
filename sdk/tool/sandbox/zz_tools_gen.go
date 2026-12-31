@@ -12,7 +12,7 @@ var _ tool.Tool = (*codeTool)(nil)
 func (t codeTool) Definition() tool.Definition {
 	d := tool.Definition{Name: "execute_code", Description: "Execute Python 3 in a fresh isolated execution environment. Only mounted working-directory files persist inside the script environment. Exposed host tools use ZenLoop process permissions, including paths outside that directory. Import tools and ToolError from zenloop_tools. tools.call(name, arguments) returns a dictionary or raises ToolError with partial .data; use threads for independent calls. tools.list() returns the catalog; tools.describe(name) returns one definition. No direct network access. Use tools.list() for the input/output schemas of permitted tools. Callable host tool summaries: ", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"code": map[string]any{"maxLength": json.Number("1048576"), "minLength": json.Number("1"), "type": "string"}}, "required": []any{"code"}, "type": "object"}, OutputSchema: map[string]any{"type": "object"}}
 	t.ConfigureDefinition(&d)
-	d.DescriptionCallback = t.Describe
+	d.Callbacks.Describe = t.Describe
 	return d
 }
 func (t codeTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {
@@ -29,7 +29,7 @@ var _ tool.Tool = (*shellTool)(nil)
 func (t shellTool) Definition() tool.Definition {
 	d := tool.Definition{Name: "bash", Description: "Run bash --noprofile --norc -c in a fresh isolated execution environment with no network or host credentials. Only workspace files persist. ", Parameters: map[string]any{"additionalProperties": false, "properties": map[string]any{"command": map[string]any{"maxLength": json.Number("1048576"), "minLength": json.Number("1"), "type": "string"}}, "required": []any{"command"}, "type": "object"}, OutputSchema: map[string]any{"type": "object"}}
 	t.ConfigureDefinition(&d)
-	d.DescriptionCallback = t.Describe
+	d.Callbacks.Describe = t.Describe
 	return d
 }
 func (t shellTool) Execute(ctx tool.Context, raw json.RawMessage) (tool.Result, error) {

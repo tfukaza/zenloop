@@ -179,7 +179,7 @@ func TestServeSharedBroker(t *testing.T) {
 		path := sessions + "/" + session.ID + "/agents/" + session.RootAgentID + "/start"
 		var started api.Started
 		brokerTestRequest(t, ctx, worker, "POST", path, string(input), 202, &started)
-		waitBrokerTestTask(t, ctx, worker, sessions+"/"+session.ID, started.TaskID)
+		waitBrokerTestAgent(t, ctx, worker, sessions+"/"+session.ID, started.AgentID)
 		select {
 		case call := <-modelCalls:
 			if call.prompt != prompt {
@@ -252,28 +252,28 @@ func TestServeSharedBroker(t *testing.T) {
 	checkSend(b, peerSession, peerAgent, bSession, "agent_id", bAgent.ID, "delivery after peer exit")
 }
 
-func waitBrokerTestTask(t *testing.T, ctx context.Context, worker brokerTestWorker, path, taskID string) {
+func waitBrokerTestAgent(t *testing.T, ctx context.Context, worker brokerTestWorker, path, agentID string) {
 	t.Helper()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		var session api.Session
 		brokerTestRequest(t, ctx, worker, "GET", path, "", 200, &session)
-		for _, task := range session.Tasks {
-			if task.ID != taskID {
+		for _, agent := range session.Agents {
+			if agent.ID != agentID {
 				continue
 			}
-			switch task.Status {
+			switch agent.RunStatus {
 			case "completed":
 				return
 			case "failed", "canceled":
-				t.Fatalf("task %s ended with status %s", taskID, task.Status)
+				t.Fatalf("agent %s ended with run status %s", agentID, agent.RunStatus)
 			}
 		}
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
-			t.Fatalf("waiting for task %s: %v", taskID, ctx.Err())
+			t.Fatalf("waiting for agent %s: %v", agentID, ctx.Err())
 		}
 	}
 }

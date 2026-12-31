@@ -2,16 +2,16 @@ package sdk
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/capability"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/skill"
 	"github.com/tfukaza/zenloop/sdk/tool"
+	"github.com/tfukaza/zenloop/sdk/tool/tooltest"
 	"github.com/tfukaza/zenloop/sdk/work"
 )
 
@@ -30,7 +30,7 @@ func TestPreparedPromptRefreshAndOwnership(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	compose := func(d *preparedDefinition) (string, []model.ToolDefinition) {
 		t.Helper()
-		p, defs, err := s.composeSystemPrompt(t.Context(), &Task{id: "task"}, 1, nil, d)
+		p, defs, err := s.composeSystemPrompt(t.Context(), &sessionTask{id: "task"}, 1, nil, d)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -85,12 +85,48 @@ func TestBackgroundNoticeRetainsOnlyRunningWork(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close(context.Background()) })
 	done := make(chan struct{})
 	close(done)
-	s.invoked = []work.Handle{&ToolRun{done: done, info: work.Info{ID: "finished", Kind: work.ToolKind, Status: work.Completed}}, &ToolRun{done: make(chan struct{}), info: work.Info{ID: "active", Kind: work.ToolKind, Status: work.Running}}}
+	s.invoked = []*ToolRun{&ToolRun{done: done, info: work.Info{ID: "finished", Kind: work.ToolKind, Status: work.Completed}}, &ToolRun{done: make(chan struct{}), info: work.Info{ID: "active", Kind: work.ToolKind, Status: work.Running}}}
 	notice := s.backgroundNotice()
 	if strings.Contains(notice, "finished") || !strings.Contains(notice, `id="active"`) {
 		t.Fatalf("notice=%s", notice)
 	}
 	if len(s.Background()) != 2 {
 		t.Fatal("notice discarded retained work")
+	}
+}
+
+// BenchmarkPromptComposition isolates steady-state prompt rendering from model I/O.
+func BenchmarkPromptComposition(b *testing.B) {
+	for _, completed := range []int{0, 1000} {
+		for _, dynamic := range []bool{false, true} {
+			b.Run(fmt.Sprintf("completed=%d/dynamic=%t", completed, dynamic), func(b *testing.B) {
+				var tools []tool.Tool
+				for i := 0; i < 8; i++ {
+					spec := tool.Definition{Name: fmt.Sprintf("tool_%d", i), Description: "Example tool", Parameters: map[string]any{"type": "object", "properties": map[string]any{"value": map[string]any{"type": "string"}}}, OutputSchema: tool.TextSchema()}
+					if dynamic {
+						spec.Callbacks.Describe = func(tool.DescriptionContext) (string, error) { return "Current description", nil }
+					}
+					tools = append(tools, tooltest.Fixture{Spec: spec})
+				}
+				s, err := NewSession(b.Context(), &Agent{Name: "worker", Parameters: agentctx.AgentParameters{Model: transcriptModel{}}, Tools: tools}, SessionConfig{WorkingDir: b.TempDir()})
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(func() { _ = s.Close(context.Background()) })
+				a := s
+				for range completed {
+					a.invoked = append(a.invoked, &ToolRun{info: work.Info{Status: work.Completed}})
+				}
+				d := a.configuration()
+				run := &sessionTask{id: "task"}
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					if _, _, err := a.composeSystemPrompt(b.Context(), run, 1, nil, d); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }

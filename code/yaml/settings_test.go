@@ -334,7 +334,7 @@ func TestStandaloneCompactionUsesProjectCredentials(t *testing.T) {
 }
 
 func TestExecutionSettingsInheritanceAndOwnership(t *testing.T) {
-	input, err := rootSettings(t, "execution:\n  bash:\n    mode: model-choice\n    lifetime: task\n    timeout: 15m\n")
+	input, err := rootSettings(t, "execution:\n  bash:\n    mode: model-choice\n    lifetime: run\n    timeout: 15m\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestExecutionSettingsInheritanceAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := selected.Execution["bash"]
-	if policy.Mode != "background-only" || policy.Lifetime != "task" || policy.Timeout != 15*time.Minute {
+	if policy.Mode != "background-only" || policy.Lifetime != "run" || policy.Timeout != 15*time.Minute {
 		t.Fatalf("policy: %+v", policy)
 	}
 	*input.Execution["bash"].Lifetime = "session"
@@ -453,7 +453,7 @@ func TestHostClientsOverrideProjectNamesAndOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := op.Wait(t.Context()); err != nil {
+	if err := op.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if session.Clients().All()["host"] != client || session.Definition().Parameters.Model.ModelID() != "second" {
@@ -505,7 +505,7 @@ func TestReloadedRefreshToolRetainsProjectClientPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := op.Wait(t.Context()); err != nil {
+	if err := op.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if session.Clients() != clients {
@@ -634,8 +634,8 @@ func TestGatewayBindingAndSessionPolicy(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	task, err := op.Wait(waitCtx)
-	if err == nil && task == nil {
+	err = op.Wait(waitCtx)
+	if err == nil {
 		err = session.Start("Continue with the updated configuration.")
 	}
 	if err != nil {
@@ -772,7 +772,7 @@ func TestDirectConnectionPolicyAcrossCustomRoots(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unchanged connection with application-owned child: %v", err)
 			}
-			if _, err := op.Wait(t.Context()); err != nil {
+			if err := op.Wait(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			retained := session.Definition().Subagents

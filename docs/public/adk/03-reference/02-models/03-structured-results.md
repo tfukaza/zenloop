@@ -15,14 +15,14 @@ OutputSchema requires an object-root schema and changes completion to validated 
 | --- | --- |
 | `Agent.OutputSchema` | Sets the object-root schema the ADK uses to validate final output. |
 | `submit_result` | Lets the model submit the final JSON object. |
-| `TaskResult.Output` | Contains validated JSON on success. `TaskResult.Text` contains the same compact JSON. |
+| `SessionResult.Output` | Contains validated JSON on success. `SessionResult.Text` contains the same compact JSON. |
 | `output_schema` in Code | Configures the schema on a project agent. |
 
 Agents return ordinary text unless their definition supplies `OutputSchema`.
 Structured agents receive an SDK-owned `submit_result` tool. Its arguments are
 the final result object; ordinary assistant text remains commentary. A successful
-task returns the validated object in `TaskResult.Output` as `json.RawMessage`,
-with identical compact JSON in `TaskResult.Text` for text consumers.
+task returns the validated object in `SessionResult.Output` as `json.RawMessage`,
+with identical compact JSON in `SessionResult.Text` for text consumers.
 
 ```go
 type Review struct {
@@ -133,10 +133,10 @@ schemas surface through the existing provider error path.
 
 ## Results, updates, and ownership
 
-`Task.Wait` returns independently owned result bytes on each call. Mutating
+`Session.Wait` returns independently owned result bytes on each call. Mutating
 `Output`, a schema supplied to construction or updates, or a schema returned by
 `Session.Definition` does not change retained state. JSON numbers retain their
-precision. Adding a raw JSON slice means `TaskResult` is no longer comparable
+precision. Adding a raw JSON slice means `SessionResult` is no longer comparable
 with Go's `==` operator.
 
 `AgentUpdate.OutputSchema` uses a pointer to distinguish preserving, replacing,

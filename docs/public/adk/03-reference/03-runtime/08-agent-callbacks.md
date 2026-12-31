@@ -5,23 +5,24 @@ aliases:
   - callbacks
 ---
 
-# Agent callbacks
+# SDK callbacks
 
 Callbacks customize configuration, context preparation, model calls, task boundaries, tool execution, and delivery. Before hooks validate operations and after hooks observe their outcomes. Hooks run outside state locks. Tool hooks can overlap, so synchronize shared state. For model, tool, and task progress events, register a tracing processor through `SessionConfig.Tracing`. See [agent tracing](11-agent-tracing.md).
 
-Callbacks are optional typed functions, supplied in an agent definition or broker
-configuration. Each type is named `…Callback`; default implementations are named
-`Default…`. See the runnable [callback example](../../../../../sdk/examples/callbacks/main.go).
+Callbacks are optional typed functions. Set them on `Agent.Callbacks`,
+`SessionConfig.Callbacks`, `tool.Definition.Callbacks`, or the broker
+configuration. Use `Session.RegisterCallbacks` to add hooks to an open
+session. See the runnable [callback example](../../../../../sdk/examples/callbacks/main.go).
 
 | Category | Return | Meaning |
 | --- | --- | --- |
-| `BeforeTask`, `BeforeModel`, `BeforeTool`, `BeforeDelivery`, `BeforePublish` | `error` | Nil proceeds; an error rejects the operation. |
-| Corresponding `After…` callbacks | Nothing | Observe the outcome without replacing it or undoing effects. |
-| `SystemPrompt`, `FormatDelivery`, tool descriptions | `(string, error)` | Return generated text or fail. |
+| `BeforeTask`, `BeforeModel`, `BeforeTool`, `BeforeCall`, `BeforeDelivery`, `BeforePublish` | `error` | Nil proceeds. An error rejects the operation. |
+| Corresponding `After…` callbacks and `AfterClose` | Nothing | Observe the outcome without replacing it or undoing effects. |
+| `SystemPrompt`, `FormatDelivery`, `Describe` | `(string, error)` | Return generated text or fail. |
 | `ReloadConfig` | `(AgentUpdate, error)` | Resolve a configuration patch from the agent definition during reload. |
 | `Configure`, `PrepareContext`, `PreparePublish` | `(value, error)` | Return overrides, notices, or outgoing content. |
 | `ShouldDeliver`, `ShouldWake` | `(bool, error)` | False defers/suppresses without an SDK failure. |
-| `ReviewTaskResult` | `(TaskEndDecision, error)` | Zero permits completion; `Continue: true` asks for another turn. |
+| `ReviewTaskResult` | `(TaskReviewDecision, error)` | Zero permits completion; `Continue: true` asks for another turn. |
 | `ManageContext`, `ContextEditCallback` | `error` | Edit through their scoped editor; nil means success. |
 
 A nil prompt callback uses the static prompt. The SDK adds the resolved working
@@ -41,10 +42,66 @@ Define lists in Go before constructing the session; plugins can append their
 hooks while assembling the definition. Retained and returned lists are copied,
 while closures and their captured application state remain shared.
 
+## Session callbacks
+
+`BeforeTask` and `AfterTask` apply to tasks on the registered session and its
+descendants. Agent hooks run first, followed by hooks on the task's session
+and then its ancestors, nearest first. Each session invokes hooks in
+registration order. The SDK selects `BeforeTask` at admission and
+`AfterTask` at completion, so a host can subscribe while a task is active.
+The returned function unregisters the callbacks. Hooks already selected can
+still run.
+
+```go
+unregister, err := session.RegisterCallbacks(sdk.SessionCallbacks{
+    AfterTask: []sdk.AfterTaskCallback{func(c sdk.TaskResultContext) {
+        fmt.Printf("%s finished with %s\n", c.Agent.ID, c.Status)
+    }},
+})
+if err != nil {
+    return err
+}
+defer unregister()
+```
+
+`AfterClose` runs once for the registered session when closing or deletion
+ends its lifetime. It reports the agent-owned cleanup outcome and finishes
+before the session signals shutdown. The root then releases shared runtime
+resources. Register on a child to observe that child's close.
+
+## Tool callbacks
+
+`tool.Definition.Callbacks` provides `Describe`, `BeforeCall`, and
+`AfterCall` for an individual tool. An agent's `BeforeTool` gates apply
+first. Once they allow a prepared invocation, the tool's `BeforeCall`
+hooks can still reject it.
+
+Agent and tool hooks share the `tool.BeforeCallCallback` and
+`tool.AfterCallCallback` signatures.
+
+```go
+definition.Callbacks.BeforeCall = []tool.BeforeCallCallback{
+    func(c tool.CallContext) error {
+        if !approved(c.Arguments) {
+            return errors.New("Approval is required before publishing this draft.")
+        }
+        return nil
+    },
+}
+```
+
+A rejection skips the implementation. A foreground call returns the rejection
+as tool-error feedback the model can act on. A background call reports the
+error through its work outcome. The tool's `AfterCall` and the agent's
+`AfterTool` both see the rejection with `Invoked == false` when the tool gate
+rejects the call. If the agent gate rejects it first, only the agent's
+`AfterTool` runs. Tool outcome hooks receive separate snapshots. The tool's
+`AfterCall` runs before the agent's `AfterTool`.
+
 ## Identity and ownership
 
 Agent contexts embed `context.Context` and contain an owned `Agent` snapshot.
-`TaskID` is empty outside a task. `ModelCall` is a one-based primary call index.
+`ModelCall` is a one-based primary call index.
 Tool hook contexts include `CallID`, `ToolName`, business `Arguments`, and a
 `WorkID` for background execution. Outcome contexts expose `Err`; use
 `ctx.Context.Err()` to inspect cancellation where that field shadows the method.
@@ -127,23 +184,24 @@ defer notice.Close()
 ```
 
 Keys must be unique among an agent's active registrations. Set empty text to
-temporarily hide a notice. Use the active `TaskID` to expire the registration
-automatically when a task ends. An omitted task ID scopes it to the agent.
+temporarily hide a notice. Set `CurrentRun: true` to expire the registration when the current run ends.
+The default scopes it to the session.
 The SDK freezes one snapshot after context preparation. A later edit appears in
 a subsequent request. These notices stay outside history, compaction, and
 checkpoints. Hosts recreate registrations when restoring a session.
 
 ## Lifecycle boundaries
 
-A callback pair is captured together at task admission, model-turn resolution,
+An agent callback pair is captured together at task admission, model-turn resolution,
 validated tool admission, or delivery reservation. Reconfiguration affects future
 operations; an in-flight operation keeps its original closing callback. Every
 entered phase runs its configured after-hook list, including before rejection.
 Validation failures before phase admission do not manufacture lifecycle events.
 
 - Task hooks surround admitted task execution. Idle delivery can precede
-  `BeforeTask`. `AfterTask` gets the frozen result/status/error; the task stays
-  busy and its wait handle stays incomplete until observation finishes.
+  `BeforeTask`. Agent and session `AfterTask` hooks receive the same final
+  outcome, including checkpoint failures. The task stays busy until those
+  callbacks finish.
 - Model hooks surround primary generation using the final prepared request.
   `AfterModel.Invoked` distinguishes a rejected request from a provider call.
   It observes provider/protocol errors, not later transcript persistence or
@@ -160,8 +218,8 @@ Validation failures before phase admission do not manufacture lifecycle events.
   and failure. `SavedMessages > 0` with an error means history was saved but
   broker finalization failed; retry remains fenced to prevent duplication.
 
-Direct calls to models/tools, auxiliary compaction inference, and nested tool
-implementation calls do not automatically create additional SDK lifecycle hooks.
+Direct calls to a model or a raw tool implementation do not run SDK lifecycle
+hooks. Tool calls through a registry run the tool definition's callbacks.
 
 ## Progress for persistent hosts
 
@@ -184,7 +242,7 @@ flushing and shutting down the provider. Processors do not change runtime behavi
 and their failures cannot veto work. A background launch receipt can precede actual
 execution completion; the tool implementation span stays open until execution ends.
 
-`AfterTask` remains useful for a detailed task result. `Session.Observe`
+`AfterTask` gives hosts a detailed task result. `Session.Observe`
 coalesces committed-state changes for hosts that refresh a snapshot.
 
 ## Configuration and broker boundaries
@@ -230,7 +288,9 @@ permanent idle worker is introduced. Deletion and shutdown join owned workers.
 
 ## Observe lifecycle callbacks
 
-Run from the repository root to log events after model calls and after task completion. The example also gates each model call and asks for one continuation before accepting the result. It uses a deterministic model and needs no credentials.
+Run from the repository root to see a tool reject a call before execution
+and a session report its task outcome. The example uses a deterministic model
+and needs no credentials.
 
 ```sh
 go run ./sdk/examples/callbacks

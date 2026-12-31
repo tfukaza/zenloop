@@ -48,7 +48,7 @@ Use `zlc` to run a headless task, execute a project definition, or start a super
 | `--max-model-calls` | 32 per task |
 | `--max-concurrent-tools` | 4 per task |
 | `--max-background-tools` | 4 per session |
-| `--max-subagent-tasks` | 16 per session |
+| `--max-subagents` | 16 per session |
 | `--max-output-tokens` | 4,096 per response |
 | `--model-timeout` | 120 seconds per request |
 | `--tool-timeout` | 60 seconds per call |

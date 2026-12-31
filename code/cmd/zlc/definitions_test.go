@@ -261,7 +261,7 @@ output: {patch: steps.rounds.steps.implement.text}
 	reviewers := map[string]bool{}
 	var implementer string
 	for _, step := range result.Steps {
-		if len(step.TaskIDs) == 0 {
+		if len(step.AgentIDs) == 0 {
 			continue
 		}
 		id := step.AgentIDs[0]
@@ -362,7 +362,7 @@ output: {verdict: steps.attempts.steps.attempt.steps.check.output.verdict}
 		if step.Path == "/unreachable" {
 			t.Fatal("started a step after repeat exhaustion")
 		}
-		if len(step.AgentIDs) == 2 && len(step.TaskIDs) == 2 && strings.Contains(string(step.Result), "changes") {
+		if len(step.AgentIDs) == 2 && strings.Contains(string(step.Result), "changes") {
 			teams++
 		}
 	}

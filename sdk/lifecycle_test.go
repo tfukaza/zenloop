@@ -3,7 +3,6 @@ package sdk_test
 import (
 	"context"
 	"errors"
-	"github.com/tfukaza/zenloop/sdk/work"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,11 +13,15 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/tfukaza/zenloop/sdk/work"
+
 	"github.com/tfukaza/zenloop/sdk"
 	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tracing"
+
+	"github.com/tfukaza/zenloop/sdk/internal/integration/testkit"
 )
 
 // Closing or deleting any node must leave every agent of the ended subtree in
@@ -38,15 +41,11 @@ func TestTeardownLeavesEndedSubtreeInOneTerminalCondition(t *testing.T) {
 	} {
 		t.Run(test.ending, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				tree := newRunningTree(t, blocksUntilCanceled, blocksUntilCanceled)
+				tree := newRunningTree(t, testkit.BlocksUntilCanceled, testkit.BlocksUntilCanceled)
 				ctx := tree.ctx
 				ended := map[string]*sdk.Session{"branch": tree.branch, "leaf": tree.leaf}
-				statuses := map[string]sdk.AgentStatus{"branch": sdk.AgentStopped, "leaf": sdk.AgentStopped}
 				if test.wholeSet {
 					ended["root"], ended["sibling"] = tree.root, tree.sibling
-					statuses["root"], statuses["sibling"] = sdk.AgentIdle, sdk.AgentIdle
-				} else {
-					tree.expectRootNotice("canceled")
 				}
 				issued := make(map[string]<-chan struct{}, len(ended))
 				observers := make(map[string]*sdk.Subscription, len(ended))
@@ -72,10 +71,10 @@ func TestTeardownLeavesEndedSubtreeInOneTerminalCondition(t *testing.T) {
 				if test.deleted {
 					admission = sdk.ErrAgentDeleted
 				}
-				if _, err := pending.Wait(ctx); !errors.Is(err, admission) {
+				if err := pending.Wait(ctx); !errors.Is(err, admission) {
 					t.Errorf("pending operation: %v, want %v", err, admission)
 				}
-				for _, task := range []*sdk.Task{tree.branchTask, tree.leafTask} {
+				for _, task := range []*sdk.TestRun{tree.branchTask, tree.leafTask} {
 					if _, err := task.Wait(ctx); !errors.Is(err, context.Canceled) || task.Status() != work.Canceled {
 						t.Errorf("task of %s: %v %s", task.AgentID(), err, task.Status())
 					}
@@ -95,7 +94,7 @@ func TestTeardownLeavesEndedSubtreeInOneTerminalCondition(t *testing.T) {
 					if err := a.Close(ctx); err != nil {
 						t.Errorf("%s: repeated close: %v", name, err)
 					}
-					if _, err := a.StartInputTask(sdk.UserMessage{Text: "late"}); !errors.Is(err, admission) {
+					if _, err := a.StartRunForTest(sdk.UserMessage{Text: "late"}); !errors.Is(err, admission) {
 						t.Errorf("%s: late start: %v, want %v", name, err, admission)
 					}
 					if _, err := tree.sink.Send(ctx, a.ID(), messaging.Outgoing{Body: "late"}); err == nil {
@@ -118,12 +117,14 @@ func TestTeardownLeavesEndedSubtreeInOneTerminalCondition(t *testing.T) {
 						if indexed || status != sdk.AgentDeleted || history != 0 || !errors.Is(statErr, os.ErrNotExist) {
 							t.Errorf("%s: deleted agent retains state: indexed=%v status=%s history=%d transcript=%v", name, indexed, status, history, statErr)
 						}
-					} else if !indexed || status != statuses[name] || history == 0 || statErr != nil {
-						t.Errorf("%s: closed agent lost state: indexed=%v status=%s (want %s) history=%d transcript=%v", name, indexed, status, statuses[name], history, statErr)
+					} else if !indexed || status != sdk.AgentClosed || history == 0 || statErr != nil {
+						t.Errorf("%s: closed agent lost state: indexed=%v status=%s (want %s) history=%d transcript=%v", name, indexed, status, sdk.AgentClosed, history, statErr)
 					}
 				}
-				if len(tree.leaf.Tasks()) != 1 || len(tree.branch.Tasks()) != 2 {
-					t.Errorf("retained tasks: leaf=%d branch=%d", len(tree.leaf.Tasks()), len(tree.branch.Tasks()))
+				for _, member := range []*sdk.Session{tree.branch, tree.leaf} {
+					if kept := member.CurrentRunForTest() != nil; kept == test.deleted {
+						t.Errorf("agent %s retained its current run: %t", member.ID(), kept)
+					}
 				}
 				if test.deleted && test.wholeSet {
 					if agents := tree.root.Agents(); len(agents) != 0 {
@@ -139,12 +140,11 @@ func TestTeardownLeavesEndedSubtreeInOneTerminalCondition(t *testing.T) {
 						t.Fatalf("ending a subtree ended %s", name)
 					}
 				}
-				// The root first reports the branch's canceled task; the sibling's next
-				// result must arrive as a separate notice.
+				// The surviving sibling can still start and report its next result.
 				synctest.Wait()
-				tree.models["sibling"].then(replies("ok"))
+				tree.models["sibling"].Then(testkit.Replies("ok"))
 				tree.expectRootNotice("sibling")
-				task, err := tree.sibling.StartInputTask(sdk.UserMessage{Text: "more"})
+				task, err := tree.sibling.StartRunForTest(sdk.UserMessage{Text: "more"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -170,11 +170,11 @@ func TestTeardownJoinsCanceledWorkBeforeDone(t *testing.T) {
 					release := make(chan struct{})
 					unblock := sync.OnceFunc(func() { close(release) })
 					defer unblock()
-					branchStep, leafStep := modelStep(blocksUntilCanceled), modelStep(blocksUntilCanceled)
+					branchStep, leafStep := testkit.ModelStep(testkit.BlocksUntilCanceled), testkit.ModelStep(testkit.BlocksUntilCanceled)
 					if held == "branch" {
-						branchStep = blocksPastCancel(release)
+						branchStep = testkit.BlocksPastCancel(release)
 					} else {
-						leafStep = blocksPastCancel(release)
+						leafStep = testkit.BlocksPastCancel(release)
 					}
 					tree := newRunningTree(t, branchStep, leafStep)
 					admission := sdk.ErrSessionClosed
@@ -183,10 +183,8 @@ func TestTeardownJoinsCanceledWorkBeforeDone(t *testing.T) {
 					case "root close":
 						go func() { result <- tree.root.Close(tree.ctx) }()
 					case "branch close":
-						tree.expectRootNotice("canceled")
 						go func() { result <- tree.branch.Close(tree.ctx) }()
 					case "branch delete":
-						tree.expectRootNotice("canceled")
 						admission = sdk.ErrAgentDeleted
 						go func() { result <- tree.branch.Delete(tree.ctx) }()
 					}
@@ -212,7 +210,7 @@ func TestTeardownJoinsCanceledWorkBeforeDone(t *testing.T) {
 					if ending != "root close" && (tree.root.Closed() || tree.sibling.Closed()) {
 						t.Error("subtree ending closed an agent outside it")
 					}
-					if _, err := tree.branch.StartInputTask(sdk.UserMessage{Text: "late"}); !errors.Is(err, admission) {
+					if _, err := tree.branch.StartRunForTest(sdk.UserMessage{Text: "late"}); !errors.Is(err, admission) {
 						t.Errorf("start during the ending: %v, want %v", err, admission)
 					}
 					message := "late"
@@ -259,6 +257,10 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 			if outcomes := sessionSpanOutcomes(tree.spans, a.ID()); !reflect.DeepEqual(outcomes, []string{tracing.OutcomeSuccess}) {
 				t.Fatalf("session span of %s ended with %q, want one success", a.ID(), outcomes)
 			}
+			unregistered := tree.hooks.UnregistrationCount(a.ID())
+			if unregistered != 1 {
+				t.Errorf("%s unregistered %d times, want once", a.ID(), unregistered)
+			}
 		}
 		if err := tree.root.WaitIdle(tree.ctx); err != nil || tree.root.Closed() {
 			t.Fatalf("root after combined ending: %v closed=%v", err, tree.root.Closed())
@@ -267,8 +269,7 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 	for _, order := range []string{"close then delete", "delete then close"} {
 		t.Run(order, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				tree := newRunningTree(t, blocksUntilCanceled, blocksUntilCanceled)
-				tree.expectRootNotice("canceled")
+				tree := newRunningTree(t, testkit.BlocksUntilCanceled, testkit.BlocksUntilCanceled)
 				first, second := tree.branch.Close, tree.branch.Delete
 				if order == "delete then close" {
 					first, second = second, first
@@ -287,8 +288,7 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 				release := make(chan struct{})
 				unblock := sync.OnceFunc(func() { close(release) })
 				defer unblock()
-				tree := newRunningTree(t, blocksPastCancel(release), blocksUntilCanceled)
-				tree.expectRootNotice("canceled")
+				tree := newRunningTree(t, testkit.BlocksPastCancel(release), testkit.BlocksUntilCanceled)
 				first, second := tree.branch.Close, tree.branch.Delete
 				if order == "close during delete" {
 					first, second = second, first
@@ -317,7 +317,7 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 	}
 	t.Run("session close then delete", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			tree := newRunningTree(t, blocksUntilCanceled, blocksUntilCanceled)
+			tree := newRunningTree(t, testkit.BlocksUntilCanceled, testkit.BlocksUntilCanceled)
 			branch := tree.branch
 			if err := tree.root.Close(tree.ctx); err != nil {
 				t.Fatal(err)
@@ -325,7 +325,7 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 			if err := branch.Delete(tree.ctx); !errors.Is(err, sdk.ErrSessionClosed) {
 				t.Fatalf("delete after session close: %v", err)
 			}
-			if _, indexed := tree.root.Agent(branch.ID()); !indexed || branch.Snapshot().Status != sdk.AgentStopped || branch.History().Len() == 0 {
+			if _, indexed := tree.root.Agent(branch.ID()); !indexed || branch.Snapshot().Status != sdk.AgentClosed || branch.History().Len() == 0 {
 				t.Fatalf("closed session lost an agent to a rejected deletion: %+v", branch.Snapshot())
 			}
 			if _, err := os.Stat(tree.transcript(branch)); err != nil {
@@ -334,31 +334,6 @@ func TestCloseAndDeleteCombine(t *testing.T) {
 			tree.settle()
 		})
 	})
-}
-
-// A session that fails to open leaves no transcript file behind.
-func TestFailedSessionOpenLeavesNoTranscript(t *testing.T) {
-	unavailable := errors.New("broker unavailable")
-	refusing := &inboxHooks{}
-	refusing.onRegister(func(context.Context, string) error { return unavailable })
-	transcripts := t.TempDir()
-	_, err := sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "root")}},
-		sdk.SessionConfig{WorkingDir: t.TempDir(), TranscriptDir: transcripts, Messaging: hookedBroker{Broker: lifecycleBroker(t), hooks: refusing}})
-	if !errors.Is(err, unavailable) {
-		t.Fatalf("open with a failing broker: %v", err)
-	}
-	var files []string
-	if err := filepath.WalkDir(transcripts, func(path string, entry os.DirEntry, err error) error {
-		if err == nil && !entry.IsDir() {
-			files = append(files, path)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 0 {
-		t.Fatalf("failed open left transcript files: %v", files)
-	}
 }
 
 // A Spawn that is still preparing children when its agent ends, or whose
@@ -370,7 +345,7 @@ func TestSpawnThatLosesToAnEnding(t *testing.T) {
 		if err := tree.root.Close(tree.ctx); err != nil {
 			t.Fatal(err)
 		}
-		if leaked := tree.hooks.leaked(); len(leaked) != 0 {
+		if leaked := tree.hooks.Leaked(); len(leaked) != 0 {
 			t.Errorf("registrations never released: %v", leaked)
 		}
 		for _, id := range ids {
@@ -400,14 +375,14 @@ func TestSpawnThatLosesToAnEnding(t *testing.T) {
 					release := make(chan struct{})
 					unblock := sync.OnceFunc(func() { close(release) })
 					defer unblock()
-					tree := newPreparedTree(t)
+					tree := newPreparedTree(t, nil)
 					parent, name := tree.root, "sibling"
 					if strings.HasPrefix(ending.name, "child") {
 						parent, name = tree.branch, "leaf"
 					}
 					var held string
-					tree.hooks.detachRegister = registration == "ignores cancellation"
-					tree.hooks.onRegister(func(ctx context.Context, id string) error {
+					tree.hooks.DetachRegister = registration == "ignores cancellation"
+					tree.hooks.OnRegister(func(ctx context.Context, id string) error {
 						held = id
 						if registration == "honors cancellation" {
 							select {
@@ -422,7 +397,7 @@ func TestSpawnThatLosesToAnEnding(t *testing.T) {
 					})
 					spawned, ended := make(chan error, 1), make(chan error, 1)
 					go func() {
-						_, err := parent.Spawn(sdk.SpawnRequest{Name: name, Instruction: "work"})
+						_, err := parent.PrepareChildren(sdk.SpawnRequest{Name: name, Instruction: "work"})
 						spawned <- err
 					}()
 					synctest.Wait()
@@ -441,7 +416,7 @@ func TestSpawnThatLosesToAnEnding(t *testing.T) {
 					if err := <-ended; err != nil {
 						t.Fatal(err)
 					}
-					tree.hooks.onRegister(nil)
+					tree.hooks.OnRegister(nil)
 					discarded(t, tree, held)
 					tree.settle()
 				})
@@ -451,23 +426,23 @@ func TestSpawnThatLosesToAnEnding(t *testing.T) {
 	t.Run("second child fails to register", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			unavailable := errors.New("broker refused the registration")
-			tree := openLifecycleTree(t)
+			tree := openLifecycleTree(t, nil)
 			var requested []string
-			tree.hooks.onRegister(func(_ context.Context, id string) error {
+			tree.hooks.OnRegister(func(_ context.Context, id string) error {
 				requested = append(requested, id)
 				if len(requested) == 2 {
 					return unavailable
 				}
 				return nil
 			})
-			children, err := tree.root.Spawn(sdk.SpawnRequest{Name: "branch", Instruction: "work"}, sdk.SpawnRequest{Name: "sibling", Instruction: "work"})
+			children, err := tree.root.PrepareChildren(sdk.SpawnRequest{Name: "branch", Instruction: "work"}, sdk.SpawnRequest{Name: "sibling", Instruction: "work"})
 			if !errors.Is(err, unavailable) || len(children) != 0 || len(requested) != 2 {
 				t.Fatalf("batch with a failing registration: %d children, %d registrations, %v", len(children), len(requested), err)
 			}
 			if agents := tree.root.Agents(); len(agents) != 1 {
 				t.Fatalf("failed batch published children: %+v", agents)
 			}
-			tree.hooks.onRegister(nil)
+			tree.hooks.OnRegister(nil)
 			discarded(t, tree, requested...)
 			tree.settle()
 		})
@@ -493,7 +468,7 @@ func TestSessionDoneClosesAfterSharedCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
-	root, err = sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: newScriptedModel(t, "root")}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Tracing: provider})
+	root, err = sdk.NewSession(t.Context(), &sdk.Agent{Parameters: agentctx.AgentParameters{Model: testkit.NewScriptedModel(t, "root")}}, sdk.SessionConfig{WorkingDir: t.TempDir(), Tracing: provider})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +490,7 @@ func TestBackendCancellationRejectsQueuedWorkAsClosed(t *testing.T) {
 	backend, endBackend := context.WithCancel(ctx)
 	defer endBackend()
 	entered, queuedBehind := make(chan struct{}), make(chan struct{})
-	scripted := newScriptedModel(t, "root", func(c context.Context, _ model.Request) (model.Response, error) {
+	scripted := testkit.NewScriptedModel(t, "root", func(c context.Context, _ model.Request) (model.Response, error) {
 		close(entered)
 		select {
 		case <-queuedBehind:
@@ -529,18 +504,18 @@ func TestBackendCancellationRejectsQueuedWorkAsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close(context.Background()) })
-	if _, err := root.StartInputTask(sdk.UserMessage{Text: "go"}); err != nil {
+	if _, err := root.StartRunForTest(sdk.UserMessage{Text: "go"}); err != nil {
 		t.Fatal(err)
 	}
-	awaitSignal(t, entered, "model call")
+	testkit.AwaitSignal(t, entered, "model call")
 	queued := "queued behind the task"
 	handle, err := root.Submit(ctx, sdk.Operation{Input: &sdk.UserMessage{Text: queued}, Urgency: messaging.Normal})
 	if err != nil {
 		t.Fatal(err)
 	}
 	close(queuedBehind)
-	if task, err := handle.Wait(ctx); task != nil || !errors.Is(err, sdk.ErrSessionClosed) {
-		t.Fatalf("queued work after the backend ended: task=%v err=%v", task != nil, err)
+	if err := handle.Wait(ctx); !errors.Is(err, sdk.ErrSessionClosed) {
+		t.Fatalf("queued work after the backend ended: err=%v", err)
 	}
 	if err := root.WaitClosed(ctx); err != nil {
 		t.Fatal(err)

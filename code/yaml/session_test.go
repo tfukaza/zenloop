@@ -98,7 +98,7 @@ func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
 	if cfg.Config.WorkingDir != dir || !reflect.DeepEqual(toolNames(cfg.Root), []string{"bash", "edit", "glob", "read", "search", "write"}) || len(cfg.Root.Skills) != 0 || len(cfg.Root.Subagents) != 0 {
 		t.Fatalf("fallback: %+v, tools %v", cfg, toolNames(cfg.Root))
 	}
-	if cfg.Root.Parameters.DeleteOnTaskEnd {
+	if cfg.Root.Parameters.RunEnd != agentctx.RunEndIdle {
 		t.Fatal("agents must be retained by default")
 	}
 	if cfg.Root.Parameters.MaxModelCalls != 32 || cfg.Root.Parameters.MaxConcurrentTools != 4 || cfg.Root.Parameters.ModelTimeout != 120*time.Second || cfg.Root.Parameters.ToolTimeout != 60*time.Second {
@@ -112,7 +112,7 @@ func TestLoadSessionFallbackAndDiscoveryScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close(context.Background()) })
-	if len(session.Agents()) != 1 || len(session.Tasks()) != 0 || recorder.generated.Load() != 0 {
+	if len(session.Agents()) != 1 || session.Snapshot().Status != sdk.AgentUnassigned || recorder.generated.Load() != 0 {
 		t.Fatal("harness construction created runtime work")
 	}
 }
@@ -564,7 +564,7 @@ func TestReloadRebindsSkillAssignmentsWithoutGrantingNewDiscoveredSkills(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := op.Wait(t.Context()); err != nil {
+		if err := op.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -572,7 +572,8 @@ func TestReloadRebindsSkillAssignmentsWithoutGrantingNewDiscoveredSkills(t *test
 		t.Helper()
 		for _, prefix := range []string{"skills://", ".agents/skills/"} {
 			path := prefix + name + "/SKILL.md"
-			task, err := s.StartInputTask(sdk.UserMessage{Text: path})
+			err := s.StartInput(sdk.UserMessage{Text: path})
+			task := s
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -641,7 +642,7 @@ func TestModelReloadFailureKeepsDiscoveryDiagnosticsHostOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := op.Wait(t.Context()); err == nil || !strings.Contains(err.Error(), hidden) {
+	if err := op.Wait(t.Context()); err == nil || !strings.Contains(err.Error(), hidden) {
 		t.Fatalf("host reload lacked diagnostics: %v", err)
 	}
 	if err := s.Start("try reload"); err != nil {
@@ -671,7 +672,7 @@ func TestYAMLAndGoConfigurationEquivalent(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := `session:
-  work_limits: {max_background_tools: 2, max_subagent_tasks: 3}
+  work_limits: {max_background_tools: 2, max_subagents: 3}
   policy:
     tools: {deny: [bash]}
 defaults:
@@ -691,7 +692,7 @@ root:
 		t.Fatal(err)
 	}
 	direct := code.Config{
-		Session: code.SessionSettings{WorkLimits: sdk.WorkLimits{MaxBackgroundTools: 2, MaxSubagentTasks: 3}, Policy: capability.Policy{Tools: capability.Rules{Deny: []string{"bash"}}}},
+		Session: code.SessionSettings{WorkLimits: sdk.WorkLimits{MaxBackgroundTools: 2, MaxSubagents: 3}, Policy: capability.Policy{Tools: capability.Rules{Deny: []string{"bash"}}}},
 		Defaults: agentrecipe.AgentConfigUpdate{
 			Tools: new([]string{"read"}), SystemPromptSections: new([]string{"skills"}),
 			Compaction: agentrecipe.CompactionOverrides{Enabled: new(false)},
@@ -969,8 +970,8 @@ func TestQueuedModelUpdateChangesDefaultSummaryCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(t.Context())
-	if err == nil && task == nil {
+	err = op.Wait(t.Context())
+	if err == nil {
 		err = s.Start("Continue with the updated configuration.")
 	}
 	if err != nil {
@@ -1141,8 +1142,8 @@ func TestCompactionReloadAndHostOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(t.Context())
-	if err == nil && task == nil {
+	err = op.Wait(t.Context())
+	if err == nil {
 		err = s.Start("Continue with the updated configuration.")
 	}
 	if err != nil {
@@ -1160,8 +1161,8 @@ func TestCompactionReloadAndHostOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err = op.Wait(t.Context())
-	if err == nil && task == nil {
+	err = op.Wait(t.Context())
+	if err == nil {
 		err = s.Start("Continue with the updated configuration.")
 	}
 	if err != nil {
@@ -1212,18 +1213,18 @@ func TestProjectLayout(t *testing.T) {
 }
 
 func TestLoadDeletionPolicy(t *testing.T) {
-	for _, root := range []bool{false, true} {
+	for _, root := range []agentctx.RunEndAction{agentctx.RunEndIdle, agentctx.RunEndClose, agentctx.RunEndDelete} {
 		t.Run(fmt.Sprint(root), func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".zenloop/config.yaml", fmt.Sprintf("model: {id: test}\ndelete_on_task_end: %t\nsubagents: [inherited, retained]\n", root))
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", fmt.Sprintf("model: {id: test}\nrun_end: %s\nsubagents: [inherited, retained]\n", root))
 			writeHarnessFile(t, dir, ".zenloop/agents/inherited.md", "---\nname: inherited\ndescription: Inherits policy\nsubagents: []\n---\n")
-			writeHarnessFile(t, dir, ".zenloop/agents/retained.md", "---\nname: retained\ndescription: Keeps its history\ndelete_on_task_end: false\nsubagents: []\n---\n")
+			writeHarnessFile(t, dir, ".zenloop/agents/retained.md", "---\nname: retained\ndescription: Keeps its history\nrun_end: idle\nsubagents: []\n---\n")
 			recorder := &modelRecorder{}
 			cfg, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, ResolveModel: recorder.factory})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Root.Parameters.DeleteOnTaskEnd != root || cfg.Root.Subagents[0].Parameters.DeleteOnTaskEnd != root || cfg.Root.Subagents[1].Parameters.DeleteOnTaskEnd {
+			if cfg.Root.Parameters.RunEnd != root || cfg.Root.Subagents[0].Parameters.RunEnd != root || cfg.Root.Subagents[1].Parameters.RunEnd != agentctx.RunEndIdle {
 				t.Fatalf("incorrect inherited policy: %+v", cfg.Root)
 			}
 		})
@@ -1231,7 +1232,7 @@ func TestLoadDeletionPolicy(t *testing.T) {
 	for _, value := range []string{"null", "[true]", "maybe"} {
 		t.Run(value, func(t *testing.T) {
 			dir := t.TempDir()
-			writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\ndelete_on_task_end: "+value+"\n")
+			writeHarnessFile(t, dir, ".zenloop/config.yaml", "model: {id: test}\nrun_end: "+value+"\n")
 			if _, err := loadEffectiveSession(t, t.Context(), codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
 				t.Error("invalid policy invoked model")
 				return model.Response{}, nil
@@ -1246,7 +1247,7 @@ func TestReloadCanDisableTaskEndDeletion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	writeHarnessFile(t, dir, ".zenloop/config.yaml", "delete_on_task_end: true\ntools: []\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "run_end: delete\ntools: []\n")
 	cfg := codeyaml.SessionConfig{WorkingDir: dir, Model: harnessModel(func(context.Context, model.Request) (model.Response, error) {
 		return model.Response{Message: model.NewMessage(model.MessageInput{Role: model.Assistant, Text: "done"}), StopReason: model.Complete}, nil
 	})}
@@ -1255,13 +1256,13 @@ func TestReloadCanDisableTaskEndDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close(context.Background())
-	writeHarnessFile(t, dir, ".zenloop/config.yaml", "delete_on_task_end: false\ntools: []\n")
+	writeHarnessFile(t, dir, ".zenloop/config.yaml", "run_end: idle\ntools: []\n")
 	op, err := reloadForTest(ctx, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(ctx)
-	if err == nil && task == nil {
+	err = op.Wait(ctx)
+	if err == nil {
 		err = s.Start("Continue with the updated configuration.")
 	}
 	if err != nil {
@@ -1273,7 +1274,7 @@ func TestReloadCanDisableTaskEndDeletion(t *testing.T) {
 	if err = s.WaitIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s.Parameters().DeleteOnTaskEnd || s.Snapshot().Status != sdk.AgentIdle {
+	if s.Parameters().RunEnd != agentctx.RunEndIdle || s.Snapshot().Status != sdk.AgentIdle {
 		t.Fatal("reload did not retain root")
 	}
 }
@@ -1307,8 +1308,8 @@ func TestReloadUsesCurrentHostPathAfterRootReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(ctx)
-	if err == nil && task == nil {
+	err = op.Wait(ctx)
+	if err == nil {
 		err = s.Start("Continue with the updated configuration.")
 	}
 	if err != nil {

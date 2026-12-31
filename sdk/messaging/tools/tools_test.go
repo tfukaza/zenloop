@@ -156,7 +156,7 @@ func TestSelectedToolsBindSharedRecipeToActualCaller(t *testing.T) {
 	if err != nil || len(pending) != 2 || pending[0].ID != ids[0] || pending[1].ID != ids[1] || pending[0].From != a.ID() || pending[1].From != c.ID() || pending[0].Body != "first" || pending[1].Body != "second" {
 		t.Fatalf("caller binding: %+v %v", pending, err)
 	}
-	if receiver.History().Len() != 0 || len(receiver.Tasks()) != 0 {
+	if receiver.History().Len() != 0 || receiver.Snapshot().Status != sdk.AgentUnassigned {
 		t.Fatal("receipt unexpectedly processed messages")
 	}
 }

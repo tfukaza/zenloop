@@ -7,7 +7,7 @@ aliases:
 
 # Background work
 
-Background execution separates invocation from completion. A work handle exposes identity and status; controllers provide lifecycle control. Completion is delivered according to SDK scheduling and delivery policy. Choose task or session lifetime consciously and bound concurrency. A caller timing out while waiting does not necessarily stop the underlying session-owned operation.
+Background execution separates invocation from completion. A work handle exposes identity and status; controllers provide lifecycle control. Completion is delivered according to SDK scheduling and delivery policy. Choose run or session lifetime consciously and bound concurrency. A caller timing out while waiting does not necessarily stop the underlying session-owned operation.
 
 ## Background work APIs
 
@@ -18,7 +18,7 @@ Background execution separates invocation from completion. A work handle exposes
 | `work.Handle` | Reports work identity and status. Concrete handles can expose additional controls. |
 | `background.BackgroundTools()` | Exposes optional model-facing wait, list, and cancellation tools. |
 
-ZenLoop's SDK owns background tool executions and child-agent tasks. The same
+ZenLoop's SDK owns background tool executions and child sessions. The same
 session owns their filesystem access, cancellation, retained handles, and cleanup.
 Agents retain independent conversations. Model/tool implementations and callback
 captures still follow their shared concurrent-use contracts.
@@ -48,15 +48,14 @@ advertised schema; omission means foreground execution. The SDK validates and
 removes that scheduling argument before passing business arguments to the tool.
 A conflicting `background` property or unsupported root schema composition is an
 error. Set `ModelChoosesLifetime: true` on a standard tool to offer an optional
-`lifetime` argument for background calls. It accepts `"task"` or `"session"`,
+`lifetime` argument for background calls. It accepts `"run"` or `"session"`,
 and omission or `null` uses the tool's configured lifetime. Strict provider
-schemas may require sending `null` explicitly. The SDK rejects a task or session
+schemas may require sending `null` explicitly. The SDK rejects a run or session
 selection on a foreground call and strips scheduling arguments before execution. Original model arguments
 and native provider replay remain unchanged.
 
 `Timeout: 0` inherits the invoking agent's `ToolTimeout`. Explicit positive
-values override it. Session-lifetime work survives a completed or canceled parent
-task; task-lifetime work stops when its launching task ends. Neither lifetime
+values override it. Session-lifetime work survives a completed or canceled run. Run-lifetime work stops when its launching session run ends. Neither lifetime
 survives session shutdown. Deleting the root ends the session and joins its
 subtree; deleting only a child does not end the session. A wait deadline limits waiting without canceling work.
 
@@ -64,21 +63,21 @@ subtree; deleting only a child does not end the session. A wait deadline limits 
 
 Declaring `Subagents` advertises the asynchronous `spawn_agent` tool. It resolves
 only an available definition from the invoking turn's captured configuration and
-returns child-agent and task IDs. Each child has a new conversation and retained
-tasks. Host code can inspect the retained roster and look up a child session by ID.
-Host-facing `Session.Spawn` instead prepares idle child sessions for a later
-recursive `Start`; see [deterministic orchestration](../../04-guides/01-deterministic-agent-teams.md).
+returns the child agent ID. Each child has an independent conversation. Host code can inspect the retained roster and look up a child session by ID.
+Host callers can prepare idle child sessions with `PrepareChildren` and start
+each child explicitly. See [deterministic orchestration](../../04-guides/01-deterministic-agent-teams.md).
 
 `background.BackgroundTools()` returns a fresh slice containing `WaitTool`,
 `WaitAgent`, `ListBackground`, and `CancelBackground`. Each tool remains available
 individually. These controls access only work directly invoked by their calling
 agent; the host SDK can inspect the session. Wait tools return status, while
-completion messages deliver output once. Waiting for an agent targets a specific
-task, not that agent's future tasks or its descendants.
+completion messages deliver output once. Pass `agent_id` to `wait_agent`. It waits for the child's current run.
+Use a tool run ID with `wait_tool`.
 
-Session-wide limits default to four active background tools and sixteen active
-subagent tasks. Excess work is rejected before execution rather than queued.
-Changing work limits applies to later admission without preempting existing work.
+Runtime-wide limits default to four active background tools and sixteen
+retained subagent sessions. Creating a child or fork consumes one place.
+Deleting it frees that place. Changing the limit affects new creation while
+existing sessions remain available to run.
 
 ## Results and continuation
 
@@ -86,11 +85,12 @@ A request-only `<background-work>` notice lists the current agent's directly
 invoked active work. It is rebuilt before requests, contains no completed work,
 and does not enter conversation history.
 
-Each completion is retained and delivered once as an escaped
-`<background-result>` message. Delivery respects complete tool-call/result units
+Each tool completion and each child's final answer is delivered once as an
+escaped `<background-result>` message. Child answers are attributed by agent ID. Delivery respects complete tool-call/result units
 and context-editing scopes. An active agent sees the completion at a safe boundary;
-an idle agent automatically starts a continuation. Several available results can
-be delivered together. Continuing never inserts a synthetic user instruction.
+an idle agent can start another run in response. A `RecordOnly` child still
+delivers its answer without waking an idle parent. Several available results
+can be delivered together.
 
 Explicit cancellation suppresses automatic continuation until a new explicit
 start. Work follows its configured lifetime independently. Failed histories are
@@ -113,7 +113,7 @@ subagents: [reviewer]
 ```
 
 Modes are `foreground-only`, `background-only`, and `model-choice`. Lifetimes are
-`session` and `task`. Policies inherit from `.zenloop/config.yaml`, with child
+`session` and `run`. Policies inherit from `.zenloop/config.yaml`, with child
 entries overriding individual fields. Inherited policies for unselected tools are
 ignored. Root-only Go and CLI overrides retain their existing precedence. The
 harness's default shell permits model choice; file operations and management
@@ -121,8 +121,8 @@ controls run in the foreground. Policies and definitions captured by active work
 are unaffected by reload.
 
 The CLI waits for background work and automatic continuations before reporting
-its final result. It prints the latest root task's text and aggregates statistics
-from all agent tasks. Use `--max-background-tools` and `--max-subagent-tasks` to
+its final result. It prints the latest root answer and aggregates run statistics
+through an application-owned observer. Use `--max-background-tools` and `--max-subagents` to
 configure admission limits. An interrupt shuts down the owning session.
 
 `Session.WaitIdle(ctx)` waits for current session work without canceling it.
@@ -138,8 +138,8 @@ retention policies, and OS isolation are separate features.
 A turn ends after foreground tool results or background-launch receipts are
 committed. Observe it through a native tracing processor and `tracing.EventTurnEnd`.
 Background tool implementation spans track the actual execution lifetime, which can extend beyond that turn.
-All progress hooks are opt-in. Use `Task.Wait` for one answer, `Session.WaitIdle`
-for current work settling, and `Session.WaitClosed` for full session shutdown. A retained
+Use `Session.Wait` for the session's latest answer, `Session.WaitIdle` to
+settle current work, and `Session.WaitClosed` for full session shutdown. A retained
 idle root keeps the last wait pending until shutdown is requested.
 
 ## Run background work

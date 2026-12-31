@@ -1,8 +1,11 @@
 package sdk
 
 import (
+ "github.com/tfukaza/zenloop/sdk/internal/tools"
 	"iter"
 	"slices"
+
+	"github.com/tfukaza/zenloop/sdk/internal/conversation"
 
 	"github.com/tfukaza/zenloop/sdk/internal/toolreplay"
 	"github.com/tfukaza/zenloop/sdk/model"
@@ -149,7 +152,7 @@ func clientToolExposures(callMessage, resultMessage ContextMessage) []ToolExposu
 	}
 	var exposures []ToolExposure
 	for _, call := range callMessage.Message.ToolCalls().All() {
-		if call.Name() != searchToolsName {
+		if call.Name() != tools.SearchName {
 			continue
 		}
 		for _, result := range resultMessage.Message.ToolResults().All() {
@@ -239,4 +242,121 @@ func (c *UnitCursor) Prev() (ContextUnit, bool) {
 	}
 	c.pos--
 	return c.units[c.pos], true
+}
+
+type messageNode struct {
+	// Payloads are immutable after admission; edits replace nodes or their order.
+	value      ContextMessage
+	prev, next *messageNode
+}
+
+type messageList struct {
+	head, tail *messageNode
+	nodes      map[MessageID]*messageNode
+}
+
+func (l *messageList) appendEntry(m ContextMessage) {
+	if l.nodes == nil {
+		l.nodes = make(map[MessageID]*messageNode)
+	}
+	n := &messageNode{value: m, prev: l.tail}
+	if l.tail != nil {
+		l.tail.next = n
+	} else {
+		l.head = n
+	}
+	l.tail = n
+	l.nodes[m.ID] = n
+}
+
+func (l *messageList) snapshot() ContextWindow {
+	w := ContextWindow{messages: make([]ContextMessage, 0, len(l.nodes))}
+	for n := l.head; n != nil; n = n.next {
+		w.messages = append(w.messages, n.value)
+	}
+	return w
+}
+
+func (l *messageList) messages() []model.Message {
+	if len(l.nodes) == 0 {
+		return nil
+	}
+	out := make([]model.Message, 0, len(l.nodes))
+	for n := l.head; n != nil; n = n.next {
+		out = append(out, n.value.Message)
+	}
+	return out
+}
+
+func (l *messageList) unlink(n *messageNode) {
+	if n.prev != nil {
+		n.prev.next = n.next
+	} else {
+		l.head = n.next
+	}
+	if n.next != nil {
+		n.next.prev = n.prev
+	} else {
+		l.tail = n.prev
+	}
+	n.prev = nil
+	n.next = nil
+}
+
+func (l *messageList) before(n, anchor *messageNode) {
+	if anchor == nil {
+		n.prev = l.tail
+		if l.tail != nil {
+			l.tail.next = n
+		} else {
+			l.head = n
+		}
+		l.tail = n
+		return
+	}
+	n.prev = anchor.prev
+	n.next = anchor
+	if anchor.prev != nil {
+		anchor.prev.next = n
+	} else {
+		l.head = n
+	}
+	anchor.prev = n
+}
+
+// validate inspects retained messages without constructing public snapshots.
+func (l *messageList) validate() error {
+	for n := l.head; n != nil; n = n.next {
+		var next *ContextMessage
+		if n.next != nil {
+			next = &n.next.value
+		}
+		width, err := validateUnit(n.value, next)
+		if err != nil {
+			return err
+		}
+		if width == 2 {
+			n = n.next
+		}
+	}
+	return nil
+}
+
+// validateUnit checks one ordinary message or one complete assistant/tool batch.
+func validateUnit(m ContextMessage, next *ContextMessage) (int, error) {
+	if hasRuntimeEntry(m) != (m.Message.Role() == model.Developer) {
+		return 0, editError("invalid app-authored message %q", m.ID)
+	}
+	if catalogKind(m.Kind) && (m.Runtime.Key == "" || m.Runtime.Revision == 0 || (m.Kind == RuntimeBaselineKind && m.Runtime.Removed)) {
+		return 0, editError("invalid catalog record %q", m.ID)
+	}
+	var following *model.Message
+	if next != nil {
+		following = &next.Message
+	}
+	width, err := conversation.ValidateUnit(string(m.ID), m.Message, following, ErrInvalidResponse)
+	if err != nil {
+		return 0, &ContextEditError{Err: err}
+	}
+	return width, nil
 }

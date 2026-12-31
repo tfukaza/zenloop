@@ -59,8 +59,8 @@ Optional MCP connections and shared deferred tools: [MCP guide](docs/public/code
 
 | When working on | Start here |
 | --- | --- |
-| Sessions, tasks, and child agents | [Session construction](sdk/session.go), [session lifecycle](sdk/lifecycle.go), [task admission](sdk/admission.go), [scheduling](sdk/scheduler.go), [subagents](sdk/subagents.go) |
-| Conversation history and persistence | [History](sdk/history.go), [context edits](sdk/context_editor.go), [compaction](sdk/compaction/), [checkpoints](sdk/checkpoint.go), [transcript logging](sdk/transcript.go) |
+| Sessions, tasks, and child agents | [Session construction](sdk/session.go), [session lifecycle](sdk/lifecycle.go), [task admission](sdk/admission.go), [scheduling](sdk/internal/scheduler/), [subagents](sdk/internal/subagents/) |
+| Conversation history and persistence | [History](sdk/history.go), [context edits](sdk/context_editor.go), [compaction](sdk/compaction/), [checkpoints](sdk/checkpoint.go), [transcript logging](sdk/internal/transcript/) |
 | Model requests and provider protocols | [Model contracts](sdk/model/), [provider adapters](sdk/provider/), [runnable provider examples](sdk/examples/providers/) |
 | Tool registration and execution | [Tool contracts and implementations](sdk/tool/), [remote workers](sdk/toolworker/), [MCP](sdk/mcp/), [skills](sdk/skill/) |
 | Host configuration and observability | [workflows](sdk/workflow/), [messaging](sdk/messaging/), [tracing and exporters](sdk/tracing/) |

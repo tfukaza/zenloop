@@ -98,7 +98,7 @@ func TestDeferredBindingAndAtomicClassificationUpdates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = op.Wait(t.Context()); err != nil {
+		if err = op.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -161,7 +161,7 @@ func TestImagesDefaultSelectionTracksRuntimeToggle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = op.Wait(t.Context()); err != nil {
+		if err = op.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if s.Capabilities().Tools["view_image"] != enabled {
@@ -172,7 +172,7 @@ func TestImagesDefaultSelectionTracksRuntimeToggle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = op.Wait(t.Context()); err != nil {
+	if err = op.Wait(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	for _, registered := range s.Definition().Tools {
@@ -185,7 +185,7 @@ func TestImagesDefaultSelectionTracksRuntimeToggle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = op.Wait(t.Context()); err != nil {
+		if err = op.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if s.Capabilities().Tools["view_image"] {

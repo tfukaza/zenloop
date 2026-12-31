@@ -14,6 +14,7 @@ import (
 	"github.com/tfukaza/zenloop/code/api"
 	agentrecipe "github.com/tfukaza/zenloop/code/recipe"
 	"github.com/tfukaza/zenloop/sdk"
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/workflow"
 	"github.com/tfukaza/zenloop/sdk/workspace"
 )
@@ -291,8 +292,8 @@ func compileLoadedWorkflow(ctx context.Context, catalog *definitionCatalog, doc 
 					if err != nil {
 						return err
 					}
-					if settings.DeleteOnTaskEnd {
-						return fmt.Errorf("reuse %q requires an agent retained after task completion", call.Reuse)
+					if settings.RunEnd != agentctx.RunEndIdle {
+						return fmt.Errorf("reuse %q requires an agent available after a run", call.Reuse)
 					}
 				}
 				return nil

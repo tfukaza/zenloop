@@ -3,17 +3,28 @@ package sdk
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 
+	"github.com/tfukaza/zenloop/sdk/internal/background"
 	"github.com/tfukaza/zenloop/sdk/internal/lifecycle"
+
+	"github.com/tfukaza/zenloop/sdk/agentctx"
 	"github.com/tfukaza/zenloop/sdk/messaging"
 	"github.com/tfukaza/zenloop/sdk/tool"
 	"github.com/tfukaza/zenloop/sdk/tracing"
+	"github.com/tfukaza/zenloop/sdk/work"
 )
 
+// agentCleanup holds errors and coordination for this agent's teardown.
+type agentCleanup struct {
+	errors   cleanupErrors
+	deletion *agentDeletion
+}
+
 // Cancel requests cancellation of all work and permanently closes admission.
-// Retained agents and tasks remain inspectable. It does not wait for cleanup.
+// Retained sessions remain inspectable. It does not wait for cleanup.
 func (s *sessionRuntime) Cancel() {
 	s.mu.Lock()
 	s.cancelLocked()
@@ -28,8 +39,8 @@ func (s *sessionRuntime) cancelLocked() {
 		return
 	}
 	s.closed = true
-	s.cancel()
 	s.endSubtreeLocked(s.root, false)
+	s.cancel()
 	go s.finishShutdown()
 }
 
@@ -39,27 +50,24 @@ func (s *sessionRuntime) closedLocked() bool { return s.closed || s.ctx.Err() !=
 
 // finishShutdown releases what the agents share once every agent has ended.
 func (s *sessionRuntime) finishShutdown() {
-	<-s.root.teardown.Closed()
-	s.workers.Wait()
-	s.mu.Lock()
-	cleanupErr := s.root.subtreeCleanup.join()
-	s.mu.Unlock()
-	// The sink fails once and stays failed, so an agent may already have reported it.
-	checkpointErr := s.checkpointFailure()
-	if checkpointErr != nil && errors.Is(cleanupErr, checkpointErr) {
-		checkpointErr = nil
-	}
-	s.shutdownErr = errors.Join(cleanupErr, s.files.Close(), checkpointErr)
+	<-s.root.lifetime.Done()
+	s.inFlightWork.Wait()
+	s.shutdownErr = errors.Join(s.files.Close(), s.checkpoint.Err())
 	s.trace.End()
 	s.closeObservers()
 	close(s.done)
 	s.signalIdleChange()
 }
 
-// endSubtreeLocked closes admission for root and its retained descendants and
-// starts the teardown of each one that is not already ending. A deletion takes
-// over an agent that is only closed; a close leaves a deleting agent alone.
-// runtime.mu is held, which also keeps new children out of the subtree.
+// agentDeletion is retained only by callers and workers joining a deletion.
+// The worker publishes its outcome before closing done.
+type agentDeletion struct {
+	done    chan struct{}
+	outcome cleanupErrors
+}
+
+// endSubtreeLocked fences every affected agent before starting cleanup workers.
+// The runtime lock keeps new children out and stabilizes the list of joins.
 func (s *sessionRuntime) endSubtreeLocked(root *Session, remove bool) {
 	children := make(map[string][]*Session)
 	for _, a := range s.agents {
@@ -69,126 +77,178 @@ func (s *sessionRuntime) endSubtreeLocked(root *Session, remove bool) {
 	for i := 0; i < len(subtree); i++ {
 		subtree = append(subtree, children[subtree[i].id]...)
 	}
-	outcomes := make(teardownOutcomes)
+	var jobs []*Session
+	var deletedIDs []string
 	for _, a := range subtree {
 		a.mu.Lock()
-		if remove {
-			started, closing := a.teardown.BeginDelete()
-			if !started {
-				a.mu.Unlock()
-				continue
+		switch {
+		case remove && !a.state.Deleting():
+			switch a.state {
+			case lifecycle.Closing:
+				a.state = lifecycle.ClosingWithDeletePending
+			case lifecycle.Closed:
+				a.state = lifecycle.Removing
+			default:
+				a.state = lifecycle.Deleting
 			}
-			s.workers.Add(1)
-			a.recordCleanupLocked(a.commitAgentLocked(), true)
-			a.rejectPending(ErrAgentDeleted)
-			a.cancel()
-			go a.removeAfterTeardown(outcomes, closing, children[a.id])
-		} else if a.teardown.BeginClose() {
-			s.workers.Add(1)
-			a.rejectPending(ErrSessionClosed)
-			a.cancel()
-			go a.closeAfterTeardown(outcomes, children[a.id])
+			a.cleanup.deletion = &agentDeletion{done: make(chan struct{})}
+			deletedIDs = append(deletedIDs, a.id)
+		case !remove && a.state.Live():
+			a.state = lifecycle.Closing
+		default:
+			a.mu.Unlock()
+			continue
 		}
 		a.mu.Unlock()
+		jobs = append(jobs, a)
+	}
+	var checkpointErr error
+	if len(deletedIDs) > 0 {
+		checkpointErr = s.commitCheckpoint(Checkpoint{DeletedAgents: deletedIDs})
+	}
+	closeOutcomes := make(map[*Session]cleanupErrors)
+	for _, a := range jobs {
+		s.inFlightWork.Add(1)
+		a.mu.Lock()
+		if remove {
+			a.rejectPending(ErrAgentDeleted)
+		} else {
+			a.rejectPending(ErrSessionClosed)
+		}
+		a.lifetime.Cancel()
+		a.mu.Unlock()
+		if !remove {
+			go a.finishClose(closeOutcomes, children[a.id])
+			continue
+		}
+		var joins []*agentDeletion
+		for _, child := range children[a.id] {
+			joins = append(joins, child.cleanup.deletion)
+		}
+		go a.finishDeletion(a.cleanup.deletion, joins, checkpointErr, a == root)
 	}
 }
 
-// teardownOutcomes holds the span failures of the agents that one Close,
-// Cancel, or Delete ends, so that a parent's span reports the failures of the
-// descendants ended with it. runtime.mu guards it.
-type teardownOutcomes map[*Session]cleanupErrors
-
-// settleLocked records and returns a's span failure: its own cleanup errors and
-// those of its children ended by the same teardown. Each child must have
-// settled first. runtime.mu is held.
-func (t teardownOutcomes) settleLocked(a *Session, children []*Session, errs ...error) error {
-	var failures cleanupErrors
-	failures.add(errs...)
+// finishClose waits for this agent and its children to release their resources.
+// closeOutcomes is scoped to workers created by this close, for span reporting.
+func (a *Session) finishClose(closeOutcomes map[*Session]cleanupErrors, children []*Session) {
+	s := a.runtime
+	defer s.inFlightWork.Done()
+	a.lifetime.InFlight.Wait()
 	for _, child := range children {
-		failures.add(t[child]...)
-	}
-	t[a] = failures
-	return failures.join()
-}
-
-// closeAfterTeardown ends a closed agent: it joins the agent's own work and its
-// children, releases its resources, and publishes that the agent has ended.
-func (a *Session) closeAfterTeardown(outcomes teardownOutcomes, children []*Session) {
-	s := a.session
-	defer s.workers.Done()
-	a.workers.Wait()
-	for _, child := range children {
-		<-child.teardown.Closed()
+		<-child.lifetime.Done()
 	}
 	err := a.release(true)
 	s.mu.Lock()
-	spanErr := outcomes.settleLocked(a, children, err)
-	a.recordCleanupLocked(err, false)
+	a.cleanup.errors.add(err)
+	var spanErrors cleanupErrors
+	spanErrors.add(err)
+	for _, child := range children {
+		spanErrors.add(closeOutcomes[child]...)
+	}
+	closeOutcomes[a] = spanErrors
 	s.mu.Unlock()
-	a.span.End(tracing.Result{Outcome: tracing.Outcome(spanErr)})
-	a.teardown.FinishClose()
+	a.logCleanupFailure(err)
+	outcome := spanErrors.join()
+	a.telemetry.End(tracing.Outcome(outcome))
+	a.notifySessionClosed(false, outcome)
+	a.mu.Lock()
+	if a.state == lifecycle.ClosingWithDeletePending {
+		a.state = lifecycle.Removing
+	} else {
+		a.state = lifecycle.Closed
+	}
+	a.lifetime.Finish()
+	a.mu.Unlock()
 	s.signal()
 }
 
-// removeAfterTeardown ends a deleted agent the same way and then discards it.
-// When a close already owns the agent, the close finishes the teardown first.
-func (a *Session) removeAfterTeardown(outcomes teardownOutcomes, closing bool, children []*Session) {
-	s := a.session
-	defer s.workers.Done()
-	a.workers.Wait()
-	if closing {
-		<-a.teardown.Closed()
-	}
-	var childErrs cleanupErrors
-	for _, child := range children {
-		<-child.teardown.Deleted()
-		child.mu.Lock()
-		childErrs.add(child.deleteErr...)
-		child.mu.Unlock()
-	}
-	err := errors.Join(a.release(false), a.removeTranscript())
-	s.mu.Lock()
-	// deleteErr reports every child's deletion, as Delete returns it; the span
-	// counts only children ended by this teardown, which outcomes holds.
+// finishDeletion removes the agent after its own work and its descendants have
+// ended. When a prior close owns release, its completion comes first.
+func (a *Session) finishDeletion(deletion *agentDeletion, children []*agentDeletion, checkpointErr error, logCheckpoint bool) {
+	s := a.runtime
+	defer s.inFlightWork.Done()
 	a.mu.Lock()
-	checkpointErr := a.discardStateLocked()
-	a.deleteErr.add(err, checkpointErr)
-	a.deleteErr.add(childErrs...)
-	a.recordCleanupLocked(err, true)
-	a.recordCleanupLocked(checkpointErr, true)
-	spanErr := outcomes.settleLocked(a, children, err, checkpointErr)
+	ownsRelease := a.state == lifecycle.Deleting
+	a.mu.Unlock()
+	if ownsRelease {
+		a.lifetime.InFlight.Wait()
+	} else {
+		<-a.lifetime.Done()
+	}
+	for _, child := range children {
+		<-child.done
+		deletion.outcome.add(child.outcome...)
+	}
+	var releaseErr error
+	if ownsRelease {
+		releaseErr = a.release(false)
+	}
+	transcriptErr := a.removeTranscript()
+	s.mu.Lock()
+	a.cleanup.errors.add(releaseErr, transcriptErr)
+	deletion.outcome.add(a.cleanup.errors...)
+	deletion.outcome.add(checkpointErr)
+	s.mu.Unlock()
+	a.logCleanupFailure(errors.Join(releaseErr, transcriptErr))
+	if logCheckpoint {
+		a.logCleanupFailure(checkpointErr)
+	}
+	err := deletion.outcome.join()
+	if ownsRelease {
+		a.telemetry.End(tracing.Outcome(err))
+		a.notifySessionClosed(true, err)
+	}
+	s.mu.Lock()
+	if parent := s.agentIndex[a.parentID]; parent != nil && err != nil {
+		parent.mu.Lock()
+		if parent.lifecycleErrorLocked(agentFirst) == nil && !parent.delivery.unrecordable {
+			// Keep the delivered summary independent of the deleted agent's errors.
+			parent.delivery.completions = append(parent.delivery.completions, background.Completion{
+				ID: a.id, Kind: background.CleanupKind, Name: a.definition.baseline.name, Status: work.Failed, Err: errors.New(err.Error()),
+			})
+		}
+		parent.mu.Unlock()
+	}
+	a.mu.Lock()
+	a.discardStateLocked()
+	a.cleanup.errors, a.cleanup.deletion = nil, nil
 	delete(s.agentIndex, a.id)
 	s.agents = slices.DeleteFunc(s.agents, func(other *Session) bool { return other == a })
+	a.state = lifecycle.Deleted
+	close(deletion.done)
+	if ownsRelease {
+		a.lifetime.Finish()
+	}
 	a.mu.Unlock()
 	s.mu.Unlock()
-	// A close that owned the agent has already ended its span.
-	a.span.End(tracing.Result{Outcome: tracing.Outcome(spanErr)})
-	a.teardown.FinishDelete(closing)
 	s.signal()
 }
 
-// discardStateLocked checkpoints the deleted status and drops what a deleted
-// agent no longer needs; its identity and task handles stay inspectable.
-// runtime.mu and agent.mu are held.
-func (a *Session) discardStateLocked() error {
-	var err error
-	if a.session.checkpoint != nil {
-		agent := a.agentCheckpointLocked()
-		agent.Status = AgentDeleted
-		err = a.session.commitCheckpoint(Checkpoint{Agent: &agent})
+func (a *Session) logCleanupFailure(err error) {
+	if err == nil {
+		return
 	}
+	logger := a.runtime.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.ErrorContext(a.lifetime.Context, "agent cleanup failed", "agent_id", a.id, "error", err)
+}
+
+// discardStateLocked drops the state of a removed agent. Its identity and
+// issued task handles remain inspectable. Runtime and agent locks are held.
+func (a *Session) discardStateLocked() {
 	emptyTools, _ := tool.NewRegistry(nil)
-	a.preparedDefinition = &preparedDefinition{name: a.name, description: a.description, tools: emptyTools}
-	a.turnBase, a.turnPrepared = nil, nil
-	a.history = messageList{}
-	a.sleeping = false
-	a.residencyErr = nil
-	a.observation = nil
-	a.liveNotices = nil
-	a.tasks, a.invoked, a.completions = nil, nil, nil
-	a.transcript = nil
-	a.continuation = false
-	return err
+	a.definition.baseline = &preparedDefinition{name: a.definition.baseline.name, description: a.definition.baseline.description, tools: emptyTools}
+	a.definition.turnBase, a.definition.turnPrepared = nil, nil
+	a.conversation.history = messageList{}
+	a.conversation.sleeping = false
+	a.conversation.residencyErr = nil
+	a.conversation.observation = nil
+	a.runtimeContext.liveNotices = nil
+	a.currentTask, a.invoked, a.delivery.completions = nil, nil, nil
+	a.conversation.transcript = nil
 }
 
 // release gives up the agent's broker registration and transcript exactly once
@@ -196,37 +256,35 @@ func (a *Session) discardStateLocked() error {
 // the outcomes of the work that ended with it.
 func (a *Session) release(record bool) error {
 	a.mu.Lock()
-	if a.released {
-		a.mu.Unlock()
-		return nil
-	}
-	a.released = true
-	inbox, valid := a.inbox, a.history.validate() == nil
+	inbox, valid := a.delivery.inbox, a.conversation.history.validate() == nil
 	a.mu.Unlock()
-	cleanupCtx := context.WithoutCancel(a.ctx)
+	cleanupCtx := context.WithoutCancel(a.lifetime.Context)
 	var err error
 	if inbox != nil {
-		err = a.session.unregisterAgent(cleanupCtx, a.id)
+		err = a.runtime.unregisterAgent(cleanupCtx, a.id)
 	}
 	if record && valid {
 		_, drainErr := a.drainCompletions(cleanupCtx)
-		err = errors.Join(err, drainErr)
+		// A failed checkpoint sink is shared by the runtime. Shutdown reports it.
+		if drainErr != nil && !errors.Is(drainErr, a.runtime.checkpoint.Err()) {
+			err = errors.Join(err, drainErr)
+		}
 	}
 	a.mu.Lock()
 	err = errors.Join(err, a.closeTranscript())
-	a.inbox = nil
+	a.delivery.inbox = nil
 	a.mu.Unlock()
 	return err
 }
 
 func (a *Session) removeTranscript() error {
 	a.mu.Lock()
-	log := a.transcript
+	log := a.conversation.transcript
 	a.mu.Unlock()
 	if log == nil {
 		return nil
 	}
-	if err := os.Remove(log.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(log.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -234,10 +292,10 @@ func (a *Session) removeTranscript() error {
 
 // discard releases an agent that was never published. Its failures are not reported.
 func (a *Session) discard() {
-	a.cancel()
+	a.lifetime.Cancel()
 	_ = a.release(false)
 	_ = a.removeTranscript()
-	a.span.End(tracing.Result{Outcome: tracing.OutcomeError})
+	a.telemetry.End(tracing.OutcomeError)
 }
 
 // cleanupErrors lists distinct cleanup failures. A failure is listed once even
@@ -247,7 +305,9 @@ type cleanupErrors []error
 
 func (e *cleanupErrors) add(errs ...error) {
 	for _, err := range errs {
-		if err != nil && !slices.ContainsFunc(*e, func(listed error) bool { return errors.Is(listed, err) }) {
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			e.add(joined.Unwrap()...)
+		} else if err != nil && !slices.ContainsFunc(*e, func(listed error) bool { return errors.Is(listed, err) }) {
 			*e = append(*e, err)
 		}
 	}
@@ -255,14 +315,21 @@ func (e *cleanupErrors) add(errs ...error) {
 
 func (e cleanupErrors) join() error { return errors.Join(e...) }
 
-// recordCleanupLocked adds one cleanup failure to this agent and each of its
-// ancestors, so every waiter it reaches reports it once. A deletion failure is
-// also what idle and result waits report. runtime.mu is held.
-func (a *Session) recordCleanupLocked(err error, deletion bool) {
-	for node := a; node != nil; node = a.session.agentIndex[node.parentID] {
-		node.subtreeCleanup.add(err)
-		if deletion {
-			node.subtreeDeletion.add(err)
+// CleanupError reports cleanup failures from this agent and its retained
+// descendants. A removed agent's errors leave the tree with it.
+func (a *Session) CleanupError() error {
+	s := a.runtime
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var errs cleanupErrors
+	a.collectCleanupLocked(&errs)
+	return errs.join()
+}
+
+func (a *Session) collectCleanupLocked(errs *cleanupErrors) {
+	for _, member := range a.runtime.agents {
+		if a.containsLocked(member) {
+			errs.add(member.cleanup.errors...)
 		}
 	}
 }
@@ -286,13 +353,13 @@ const (
 // before the close it triggers sets closed; reporting the session closed in
 // that moment is early but never wrong.
 func (a *Session) lifecycleErrorLocked(order fenceOrder) error {
-	sessionClosed := a.session.ctx.Err() != nil
+	sessionClosed := a.runtime.ctx.Err() != nil
 	switch {
 	case order == sessionFirst && sessionClosed:
 		return ErrSessionClosed
-	case a.teardown.Deleting():
+	case a.state.Deleting():
 		return ErrAgentDeleted
-	case sessionClosed || a.teardown.Closing() || a.ctx.Err() != nil:
+	case sessionClosed || !a.state.Live() || a.lifetime.Context.Err() != nil:
 		return ErrSessionClosed
 	}
 	return nil
@@ -309,39 +376,36 @@ func (a *Session) Closed() bool { return a.lifecycleError(agentFirst) != nil }
 
 // Cancel permanently closes admission for this subtree without waiting.
 func (a *Session) Cancel() {
-	s := a.session
+	s := a.runtime
 	s.mu.Lock()
+	a.closeLocked()
+	s.mu.Unlock()
+	s.signal()
+}
+
+func (a *Session) closeLocked() {
+	s := a.runtime
 	if a == s.root {
 		s.cancelLocked()
 	} else {
 		s.endSubtreeLocked(a, false)
 	}
-	s.mu.Unlock()
-	s.signal()
 }
 
-// Done closes once subtree shutdown completes.
-func (a *Session) Done() <-chan struct{} { return a.closeDone }
+// Done closes once subtree shutdown completes. The root also waits for shared
+// runtime resources.
+func (a *Session) Done() <-chan struct{} {
+	if a == a.runtime.root {
+		return a.runtime.done
+	}
+	return a.lifetime.Done()
+}
 
-// WaitClosed waits for shutdown and retained cleanup errors without canceling work.
-// Its context limits this waiter only, and repeated waits return the same cleanup
-// error. Done closes at the same shutdown boundary. For the root, shutdown is the
-// session's: root deletion, Cancel, Close, or backend cancellation ends it, and
-// the error includes the shared resources. Task results stay on Task.Wait.
+// WaitClosed waits for shutdown without canceling work. The context limits
+// this waiter only. It reports live subtree cleanup failures and failures from
+// deletions it joined. The root also reports failures of shared resources.
 func (a *Session) WaitClosed(ctx context.Context) error {
-	if ctx == nil {
-		return errNilContext
-	}
-	if err := lifecycle.Wait(ctx, a.closeDone); err != nil {
-		return err
-	}
-	s := a.session
-	if a == s.root {
-		return s.shutdownErr
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return a.subtreeCleanup.join()
+	return a.waitClosed(ctx, false)
 }
 
 // Close permanently closes admission and joins shutdown of this subtree.
@@ -349,47 +413,117 @@ func (a *Session) WaitClosed(ctx context.Context) error {
 // runtime resources; closing a child leaves its parent and siblings alive.
 // The context limits waiting only; cleanup continues after a timeout.
 func (a *Session) Close(ctx context.Context) error {
+	return a.waitClosed(ctx, true)
+}
+
+func (a *Session) waitClosed(ctx context.Context, closeSubtree bool) error {
 	if ctx == nil {
 		return errNilContext
 	}
-	a.Cancel()
-	return a.WaitClosed(ctx)
+	s := a.runtime
+	s.mu.Lock()
+	if closeSubtree {
+		a.closeLocked()
+	}
+	var deletions []*agentDeletion
+	for _, member := range s.agents {
+		if member.cleanup.deletion == nil || !a.containsLocked(member) {
+			continue
+		}
+		member.mu.Lock()
+		if a == s.root || member.state == lifecycle.Deleting {
+			deletions = append(deletions, member.cleanup.deletion)
+		}
+		member.mu.Unlock()
+	}
+	s.mu.Unlock()
+	if closeSubtree {
+		s.signal()
+	}
+	if err := waitCompletion(ctx, a.Done()); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var errs cleanupErrors
+	a.collectCleanupLocked(&errs)
+	for _, deletion := range deletions {
+		errs.add(deletion.outcome...)
+	}
+	if a == s.root {
+		errs.add(s.shutdownErr)
+	}
+	return errs.join()
 }
 
 // Delete permanently removes this agent and its descendants, including their
 // conversations and transcript files. Workspace artifacts and issued result
-// handles are preserved. The context limits waiting only; deletion continues
-// after a timeout. Repeated calls join the same cleanup. Do not call Delete
-// synchronously from a callback or tool belonging to the deleted subtree.
+// handles are preserved. Concurrent callers join the same deletion. Calls after
+// removal succeed immediately. The context limits waiting only; deletion
+// continues after a timeout. Do not call Delete synchronously from a callback
+// or tool belonging to the deleted subtree.
 func (a *Session) Delete(ctx context.Context) error {
 	if ctx == nil {
 		return errNilContext
 	}
-	s := a.session
+	s := a.runtime
 	s.mu.Lock()
-	a.mu.Lock()
-	started := a.teardown.Deleting()
-	a.mu.Unlock()
-	if !started {
+	if s.agentIndex[a.id] != a {
+		s.mu.Unlock()
+		return nil
+	}
+	if a.cleanup.deletion == nil {
 		if s.closedLocked() {
 			s.mu.Unlock()
 			return ErrSessionClosed
 		}
 		s.deleteAgentLocked(a)
 	}
+	deletion := a.cleanup.deletion
 	s.mu.Unlock()
 	s.signal()
-	if err := lifecycle.Wait(ctx, a.teardown.Deleted()); err != nil {
+	if err := waitCompletion(ctx, deletion.done); err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.deleteErr.join()
+	return deletion.outcome.join()
+}
+
+// waitCompletion prefers an already published result to waiter cancellation.
+func waitCompletion(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // deleteAgentLocked fences the entire published subtree before starting cleanup.
 // Deleting the root also ends the session. runtime.mu protects graph membership
 // and all worker admissions.
+// endAfterTaskLocked applies the configured disposition once any parent
+// report has been committed.
+func (s *sessionRuntime) endAfterTaskLocked(agent *Session, action agentctx.RunEndAction) {
+	if action == "" {
+		return
+	}
+	switch action {
+	case agentctx.RunEndDelete:
+		s.deleteAgentLocked(agent)
+	case agentctx.RunEndClose:
+		if agent == s.root {
+			s.cancelLocked()
+		} else {
+			s.endSubtreeLocked(agent, false)
+		}
+	}
+}
+
 func (s *sessionRuntime) deleteAgentLocked(root *Session) {
 	s.endSubtreeLocked(root, true)
 	if root == s.root {

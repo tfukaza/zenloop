@@ -358,6 +358,9 @@ func OpenSession(ctx context.Context, cfg SessionConfig, options OpenOptions) (s
 	}
 	if len(options.Recipe) != 0 {
 		setup.Config.RestoreAgent = func(ctx context.Context, agent sdk.AgentCheckpoint) (*sdk.Agent, error) {
+			if err := agent.ValidateForkKind(); err != nil {
+				return nil, err
+			}
 			files, err := openWorkspace(cfg.WorkingDir, cfg.RootedWorkspace)
 			if err != nil {
 				return nil, err
@@ -375,7 +378,7 @@ func OpenSession(ctx context.Context, cfg SessionConfig, options OpenOptions) (s
 			if err != nil {
 				return nil, err
 			}
-			if agent.ForkRootBinding {
+			if agent.ForkKind == sdk.ForkFromRootDefinition {
 				return child.Root, nil
 			}
 			return namedDefinition(child.Root, agent.Name, cfg.Subagents)
@@ -622,7 +625,7 @@ func reloadAgent(ctx context.Context, cfg SessionConfig, current *sdk.Agent, nam
 		Policy: &target.Policy, Capabilities: target.Capabilities, OutputSchema: &target.OutputSchema,
 		Parameters: sdk.AgentParametersUpdate{
 			Images: &p.Images, Model: &p.Model, SystemPrompt: &p.SystemPrompt, SystemPromptSections: &p.SystemPromptSections,
-			DeleteOnTaskEnd: &p.DeleteOnTaskEnd, MaxModelCalls: &p.MaxModelCalls, MaxConcurrentTools: &p.MaxConcurrentTools,
+			RunEnd: &p.RunEnd, MaxModelCalls: &p.MaxModelCalls, MaxConcurrentTools: &p.MaxConcurrentTools,
 			ModelTimeout: &p.ModelTimeout, ToolTimeout: &p.ToolTimeout, SubagentLifetime: &p.SubagentLifetime,
 		},
 		Tools: &target.Tools, DeferredTools: &target.DeferredTools, Skills: &target.Skills, Subagents: &target.Subagents,
@@ -695,15 +698,15 @@ func InspectProject(ctx context.Context, workingDir string, inspect func(context
 		return api.ProjectSettings{}, err
 	}
 	result := api.ProjectSettings{
-		ToolPlacement:          placement.Placement(),
-		Models:                 []api.ModelChoice{},
-		IdleHibernateAfter:     doc.Session.IdleHibernateAfter.String(),
-		DisableIdleWakeup:      doc.Session.Delivery.DisableIdleWakeup,
-		MaxPendingOperations:   doc.Session.QueueLimits.MaxPending,
-		MaxPendingBytes:        doc.Session.QueueLimits.MaxBytes,
-		OperationBatchSize:     doc.Session.QueueLimits.BatchSize,
-		MaxBackgroundTools:     doc.Session.WorkLimits.MaxBackgroundTools,
-		MaxActiveSubagentTasks: doc.Session.WorkLimits.MaxSubagentTasks,
+		ToolPlacement:        placement.Placement(),
+		Models:               []api.ModelChoice{},
+		IdleHibernateAfter:   doc.Session.IdleHibernateAfter.String(),
+		DisableIdleWakeup:    doc.Session.Delivery.DisableIdleWakeup,
+		MaxPendingOperations: doc.Session.QueueLimits.MaxPending,
+		MaxPendingBytes:      doc.Session.QueueLimits.MaxBytes,
+		OperationBatchSize:   doc.Session.QueueLimits.BatchSize,
+		MaxBackgroundTools:   doc.Session.WorkLimits.MaxBackgroundTools,
+		MaxSubagents:         doc.Session.WorkLimits.MaxSubagents,
 	}
 	if placement != nil {
 		doc.Clients = placement.clients
@@ -725,6 +728,9 @@ func InspectProject(ctx context.Context, workingDir string, inspect func(context
 
 // InspectAgent projects one committed recipe without opening workspace resources.
 func InspectAgent(sessionID string, agent sdk.AgentCheckpoint) (api.AgentSettings, error) {
+	if err := agent.ValidateForkKind(); err != nil {
+		return api.AgentSettings{}, err
+	}
 	var saved recipe
 	if err := json.Unmarshal(agent.Binding, &saved); err != nil {
 		return api.AgentSettings{}, fmt.Errorf("decode committed binding: %w", err)
@@ -738,7 +744,7 @@ func InspectAgent(sessionID string, agent sdk.AgentCheckpoint) (api.AgentSetting
 		return api.AgentSettings{}, err
 	}
 	effective := resolved.Root
-	if agent.ParentID != "" && !agent.ForkRootBinding {
+	if agent.ParentID != "" && agent.ForkKind != sdk.ForkFromRootDefinition {
 		var ok bool
 		effective, ok = resolved.Children[agent.Name]
 		if !ok {

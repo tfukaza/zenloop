@@ -46,29 +46,26 @@ func TestRunResolvesDefinitionsAndReportsAdmissionOrder(t *testing.T) {
 			m := &fakeModel{}
 			s := reviewerSession(t, t.Context(), m)
 			stopped := errors.New("recording failed")
-			sawAgents, sawTasks := false, false
+			var sawAgents bool
 			runner := workflow.NewRunner(s, func(update workflow.Progress) error {
-				if len(update.AgentIDs) > 0 && len(update.TaskIDs) == 0 {
+				if len(update.AgentIDs) > 0 {
 					sawAgents = true
+					if update.AgentIDs[0] == "changed by observer" {
+						t.Error("mutable admission update")
+					}
 					if failAdmission {
 						return stopped
 					}
 					update.AgentIDs[0] = "changed by observer"
 				}
-				if len(update.TaskIDs) > 0 {
-					if !sawAgents || update.AgentIDs[0] == "changed by observer" {
-						t.Error("incorrect or mutable admission update")
-					}
-					sawTasks = true
-				}
 				return nil
 			})
 			out, err := runner.Run(t.Context(), program, nil)
 			if failAdmission {
-				if !errors.Is(err, stopped) || m.calls.Load() != 0 || sawTasks || !sawAgents || len(s.Agents()) != 1 {
+				if !errors.Is(err, stopped) || m.calls.Load() != 0 || !sawAgents || len(s.Agents()) != 1 {
 					t.Fatalf("admission ran: %v, %d calls", err, m.calls.Load())
 				}
-			} else if err != nil || out["report"] != "reviewed" || !sawTasks {
+			} else if err != nil || out["report"] != "reviewed" {
 				t.Fatalf("run returned %v, %v", out, err)
 			}
 		})
@@ -111,37 +108,6 @@ func (m *blockingModel) Generate(ctx context.Context, _ model.Request) (model.Re
 	<-ctx.Done()
 	close(m.finished)
 	return model.Response{}, ctx.Err()
-}
-
-func TestRecordingFailureJoinsRunningAssignment(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	m := &blockingModel{make(chan struct{}), make(chan struct{})}
-	session := reviewerSession(t, ctx, m)
-	program := reviewerProgram(workflow.Step{Name: "step", Invoke: &workflow.Invoke{Definition: "agent"}})
-	want := errors.New("step could not be saved")
-	runner := workflow.NewRunner(session, func(event workflow.Progress) error {
-		if len(event.TaskIDs) == 0 {
-			return nil
-		}
-		select {
-		case <-m.started:
-			return want
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	})
-	if _, err := runner.Run(ctx, program, nil); !errors.Is(err, want) {
-		t.Fatalf("run returned %v", err)
-	}
-	select {
-	case <-m.finished:
-	default:
-		t.Fatal("runner returned before model cancellation completed")
-	}
-	if len(session.Agents()) != 1 || session.Closed() {
-		t.Fatal("failed assignment left a child or closed the host root")
-	}
 }
 
 func TestOutcome(t *testing.T) {
@@ -302,20 +268,14 @@ func TestProgressReportsStepOutcomes(t *testing.T) {
 		runContext, cancel := context.WithCancel(parent)
 		defer cancel()
 		log := stepLog{}
-		runner := workflow.NewRunner(session, func(update workflow.Progress) error {
-			_ = log.observe(update)
-			if len(update.TaskIDs) == 0 || update.Status != workflow.Running {
-				return nil
-			}
-			// The task is admitted: cancel only after its model call has started.
+		go func() {
 			select {
 			case <-m.started:
 				cancel()
-				return nil
 			case <-parent.Done():
-				return parent.Err()
 			}
-		})
+		}()
+		runner := workflow.NewRunner(session, log.observe)
 		_, err := runner.Run(runContext, reviewerProgram(inspect), nil)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("run returned %v", err)

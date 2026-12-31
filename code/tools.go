@@ -559,7 +559,7 @@ func (t modelRunTool) Definition() tool.Definition {
 	}
 	return tool.Definition{
 		Name: t.name, Description: description,
-		DescriptionCallback: func(tool.DescriptionContext) (string, error) {
+		Callbacks: tool.Callbacks{Describe: func(tool.DescriptionContext) (string, error) {
 			if t.host == nil || t.host.Targets == nil {
 				return "", tool.ErrToolHidden
 			}
@@ -571,7 +571,7 @@ func (t modelRunTool) Definition() tool.Definition {
 				return description + " Allowed targets: " + fmt.Sprint(targets), nil
 			}
 			return description, nil
-		},
+		}},
 		Parameters:   map[string]any{"type": "object", "properties": props, "additionalProperties": false},
 		OutputSchema: map[string]any{"type": "object"},
 	}

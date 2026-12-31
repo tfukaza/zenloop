@@ -51,13 +51,13 @@ execution:
 ```
 
 Bash defaults to `model-choice`. Use `background: true` to start a command
-and immediately get a work handle. A background call can use `lifetime: "task"`
+and immediately get a work handle. A background call can use `lifetime: "run"`
 to stop when its launching task ends, or `lifetime: "session"` to keep running
 across tasks. If the call omits `lifetime`, it uses the configured default,
-which is `session` unless you set `execution.bash.lifetime: task`.
+which is `session` unless you set `execution.bash.lifetime: run`.
 
 ```json
-{"command":"go test ./...","background":true,"lifetime":"task"}
+{"command":"go test ./...","background":true,"lifetime":"run"}
 ```
 
 In `background-only` mode, omit `background` and optionally choose `lifetime`.

@@ -78,7 +78,7 @@ func TestHarnessExecutionBinding(t *testing.T) {
 	writeHarnessFile(t, dir, ".zenloop/config.yaml", `model: {id: example}
 tools: [bash, wait_tool, wait_agent, list_background, cancel_background]
 execution:
-  bash: {mode: model-choice, lifetime: task, timeout: 15m}
+  bash: {mode: model-choice, lifetime: run, timeout: 15m}
 subagents: [reviewer]
 `)
 	writeHarnessFile(t, dir, ".zenloop/agents/reviewer.md", `---
@@ -97,7 +97,7 @@ subagents: []
 	}
 	rootPolicy := tool.Execution(cfg.Root.Tools[0])
 	childPolicy := tool.Execution(cfg.Root.Subagents[0].Tools[0])
-	if rootPolicy.Mode != tool.ModelChoice || childPolicy.Mode != tool.BackgroundOnly || rootPolicy.Lifetime != work.TaskLifetime || childPolicy.Lifetime != work.TaskLifetime || rootPolicy.Timeout != 15*time.Minute || childPolicy.Timeout != 15*time.Minute {
+	if rootPolicy.Mode != tool.ModelChoice || childPolicy.Mode != tool.BackgroundOnly || rootPolicy.Lifetime != work.RunLifetime || childPolicy.Lifetime != work.RunLifetime || rootPolicy.Timeout != 15*time.Minute || childPolicy.Timeout != 15*time.Minute {
 		t.Fatalf("root=%+v child=%+v", rootPolicy, childPolicy)
 	}
 	if len(cfg.Root.Tools) != 5 {
@@ -149,21 +149,10 @@ func TestHarnessReloadPreservesAdmittedExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := op.Wait(ctx)
-	if err == nil && task == nil {
-		err = session.Start("Continue with the updated configuration.")
-		if err == nil {
-			tasks := session.Tasks()
-			task = tasks[len(tasks)-1]
-		}
-	}
-	if err != nil {
+	if err := op.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Wait only for the update task: the admitted background job is released below.
-	if _, err := task.Wait(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// Configuration is applied independently of the admitted background job.
 	bash := session.Definition().Tools[0]
 	policy := tool.Execution(bash)
 	if policy.Mode != tool.BackgroundOnly || !policy.ModelChoosesLifetime || policy.Timeout != time.Nanosecond {

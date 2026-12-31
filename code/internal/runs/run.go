@@ -143,7 +143,7 @@ func (r *Execution) InterruptAdmission() (api.Run, error) {
 func (r *Execution) Run(ctx context.Context) (api.Run, error) {
 	e := r.inner
 	runner := workflow.NewRunner(e.session, func(step workflow.Progress) error {
-		return e.recordStep(api.RunStep{Path: step.Path, Status: runStatus(step.Status), AgentIDs: step.AgentIDs, TaskIDs: step.TaskIDs, Result: step.Result, Error: step.Error})
+		return e.recordStep(api.RunStep{Path: step.Path, Status: runStatus(step.Status), AgentIDs: step.AgentIDs, Result: step.Result, Error: step.Error})
 	})
 	var output workflow.Values
 	var err error
@@ -166,7 +166,7 @@ func (r *Execution) Run(ctx context.Context) (api.Run, error) {
 				e.state.Output, _ = output["output"].(json.RawMessage)
 				step.Result, _ = json.Marshal(output)
 			}
-			step.AgentIDs, step.TaskIDs = progress.AgentIDs, progress.TaskIDs
+			step.AgentIDs = progress.AgentIDs
 			step.Status, step.Error = outcome(ctx, err)
 			err = errors.Join(err, e.recordStep(step))
 		}

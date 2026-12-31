@@ -13,9 +13,9 @@ func TestLifetimeValidAcceptsOnlyDeclaredLifetimes(t *testing.T) {
 		want     bool
 	}{
 		{"session", work.SessionLifetime, true},
-		{"task", work.TaskLifetime, true},
+		{"task", work.RunLifetime, true},
 		{"below session", work.SessionLifetime - 1, false},
-		{"above task", work.TaskLifetime + 1, false},
+		{"above task", work.RunLifetime + 1, false},
 	} {
 		if got := tc.lifetime.Valid(); got != tc.want {
 			t.Errorf("%s: Lifetime(%d).Valid()=%v want %v", tc.name, tc.lifetime, got, tc.want)

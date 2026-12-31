@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tfukaza/zenloop/sdk/internal/providerbinding"
+	"github.com/tfukaza/zenloop/sdk/internal/runtime"
+
 	"github.com/tfukaza/zenloop/sdk/mcp/catalog"
 	"github.com/tfukaza/zenloop/sdk/model"
 	"github.com/tfukaza/zenloop/sdk/tool"
@@ -250,4 +253,33 @@ func (d *preparedDefinition) discoveryNamespaces() []model.ToolNamespace {
 		groups[i].Tools = append(groups[i].Tools, name)
 	}
 	return groups
+}
+
+func validateProviderMCPUpdate(base, next *preparedDefinition) error {
+	if len(base.catalogProviderMCP) == 0 {
+		return nil
+	}
+	if base.providerMCPModelBinding() != next.providerMCPModelBinding() ||
+		runtime.Fingerprint(base.providerMCP) != runtime.Fingerprint(next.providerMCP) {
+		return fmt.Errorf("provider MCP assignments, permissions and model are fixed for the session")
+	}
+	return providerbinding.ValidateMCP(next.parameters.Model, next.providerMCP)
+}
+
+type providerMCPModelBinding struct {
+	Identity     model.Identity
+	Loading      model.ToolLoadingCapabilities
+	HostedSearch bool
+}
+
+func (d *preparedDefinition) providerMCPModelBinding() providerMCPModelBinding {
+	m := d.parameters.Model
+	return providerMCPModelBinding{model.IdentityOf(m), model.ToolLoadingCapabilitiesOf(m), model.HostedDeferredSearch(m)}
+}
+
+func initialToolSessionBindings(definition *preparedDefinition) map[string]string {
+	if binding := definition.toolBinding; binding.Key != "" {
+		return map[string]string{binding.Key: binding.Value}
+	}
+	return nil
 }
